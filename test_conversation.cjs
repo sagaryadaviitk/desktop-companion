@@ -230,11 +230,27 @@ test('idle sends appear inline until the exact native message arrives',()=>{
  assert.equal(view.waiting.length,0);assert.equal(view.queued.length,1);
 });
 
-test('a pickup receipt survives an older read and yields to the first fresh snapshot, including a deletion',()=>{
- const r=ui.receipts();r.begin('chat','id','message',[],'view-a');
- r.settle('chat','id',{state:'queued',queue_item_id:'queue-a'},4);
- assert.equal(r.list('chat')[0].state,'waiting');
- r.observed('other',5);r.observed('chat',4);
- assert.equal(r.list('chat').length,1);
- r.observed('chat',5);assert.equal(r.list('chat').length,0);
+test('pickup keeps one bubble across a queue-to-history gap and reconciles by client ID',()=>{
+ const r=ui.receipts(),empty={messages:[],pending_instructions:[]};
+ r.begin('chat','id','Draft',[],1);r.settle('chat','id',{state:'queued',queue_item_id:'queue-a'},4);
+ r.observed('chat',4,empty);assert.equal(r.list('chat')[0].state,'waiting');
+ const queue={id:'queue-a',client_id:'client-a',text:'Edited'};
+ r.observed('chat',5,{messages:[],pending_instructions:[queue]});
+ assert.equal(r.list('chat')[0].text,'Edited');
+ assert.equal(ui.queueView({messages:[],pending_instructions:[queue]},true,r.list('chat')).waiting.length,1);
+ r.observed('chat',6,empty,1000);assert.equal(r.list('chat')[0].state,'syncing');
+ const history=[{role:'user',client_id:'other',id:'other',text:'Edited'}];
+ r.observed('chat',7,{messages:history},2000);assert.equal(r.list('chat',history).length,1);
+ history.push({role:'user',client_id:'client-a',id:'actual'});assert.equal(r.list('chat',history).length,0);
+});
+test('deleted queues leave no permanent delivery receipt, including after edits on another device',()=>{
+ const r=ui.receipts(),empty={messages:[]};
+ for(const id of ['local','remote','old-server']){
+  r.begin('chat',id,'Text',[],1);r.settle('chat',id,{state:'queued',queue_item_id:id},3);
+ }
+ r.withdrawn('other','local');assert.equal(r.list('chat').length,3);
+ r.withdrawn('chat','local');assert.equal(r.list('chat').length,2);
+ r.observed('chat',4,empty,100);r.observed('chat',5,empty,15100);assert.equal(r.list('chat').length,0);
+ r.begin('chat','legacy','Text',[],1);r.settle('chat','legacy',{state:'queued',queue_item_id:'q'},4);
+ r.observed('chat',5,{messages:[{role:'user',id:'new'}]},100);assert.equal(r.list('chat').length,0);
 });

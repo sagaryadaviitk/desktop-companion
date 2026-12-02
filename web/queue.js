@@ -1,6 +1,6 @@
 "use strict";
 // Native queue controls. Editing keeps the existing entry and its attachments.
-window.CompanionQueue={install({request,steer,refresh,onResult,isConnected,getChat,document:doc=document}){
+window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConnected,getChat,document:doc=document}){
  const el=id=>doc.getElementById(id),dialog=el('queue-dialog'),form=el('queue-form'),input=el('queue-message'),save=el('queue-save'),error=el('queue-error');
  const busy=new Set(),attempts=new Map();let editing=null,expanded=false;
  const make=(tag,text,cls)=>{const node=doc.createElement(tag);if(text)node.textContent=text;if(cls)node.className=cls;return node;};
@@ -65,6 +65,7 @@ window.CompanionQueue={install({request,steer,refresh,onResult,isConnected,getCh
   try{
    const payload={command_id:identity,thread_id:thread,queue_id:item.id,revision:item.revision};if(operation==='edit')payload.message=message;
    const result=await request('/api/queue/'+operation,payload);
+   if(operation==='delete')onDeleted?.(thread,item.id);
    attempts.delete(fingerprint);if(editing===state){dialog.close();editing=null;}onResult(result.message,true);
   }catch(e){if(editing===state)error.textContent=e.message+' Refresh the chat before retrying if the result is uncertain.';}
   finally{busy.delete(item.id);save.disabled=false;el('queue-cancel').disabled=false;input.disabled=false;await refresh();}

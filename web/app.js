@@ -13,7 +13,6 @@ let inboxView="recent",homeSignature="",deliveryMode="queue",markingAll=false,mo
 const readAcknowledgements=new Map(),modelAttempts=new Map();
 const readRequests=new Set();
 let displayedRevision=null,readFrame=0,refreshPromise=null,chatRequestVersion=0;
-let chatViewSequence=0;
 let catalogRevision='',conversationRevision='',chatRefreshPromise=null,catalogLimit=40;
 const deliveryReceipts=CompanionConversation.receipts();
 let conversationScroll=null,approvalUI=null,photoStorageBusy=false;
@@ -273,6 +272,7 @@ async function steerQueued(instruction,data){
 
 queueUI=CompanionQueue.install({getChat:()=>selectedData,isConnected:()=>Boolean(connected&&selectedData?.control?.available),
  request:(path,payload)=>api(path,{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)}),
+ onDeleted:(thread,id)=>deliveryReceipts.withdrawn(thread,id),
  steer:steerQueued,refresh:async()=>{pendingSignature='';await refreshChat();},onResult:showCommandResult});
 
 let photoSignature='';
@@ -602,11 +602,19 @@ async function selectChat(id,navigate=true) {
 
 function renderMessages(preservePosition=false){
   const messages=[...messageMap.values()].sort((a,b)=>(a.ordinal??a.timestamp??0)-(b.ordinal??b.timestamp??0));
-  const receipts=deliveryReceipts.list(selected,messages),working=CompanionConversation.working(selectedData?.control?.live?.execution,connected);
+  const anchorId=CompanionConversation.pickupAnchor(selectedData);
+  const queueKey=CompanionConversation.queueKey(selectedData);
+  const receipts=deliveryReceipts.list(selected,messages).filter(item=>{
+    if(item.priorQueue==null)return true;
+    if(selectedData?.pending_instructions?.some(row=>row.id===item.queue_id))return false;
+    if(item.queue_id)return Boolean(item.client_id)||item.anchor===anchorId;
+    return item.anchor===anchorId&&item.priorQueue===queueKey;
+  });
+  const working=CompanionConversation.working(selectedData?.control?.live?.execution,connected);
   const waiting=selectedData?.waitingForPickup||[];
   const signature=JSON.stringify([messages,selectedData?.responses,nextBefore,loadingEarlier,receipts,waiting,working,
     waiting.length&&[connected,selectedData.control.available,selectedData.control.live?.send_now,selectedData.control.live?.queue_steer],
-    receipts.some(item=>item.pickupView!=null&&item.pickupView===chatViewSequence),selectedData?.control?.live?.execution?.approval_count]);
+    selectedData?.control?.live?.execution?.approval_count]);
   if(signature===lastSignature)return;
   const panel=el("messages"),nearBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
   const first=!lastSignature,oldTop=panel.scrollTop,top=panel.getBoundingClientRect().top;
@@ -689,13 +697,10 @@ function renderConversationTail(panel,receipts,working,waiting){
     tail.append(card);
   }
   for(const receipt of receipts){
-    if(receipt.pickupView!=null){
-      // Once the view changes, show the Mac's copy. Equal text can be a separate send.
-      if(receipt.pickupView===chatViewSequence&&!waiting.some(item=>item.id===receipt.queue_id)){
-        const card=queueUI.waitingMessage(receipt,selectedData,receipt.state==='waiting'?'Waiting for Mac':'Sending…');
-        card.dataset.request=receipt.id;tail.append(card);
-      }
-      continue;
+    if(receipt.priorQueue!=null){
+      const label={sending:'Sending…',waiting:'Waiting for Mac',syncing:'Syncing with Mac…'}[receipt.state];
+      const card=queueUI.waitingMessage(receipt,selectedData,label);
+      card.dataset.request=receipt.id;tail.append(card);continue;
     }
     const card=document.createElement('div');card.className='delivery-receipt';card.dataset.request=receipt.id;
     const state=document.createElement('small');
@@ -741,12 +746,11 @@ async function readCurrentChat() {
     const data=await api(`/api/chat?id=${encodeURIComponent(id)}`,conversationRevision?{headers:{'If-None-Match':conversationRevision}}:{});
     if(id!==selected||version!==selectionVersion||request!==chatRequestVersion||document.body.classList.contains('home-open'))return;
     if(csrf)connected=true;
-    deliveryReceipts.observed(id,request);
+    deliveryReceipts.observed(id,request,data.unchanged?selectedData:data);
     if(data.unchanged&&selectedData){
       if(selectedData.control?.live?.execution&&Number.isFinite(data.checked_at)&&data.checked_at>0)selectedData.control.live.execution.checked_at=data.checked_at;
       renderMessages();if(conversationNeedsScroll&&activeView==='conversation')jumpLatest();return true;
     }
-    chatViewSequence++;
     data.responses=mergeResponses(data.responses);conversationRevision=data.view_revision||'';selectedData=data;
     if(connected)showNotice('');
     if(data.control.live?.execution&&currentStatus){currentStatus.execution=currentStatus.execution||{};currentStatus.execution[id]=data.control.live.execution;}
@@ -757,7 +761,7 @@ async function readCurrentChat() {
     const execution=data.control.live?.execution;
     const sync=data.control.live?.connected?'Synced with Mac':'Viewing Mac history';
     const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
-    const queue=CompanionConversation.queueView(data,workingChat(data));
+    const queue=CompanionConversation.queueView(data,workingChat(data),deliveryReceipts.list(id,data.messages));
     data.waitingForPickup=queue.waiting;
     const status=execution?.approval_count?'Needs your response':queue.waiting.length?'Waiting for Mac':({working:'Working',recordedWorking:'Last seen working',idle:'Ready',completed:'Completed',paused:'Interrupted',failed:'Failed',ready:'No turn yet'})[state];
     const timestamps=data.messages.map(message=>message.timestamp||0);
@@ -888,7 +892,11 @@ function showList(){document.activeElement?.blur();document.body.classList.remov
 function newChatProject(){return el('project-filter').value||(!document.body.classList.contains('home-open')?selectedData?.project_key:'')||'personal';}
 function post(path,payload){return api(path,{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)});}
 if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,preparePhoto,draftStore:newChatDrafts,isConnected:()=>connected,getVersion:()=>authVersion,onCreated:async(result,draft,submitted)=>{
-  if(result.delivery?.state==='sent'&&submitted){deliveryReceipts.begin(result.thread_id,'initial:'+result.thread_id,submitted.message,submitted.photos);deliveryReceipts.settle(result.thread_id,'initial:'+result.thread_id,result.delivery);}
+  if(submitted&&['sent','queued'].includes(result.delivery?.state)){
+    const id='initial:'+result.thread_id;
+    deliveryReceipts.begin(result.thread_id,id,submitted.message,submitted.photos,result.delivery.state==='queued'?CompanionConversation.queueKey(null):null);
+    deliveryReceipts.settle(result.thread_id,id,result.delivery,chatRequestVersion);
+  }
   inboxView='recent';el('search').value='';el('project-filter').value='';el('chat-filter').value='active';
   await refreshAll(true);await selectChat(result.thread_id);
   if(draft){drafts.set(result.thread_id,draft.message);photoDrafts.set(result.thread_id,draft.photos);el('instruction').value=draft.message;updateComposer();}
@@ -961,7 +969,7 @@ el("composer").addEventListener("submit",async event=>{
   commandAttempts.set(target,attempt);
   const checking=Boolean(attempt.retrying);
   const pickup=mode==='queue_and_open';
-  deliveryReceipts.begin(target,attempt.id,message,(photoDrafts.get(target)||[]).filter(photo=>photos.includes(photo.id)),pickup&&!checking?chatViewSequence:null);
+  deliveryReceipts.begin(target,attempt.id,message,(photoDrafts.get(target)||[]).filter(photo=>photos.includes(photo.id)),pickup&&!checking?CompanionConversation.queueKey(selectedData):null,pickup?CompanionConversation.pickupAnchor(selectedData):'');
   sending=true;renderMessages();jumpLatest();updateComposer();
   el("command-result").textContent=pickup?'':mode==='steer'?'Sending to the active desktop turn…':mode==='send'?'Starting the next desktop turn…':"Queueing for the selected desktop chat…";
   try{
@@ -1044,7 +1052,7 @@ const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>
 const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>{
   const live=selectedData?.control?.live;
   const recentPickup=selectedData?.waitingForPickup?.some(item=>Date.now()-item.timestamp<15000);
-  if(sending||recentPickup||deliveryReceipts.list(selected).length||CompanionConversation.working(live?.execution,connected))return 750;
+  if(sending||recentPickup||deliveryReceipts.list(selected).some(item=>item.state!=='waiting'||Date.now()-item.timestamp<15000)||CompanionConversation.working(live?.execution,connected))return 750;
   const recorded=selectedData?.last_recorded_turn;
   const newest=messageMap.size?Array.from(messageMap.values()).at(-1)?.timestamp:0;
   const lastUpdate=Math.max(newest||0,selectedData?.updated_at||0,(recorded?.started_at||0)*1000);

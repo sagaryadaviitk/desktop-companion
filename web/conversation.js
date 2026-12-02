@@ -37,12 +37,18 @@ window.CompanionConversation={
    map.set(message.id,message);
   }
  },
- queueView(data,working){
+ queueKey(data){
+  return JSON.stringify((data?.pending_instructions||[]).map(item=>item.id));
+ },
+ pickupAnchor(data){
+  return data?.messages?.findLast(message=>message.role==='user')?.id||'';
+ },
+ queueView(data,working,pickups=[]){
   const waiting=[],queued=[];
   const recorded=new Set(data.messages.filter(message=>message.role==='user'&&message.client_id).map(message=>message.client_id));
   for(const item of data.pending_instructions||[]){
    if(item.client_id&&recorded.has(item.client_id))continue;
-   if(working||item.answer||item.controls_reason)queued.push(item);
+   if(item.answer||item.controls_reason||(working&&!pickups.some(receipt=>receipt.queue_id===item.id)))queued.push(item);
    else waiting.push(item);
   }
   return {waiting,queued};
@@ -50,15 +56,33 @@ window.CompanionConversation={
  receipts(){
   const entries=new Map();
   return {
-   begin(thread,id,text,photos=[],pickupView=null){entries.set(id,{thread,id,text,photos:[...photos],pickupView,state:'sending',timestamp:Date.now()});},
+   begin(thread,id,text,photos=[],priorQueue=null,anchor=''){entries.set(id,{thread,id,text,photos:[...photos],priorQueue,anchor,state:'sending',timestamp:Date.now()});},
    settle(thread,id,result,readSequence=0){const item=entries.get(id);if(!item||item.thread!==thread)return;
     if(['sent','steered'].includes(result.state)&&typeof result.client_id==='string'&&result.client_id){Object.assign(item,{state:'accepted',client_id:result.client_id});}
-    else if(item.pickupView!==null&&result.state==='queued'&&result.queue_item_id){
+    else if(item.priorQueue!==null&&result.state==='queued'&&result.queue_item_id){
      Object.assign(item,{state:'waiting',queue_id:result.queue_item_id,readSequence});
     }else entries.delete(id);
    },
-   observed(thread,sequence){
-    for(const [id,item] of entries)if(item.thread===thread&&item.state==='waiting'&&sequence>item.readSequence)entries.delete(id);
+   observed(thread,sequence,data,now=Date.now()){
+    const anchor=window.CompanionConversation.pickupAnchor(data);
+    for(const [id,item] of entries){
+     if(item.thread!==thread||!item.queue_id||sequence<=item.readSequence)continue;
+     const queued=data.pending_instructions?.find(row=>row.id===item.queue_id);
+     if(queued){
+      Object.assign(item,{state:'waiting',text:queued.text,photos:queued.photos||[],client_id:queued.client_id,missingSince:null});
+      continue;
+     }
+     // The native queue can drain before the history index publishes the message.
+     // A remote deletion looks the same during this window. Never report it as sent.
+     item.missingSince??=now;
+     const newUser=anchor!==item.anchor;
+     const ambiguous=newUser&&(!item.client_id||data.messages.some(m=>m.id===anchor&&!m.client_id));
+     if(ambiguous||now-item.missingSince>=15000)entries.delete(id);
+     else item.state='syncing';
+    }
+   },
+   withdrawn(thread,queueId){
+    for(const [id,item] of entries)if(item.thread===thread&&item.queue_id===queueId)entries.delete(id);
    },
    remove(id){entries.delete(id);},
    list(thread,messages=[]){const recorded=new Set(messages.filter(m=>m.role==='user'&&m.client_id).map(m=>m.client_id));
