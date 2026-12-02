@@ -127,7 +127,7 @@ function updateComposer(){
   el('mode-steer').parentElement.hidden=el('mode-steer').hidden;
   for(const mode of ['queue','steer'])el('mode-'+mode).setAttribute('aria-pressed',String(mode==='queue'?deliveryMode!=='steer':deliveryMode==='steer'));
   el('control-status').classList.toggle('desktop-unavailable',refused&&available&&connected);
-  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Sync with Mac to send now, or choose Queue.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':deliveryMode==='queue_and_open'?'':refused?'Queued messages run when this chat is ready.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
+  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Sync with Mac to send now, or choose Queue.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':deliveryMode==='queue_and_open'?'':refused?'Live Steer is unavailable on this Mac. Queued messages run after the current turn.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
   el('connect-chat').hidden=!available||!connected||live.connected===true||live.model_selection===true;
   el('connect-chat').disabled=connectingChat||sending;
   el('connect-chat').textContent=connectingChat?'Syncing with Mac…':'Sync with Mac';
@@ -613,7 +613,7 @@ function renderMessages(preservePosition=false){
   const working=CompanionConversation.working(selectedData?.control?.live?.execution,connected);
   const waiting=selectedData?.waitingForPickup||[];
   const signature=JSON.stringify([messages,selectedData?.responses,nextBefore,loadingEarlier,receipts,waiting,working,
-    waiting.length&&[connected,selectedData.control.available,selectedData.control.live?.send_now,selectedData.control.live?.queue_steer],
+    waiting.length&&[connected,selectedData.control.available,selectedData.control.live?.send_now,selectedData.control.live?.queue_steer,selectedData.control.live?.execution?.turn_id],
     selectedData?.control?.live?.execution?.approval_count]);
   if(signature===lastSignature)return;
   const panel=el("messages"),nearBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
@@ -769,7 +769,7 @@ async function readCurrentChat() {
     el("activity").textContent=`${sync} · ${status} · ${shortTime(latest)}`;
     const available=data.control.available;
     el("control-status").textContent=available?(deliveryMode==='steer'?(data.control.live?.steer?'Send a correction to the active turn.':data.control.live?.reason||'Steering is unavailable. Choose Queue to send later.'):'Follow-ups wait in this chat’s desktop queue.'):data.control.reason;
-    const signature=JSON.stringify([queue.queued,data.control.live?.queue_steer,data.control.live?.send_now,data.queue_recovery,[...queueSteering]]);
+    const signature=JSON.stringify([queue.queued,available,data.control.live?.queue_steer,data.control.live?.send_now,execution?.turn_id,data.queue_recovery,[...queueSteering]]);
     if(signature!==pendingSignature){pendingSignature=signature;el("pending").replaceChildren();
       const queued=queueUI.render(data,queue.queued);if(queued)el('pending').append(queued);
       for(const item of data.queue_recovery||[])if(!item.confirmed)el('pending').append(recoveryCard(data,item));

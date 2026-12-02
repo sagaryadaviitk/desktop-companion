@@ -5,7 +5,7 @@ This release updates the mobile web chat, Mac delivery path and setup guides. Ea
 ## Changes
 
 - Idle Send uses direct input when Companion can verify a writable desktop owner. Otherwise it queues the message and opens the selected chat in the configured Mac app. The queue path validates the chat without loading its transcript. Opening a chat preserves the app’s launch mode.
-- Mobile keeps the outgoing message visible while its delivery is being confirmed and reconciles it with Mac history. Retrying the same accepted request uses its receipt. The queue distinguishes pending follow-ups from earlier edits. Answered questions clear from the conversation and inbox.
+- Mobile keeps the outgoing message visible while its delivery is being confirmed and reconciles it with Mac history. Retrying the same accepted request uses its receipt. Queued Steer checks the current chat and live action at tap time. The queue distinguishes pending follow-ups from earlier edits. Answered questions clear from the conversation and inbox.
 - New Chat checks the chosen project and folder before submitting the first message. The conversation view shows supported chat images, graphs, linked outputs and explicitly shared local HTML. Self-contained HTML reports retain their interactions. Desktop browser snapshots and internal browser-completion markers are excluded.
 - Working and conversation status distinguish recent activity from a verified active owner. The Changes tab is conditional on recorded changes. Chat and workspace refreshes pause in the background. Tunnel recovery can retry after edge DNS returns.
 - Local LLM setup, routing and UI have been removed. Desktop chats continue using the Mac’s configured models.

@@ -22,7 +22,17 @@ window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConne
    for(const [action,label,enabled] of [['steer',data.control?.live?.send_now?'Send now':'Steer now',(data.control?.live?.queue_steer||data.control?.live?.send_now)&&item.can_steer],['edit','Edit',item.can_edit],['delete','Delete',item.can_delete]]){
     if(action==='steer'&&!enabled)continue;
     const button=make('button',label,'quiet-button queue-action');button.type='button';button.dataset.action=action;button.setAttribute('aria-label',`${label} queued message`);button.disabled=!isConnected()||data.control?.available===false||!enabled||busy.has(item.id);button.title=enabled?label:'This action needs the connected desktop or supported message content.';
-    button.addEventListener('click',async()=>{if(button.disabled)return;if(action!=='steer'){open(item,data,action);return;}button.disabled=true;button.textContent='Sending…';busy.add(item.id);try{await steer(item,data);}catch(e){onResult(e.message);}finally{busy.delete(item.id);await refresh();}});actions.append(button);
+    button.addEventListener('click',async()=>{
+     if(button.disabled||!isConnected())return;
+     if(action!=='steer'){open(item,data,action);return;}
+     const current=getChat(),live=current?.control?.live;
+     if(current?.id!==data.id||current.control.available===false)return;
+     // The button's label and the operation must agree even during a refresh.
+     if(data.control.live.send_now?!live?.send_now:!live?.queue_steer){await refresh();return;}
+     button.disabled=true;button.textContent='Sending…';busy.add(item.id);
+     try{await steer(item,current);}catch(e){onResult(e.message);}finally{busy.delete(item.id);await refresh();}
+    });
+    actions.append(button);
    }
   return actions;
  }

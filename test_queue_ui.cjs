@@ -10,11 +10,12 @@ class Element{
 function walk(root){return [root,...root.children.flatMap(walk)];}
 function document(){const nodes=new Map();return {nodes,body:new Element(),createElement:tag=>new Element(tag),getElementById(id){if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);}};}
 function queueFixture(){
+ let latest,steered;
  const doc=document(),calls=[],results=[];let refreshes=0,fail=false;const item={id:'queue-1',revision:'a'.repeat(64),text:'Original',editable_text:'Original',can_steer:true,can_edit:true,can_delete:true,attachment_count:1,photos:[{id:'photo-1',name:'Screenshot',url:'/api/photos/photo-1'}]};
  const data={id:'chat-1',control:{live:{queue_steer:true}},pending_instructions:[item]},context={window:{},document:doc,crypto:{randomUUID:()=>`request-${calls.length+1}`}};
  vm.runInNewContext(fs.readFileSync(__dirname+'/web/queue.js','utf8'),context);
- const ui=context.window.CompanionQueue.install({document:doc,getChat:()=>data,isConnected:()=>true,request:async(path,payload)=>{calls.push({path,payload});if(fail)throw Error('Acknowledgement lost');return {state:path.endsWith('edit')?'updated':'deleted',message:'Saved'};},steer:async()=>{},refresh:async()=>refreshes++,onResult:(...args)=>results.push(args)});
- const rendered=ui.render(data);return {ui,doc,calls,results,data,item,rendered,setFail:value=>fail=value,refreshes:()=>refreshes};
+ const ui=context.window.CompanionQueue.install({document:doc,getChat:()=>latest||data,isConnected:()=>true,request:async(path,payload)=>{calls.push({path,payload});if(fail)throw Error('Acknowledgement lost');return {state:path.endsWith('edit')?'updated':'deleted',message:'Saved'};},steer:async(item,chat)=>{steered={item,chat};},refresh:async()=>refreshes++,onResult:(...args)=>results.push(args)});
+ const rendered=ui.render(data);return {ui,doc,calls,results,data,item,rendered,setChat:chat=>latest=chat,steered:()=>steered,setFail:value=>fail=value,refreshes:()=>refreshes};
 }
 test('queued photos have a count and thumbnails; editing preserves the entry rather than sending again',async()=>{
  const f=queueFixture();assert.match(f.rendered.children[0].textContent,/1 photo/);assert.equal(walk(f.rendered).filter(n=>n.tag==='img')[0].src,'/api/photos/photo-1');
@@ -118,4 +119,17 @@ test('a waiting bubble keeps its photo and offers the same edit control as the q
  await walk(options).find(n=>n.dataset.action==='edit').emit('click');
  assert.equal(f.doc.getElementById('queue-message').value,'Original');
  assert.equal(f.calls.length,0);
+});
+
+test('queued Steer uses the latest active turn and never turns an old Steer button into Send',async()=>{
+ for(const live of [{queue_steer:true,execution:{turn_id:'next-turn'}},{send_now:true},{}]){
+  const f=queueFixture(),current={...f.data,control:{available:true,live}};
+  f.setChat(current);
+  await walk(f.rendered).find(n=>n.dataset.action==='steer').emit('click');
+  if(live.queue_steer){
+   assert.equal(f.steered().chat,current);
+   assert.equal(f.steered().item,f.item);
+  }else assert.equal(f.steered(),undefined);
+  assert.equal(f.refreshes(),1);
+ }
 });
