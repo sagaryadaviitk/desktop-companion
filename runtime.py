@@ -6,14 +6,13 @@ import os
 from pathlib import Path
 import selectors
 import shutil
-import stat
+import re
 import subprocess
 import threading
 import time
 
 
-class RuntimeUnavailable(Exception):
-    pass
+from shared_control import SharedClient, RuntimeUnavailable, private_endpoint
 
 
 class RpcClient:
@@ -215,58 +214,81 @@ class SharedRuntime:
     """Only the existing shared daemon may control desktop work. Never start/resume a chat."""
     REASON = "The desktop shared-control connection is unavailable. Queue follow-ups still work."
 
-    def __init__(self, home, executable=None, client_factory=RpcClient):
-        self.home = Path(home).resolve()
-        self.socket = self.home / "app-server-control" / "app-server-control.sock"
-        self.executable = executable or shutil.which("codex")
+    def __init__(self, home, executable=None, client_factory=SharedClient):
+        self.socket = Path(home).resolve() / "app-server-control" / "app-server-control.sock"
         self.client_factory = client_factory
 
     def present(self):
-        try:
-            info = self.socket.lstat();directory=self.socket.parent.stat()
-            return bool(self.executable and info.st_uid == directory.st_uid == os.getuid()
-                        and stat.S_ISDIR(directory.st_mode) and not directory.st_mode & 0o022
-                        and stat.S_ISSOCK(info.st_mode) and not info.st_mode & 0o077)
-        except OSError:
-            return False
+        return private_endpoint(self.socket) is not None
 
     def client(self):
-        if not self.present():
+        endpoint = private_endpoint(self.socket)
+        if endpoint is None:
             raise RuntimeUnavailable(self.REASON)
-        return self.client_factory([self.executable, "app-server", "proxy", "--sock", str(self.socket)], timeout=5)
+        return self.client_factory(endpoint)
 
     @staticmethod
     def loaded(client, thread_id):
-        if thread_id not in client.call("thread/loaded/list", {}).get("data", []):
-            raise RuntimeUnavailable("This chat is not loaded in the shared desktop runtime. Open it on your Mac first.")
-        thread = client.call("thread/read", {"threadId": thread_id, "includeTurns": False}).get("thread", {})
-        if thread.get("canAcceptDirectInput") is not True:
-            raise RuntimeUnavailable("This chat cannot accept direct input from the shared desktop runtime.")
+        # An unloaded stored chat also has metadata. Only a loaded, writable chat qualifies.
+        thread = client.call('thread/read', {'threadId': thread_id, 'includeTurns': False}).get('thread', {})
+        if (thread.get('id') != thread_id or thread.get('canAcceptDirectInput') is not True or
+                thread.get('status', {}).get('type') not in ('idle', 'active')):
+            raise RuntimeUnavailable('Open this chat on the Mac to connect its live controls.')
         return thread
 
+    @staticmethod
+    def execution(client, thread):
+        state, turn_id = 'idle', None
+        if thread['status']['type'] == 'active':
+            page = client.call('thread/turns/list', {'threadId': thread['id'], 'limit': 1,
+                                                     'sortDirection': 'desc', 'itemsView': 'notLoaded'})
+            turns = page.get('data')
+            latest = turns[0] if isinstance(turns, list) and turns and isinstance(turns[0], dict) else {}
+            if latest.get('status') == 'inProgress' and isinstance(latest.get('id'), str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', latest['id']):
+                state, turn_id = 'working', latest['id']
+            else:
+                state = 'unknown'
+        return {'status': state, 'turn_id': turn_id, 'checked_at': int(time.time() * 1000)}
+
+    def describe(self, client, thread):
+        execution = self.execution(client, thread)
+        return {'connected': True, 'stage': 'ready', 'transport': 'shared', 'execution': execution,
+                'steer': execution['status'] == 'working', 'send_now': execution['status'] == 'idle',
+                'model_selection': True, 'model': thread.get('model'), 'effort': thread.get('reasoningEffort'),
+                'reason': 'Connected to the shared desktop chat.'}
+
     def capabilities(self, thread_id):
-        value = {"steer": False, "model_selection": False, "reason": self.REASON}
-        if not self.present():
-            return value
         try:
             with self.client() as client:
-                thread = self.loaded(client, thread_id)
-                active = thread.get("status", {}).get("type") == "active"
-                return {"steer": active, "model_selection": True,
-                        "reason": "Steer the current turn." if active else "Steering is available while this chat is running.",
-                        "model": thread.get("model"), "effort": thread.get("reasoningEffort")}
-        except (OSError, RuntimeUnavailable):
-            return value
+                return self.describe(client, self.loaded(client, thread_id))
+        except (OSError, RuntimeUnavailable, TypeError, ValueError, AttributeError):
+            return {'connected': False, 'steer': False, 'model_selection': False, 'reason': self.REASON}
 
-    def steer(self, thread_id, message, expected_turn_id,photos=None,client_id=None):
+    def submit(self, client, thread_id, message, photos, client_id, expected_turn_id=None):
+        thread = self.loaded(client, thread_id)
+        if expected_turn_id is None and thread['status']['type'] != 'idle':
+            raise RuntimeUnavailable('This chat is working. Refresh before sending.')
+        if expected_turn_id is not None and thread['status']['type'] != 'active':
+            raise RuntimeUnavailable('The active turn changed. Refresh before steering.')
+        params = {'threadId': thread_id, 'input': [{'type': 'text', 'text': message}] +
+                  [{'type': 'localImage', 'path': path} for path in photos or []]}
+        if client_id:
+            params['clientUserMessageId'] = client_id
+        if expected_turn_id is None:
+            result = client.call('turn/start', params).get('turn', {})
+            turn_id = result.get('id')
+            if not isinstance(turn_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', turn_id) or result.get('status') != 'inProgress':
+                raise RuntimeUnavailable('Desktop start acknowledgement could not be verified. Check this chat before retrying.')
+            return {'state': 'sent', 'turn_id': turn_id, 'client_id': client_id, 'message': 'Sent to the desktop chat.'}
+        params['expectedTurnId'] = expected_turn_id
+        result = client.call('turn/steer', params)
+        if result.get('turnId') != expected_turn_id:
+            raise RuntimeUnavailable('Steering acknowledgement could not be verified. Check this chat before retrying.')
+        return {'state': 'steered', 'turn_id': expected_turn_id, 'client_id': client_id, 'message': 'Sent to the active desktop turn.'}
+
+    def steer(self, thread_id, message, expected_turn_id, photos=None, client_id=None):
         with self.client() as client:
-            self.loaded(client, thread_id)
-            params={"threadId":thread_id,"expectedTurnId":expected_turn_id,"input":[{"type":"text","text":message}]+[{'type':'localImage','path':p} for p in photos or []]}
-            if client_id:params['clientUserMessageId']=client_id
-            result=client.call("turn/steer",params)
-            if result.get("turnId") != expected_turn_id:
-                raise RuntimeUnavailable("Steering acknowledgement could not be verified. Check the desktop before retrying.")
-            return {"state": "steered", **({"client_id":client_id} if client_id else {}), "turn_id":expected_turn_id, "message": "Sent to the active turn. Completion is not yet confirmed."}
+            return self.submit(client, thread_id, message, photos, client_id, expected_turn_id)
 
     def set_model(self, thread_id, model, effort=None):
         with self.client() as client:

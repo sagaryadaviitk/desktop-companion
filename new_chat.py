@@ -12,7 +12,9 @@ import subprocess
 from contextlib import closing
 from pathlib import Path
 
-from runtime import RpcClient, RuntimeUnavailable
+from runtime import RpcClient, RuntimeUnavailable, SharedRuntime
+from configuration import ROOT, load
+from shared_control import WHEEL
 
 
 CHAT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -50,10 +52,11 @@ class NewChat:
     def targets(self):
         return [{key:value for key,value in target.items() if key not in ('path','project_id')} for target in self._targets()]
 
-    @staticmethod
-    def open_desktop(thread_id):
-        # A supported desktop deep link. No UI scripting, prompt injection, or shell.
-        subprocess.run(['/usr/bin/open', 'codex://threads/'+thread_id], stdin=subprocess.DEVNULL,
+    def open_desktop(self, thread_id):
+        command = ['/usr/bin/open']
+        if (ROOT / '.state' / 'shared-client' / WHEEL).is_file() and SharedRuntime(self.home).present():
+            command.extend(['--env', 'CODEX_APP_SERVER_USE_LOCAL_DAEMON=1', '-a', str(load().app_path())])
+        subprocess.run([*command, 'codex://threads/'+thread_id], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
 
     def metadata(self,thread_id):

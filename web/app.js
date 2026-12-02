@@ -985,7 +985,11 @@ window.addEventListener('online',wakeReads);
 window.addEventListener('offline',pauseReads);
 const pollingEnabled=()=>!document.hidden&&navigator.onLine!==false&&!document.body.classList.contains('signed-out');
 const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?15000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
-const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>sending||deliveryReceipts.list(selected).length||CompanionConversation.working(selectedData?.control?.live?.execution,connected)?750:3000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
+const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>{
+  const live=selectedData?.control?.live;
+  if(sending||deliveryReceipts.list(selected).length||CompanionConversation.working(live?.execution,connected))return 750;
+  return live?.transport==='shared'?1000:3000;
+},retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
 function mediaReturn(){const id=new URLSearchParams(location.search).get('media');return /^[a-z0-9][a-z0-9-]{0,79}$/.test(id||'')?'/media?item='+id:null;}
 async function initialize(){if(starting)return;starting=true;el("startup-retry").hidden=true;try{const auth=await api("/api/auth/status");if(auth.authenticated){if(mediaReturn()){location.assign(mediaReturn());return;}if(auth.csrf){
       csrf=auth.csrf;connected=true;

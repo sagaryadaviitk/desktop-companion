@@ -6,6 +6,7 @@ The phone never chooses an IPC method, socket, owner, or permission configuratio
 
 import json
 from collections import OrderedDict
+from contextlib import ExitStack, contextmanager
 import threading
 import base64
 import hashlib
@@ -339,11 +340,33 @@ class DesktopRuntime:
                 while len(self.large_snapshots)>64:self.large_snapshots.popitem(last=False)
             raise
 
+    @contextmanager
+    def channel(self, thread_id, timeout=3):
+        """Choose an already loaded chat before dispatch. Never switch after a write."""
+        with ExitStack() as stack:
+            try:
+                client = stack.enter_context(self.client(timeout=timeout))
+                owner, settings = self.owner(client, thread_id)
+            except (OSError, ValueError, RuntimeUnavailable) as native_error:
+                stack.close()
+                try:
+                    client = stack.enter_context(self.shared.client())
+                    settings = self.shared.loaded(client, thread_id)
+                except (OSError, ValueError, RuntimeUnavailable):
+                    raise native_error
+                owner = None
+            yield client, owner, settings
+
+    def current_execution(self, client, owner, thread_id):
+        if owner is None:
+            return self.shared.execution(client, self.shared.loaded(client, thread_id))
+        return client.execution_state(thread_id, owner)
+
     def connection(self, thread_id):
         """Confirm the exact owner without fetching a conversation snapshot."""
         try:
-            with self.client(timeout=2) as client:
-                self.owner(client, thread_id)
+            with self.channel(thread_id, timeout=2):
+                pass
             return {'connected': True, 'stage': 'ready'}
         except ConnectionRefusedError:
             return {'connected': False, 'stage': 'listener_refused',
@@ -356,8 +379,11 @@ class DesktopRuntime:
     def capabilities(self, thread_id, *, on_transcript=None):
         value = {'steer': False, 'send_now': False, 'model_selection': False, 'connected':False, 'reason': self.REASON}
         try:
-            with self.client(timeout=2) as client:
-                owner, settings = self.owner(client, thread_id)
+            with self.channel(thread_id, timeout=2) as (client, owner, settings):
+                if owner is None:
+                    live = self.shared.describe(client, settings)
+                    live['queue_steer'] = bool(live['steer'] and self.promotions and self.queue_reader)
+                    return live
                 # Owner discovery + resumed model settings establish the chat
                 # connection independently of its potentially enormous history.
                 value.update(connected=True,model_selection=True,model=settings.get('model'),effort=settings.get('reasoningEffort'),
@@ -381,8 +407,9 @@ class DesktopRuntime:
 
     def execution_state(self,thread_id):
         try:
-            with self.client(timeout=1) as client:
-                owner,_=self.owner(client,thread_id)
+            with self.channel(thread_id, timeout=1) as (client, owner, thread):
+                if owner is None:
+                    return self.shared.execution(client, thread)
                 return self.observe_execution(client,thread_id,owner)
         except (OSError,ValueError,KeyError,TypeError,AttributeError,RuntimeUnavailable):
             return {'status':'unknown','turn_id':None,'checked_at':int(time.time()*1000)}
@@ -411,11 +438,13 @@ class DesktopRuntime:
                             'fileAttachments': [], 'imageAttachments': [], 'ideContext': None}}
 
     def steer(self, thread_id, message, expected_turn_id,photos=None):
-        with self.client() as client:
-            owner,_=self.owner(client,thread_id)
-            thread=self.thread_reader(thread_id);execution=client.execution_state(thread_id,owner)
+        with self.channel(thread_id) as (client, owner, _):
+            thread=self.thread_reader(thread_id)
+            execution=self.current_execution(client,owner,thread_id)
             if thread.get('archived') or execution['status']!='working' or execution['turn_id']!=expected_turn_id:
                 raise QueueNotClaimed('The active turn changed. Refresh before steering; no message was submitted.')
+            if owner is None:
+                return self.shared.submit(client, thread_id, message, photos, str(uuid.uuid4()), expected_turn_id)
             if self.shared.present() and self.shared.capabilities(thread_id).get('steer') is True:
                 return self.shared.steer(thread_id,message,expected_turn_id,photos=photos,client_id=str(uuid.uuid4()))
             return self._steer(client,owner,thread_id,thread,message,photos or [],str(uuid.uuid4()),expected_turn_id)
@@ -438,11 +467,12 @@ class DesktopRuntime:
                 'message':'Accepted by your Mac after the active turn advanced. It was not added to the queue.' if changed else 'Accepted by the active desktop turn. It was not added to the queue.'}
 
     def send_now(self, thread_id, message,photos=None):
-        with self.client() as client:
-            owner, _ = self.owner(client, thread_id)
+        with self.channel(thread_id) as (client, owner, _):
             thread = self.thread_reader(thread_id)
-            if thread.get('archived') or client.execution_state(thread_id,owner)['status']!='idle':
+            if thread.get('archived') or self.current_execution(client,owner,thread_id)['status']!='idle':
                 raise RuntimeUnavailable('This chat is now working. Refresh and choose Queue or Steer.')
+            if owner is None:
+                return self.shared.submit(client, thread_id, message, photos, str(uuid.uuid4()))
             return self._start(client, owner, thread_id, thread, message, photos, str(uuid.uuid4()))
 
     def _start(self, client, owner, thread_id, thread, message, photos, identity):
@@ -458,9 +488,10 @@ class DesktopRuntime:
         return {'state': 'sent', 'turn_id': turn['id'], 'client_id': identity, 'message': 'Sent to the desktop. A new turn has started.'}
 
     def set_model(self, thread_id, model, effort=None):
-        with self.client() as client:
-            owner,_=self.owner(client,thread_id)
+        with self.channel(thread_id) as (client, owner, _):
             if self.thread_reader(thread_id).get('archived'):raise RuntimeUnavailable('Restore this chat before changing its model.')
+            if owner is None:
+                return self.shared.set_model(thread_id, model, effort)
             settings={'model':model}
             if effort:settings['effort']=effort
             # Omitting activeTurnId selects the native next-turn settings path.
@@ -478,12 +509,10 @@ class DesktopRuntime:
     def promote_queued(self,thread_id,item,expected_turn_id):
         if not self.promotions or not self.queue_reader:raise RuntimeUnavailable('Queue promotion is unavailable.')
         expected_status='idle' if expected_turn_id is None else 'working'
-        try:client=self.client()
-        except (OSError,ValueError,RuntimeUnavailable) as error:raise QueueNotClaimed('Desktop connection is unavailable. The message is still queued; reconnect and retry.') from error
-        with client:
+        with ExitStack() as stack:
             try:
-                owner,_=self.owner(client,thread_id)
-                execution=client.execution_state(thread_id,owner)
+                client, owner, _ = stack.enter_context(self.channel(thread_id))
+                execution=self.current_execution(client,owner,thread_id)
                 if execution['status']!=expected_status or execution['turn_id']!=expected_turn_id:
                     raise RuntimeUnavailable('The active turn changed. The message is still queued.')
             except (OSError,ValueError,RuntimeUnavailable) as error:raise QueueNotClaimed(str(error)) from error
@@ -507,12 +536,14 @@ class DesktopRuntime:
                     self.promotions.stage(item['id'],'unknown',prompt if isinstance(prompt,str) else None)
                     raise RuntimeUnavailable('The removed message changed or could not be verified. Its text is saved for review below; no Steer was sent.')
                 # Claim first; never send a copy while the original remains eligible for execution.
-                thread=self.thread_reader(thread_id);execution=client.execution_state(thread_id,owner)
+                thread=self.thread_reader(thread_id);execution=self.current_execution(client,owner,thread_id)
                 if execution['status']!=expected_status or execution['turn_id']!=expected_turn_id:
                     raise RuntimeUnavailable('The turn ended during promotion. The message is saved for review below; it was not resent.')
                 if thread.get('archived') or (self.receipt_reader and self.receipt_reader(thread_id,item['client_id'])):
                     raise RuntimeUnavailable('The conversation changed while claiming this message.')
-                if expected_status=='idle':
+                if owner is None:
+                    result=self.shared.submit(client,thread_id,item['text'],item.get('photos',[]),item['client_id'],expected_turn_id)
+                elif expected_status=='idle':
                     result=self._start(client,owner,thread_id,thread,item['text'],item.get('photos',[]),item['client_id'])
                 else:
                     result=self._steer(client,owner,thread_id,thread,item['text'],item.get('photos',[]),item['client_id'],expected_turn_id,item['id'])

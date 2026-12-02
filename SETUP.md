@@ -6,7 +6,7 @@ This is a local companion for the desktop app’s own chats. It uses macOS APIs 
 
 - **Repository access:** this is a private repository. Ask its owner to grant your GitHub account access, then authenticate through `gh auth login`. Authentication alone does not grant access. A source-only ZIP is an alternative when supplied by an authorized owner.
 - **Compatible Mac and desktop app:** the native app declares macOS 13.0 as its minimum, but older OS/SDK combinations are not certified by that declaration. Read the [tested baseline and limits](COMPATIBILITY.md#compatibility-baseline). Install and sign in to the intended desktop app normally, then create or open a local chat. It must provide this adapter's supported local history and native owner protocols; an unrelated desktop app or a cloud-only chat is insufficient.
-- **Python 3.11 or newer:** select the actual interpreter below. The macOS-provided `python3` can still be older even when a newer Python is installed. The desktop bridge needs no pip packages or separate OpenAI API key.
+- **Python 3.11 or newer:** select the actual interpreter below. The macOS-provided `python3` can still be older even when a newer Python is installed. The legacy connection uses the Python standard library. The optional shared connection uses one pinned, pure-Python WebSocket client.
 - **Git and GitHub CLI** for cloning/updating; **Apple command-line tools and a usable Swift/macOS SDK** for building the optional native app. Install Apple tools with `xcode-select --install`, complete any normal setup prompts, and let `doctor` check them. Raycast is optional; Finder or `open` can launch the app.
 - **Remote phone access only:** `cloudflared`, your own Cloudflare account, and a domain configured on Cloudflare with a hostname you control. Each Mac needs its own locally managed tunnel and credential. A temporary Quick Tunnel is not the configured, paired HTTPS-origin workflow described here.
 - **Tests only:** Node 24 for the JavaScript suite. Node is not needed by the running service.
@@ -52,6 +52,19 @@ The native build check runs the Swift compiler and verifies the selected macOS S
 Native app updates copy the completed build into a temporary folder beside the destination before replacing the installed app. A failed copy leaves the working app untouched; a failed activation restores it. The previous version is retained at `~/Applications/.Desktop Companion.previous`. Because the replacement renames stay on the destination disk, the source folder can live on a different volume. A running copy is not restarted by this installer; reopen the control app after a successful update.
 
 A clean copy is configured **locally only**; after explicit service installation, the dashboard is <http://127.0.0.1:8765>. Setup does not change sleep, passwords, FileVault, or Locked Use. For remote work with the display off or lid closed, open **Unattended mode → Keep working when the lid is closed → Apply settings…** and authenticate in macOS on this Mac. This installs Companion’s local power helper: charger or battery at 20% and above stays awake; below 20% on battery, normal sleep is allowed. The defaults turn the screen off after 5 minutes on battery and 10 minutes on power. These behaviors ship with the source, but administrator authorization is local to each Mac. Before uninstalling, turn the setting off and apply to remove the helper. The setup check reads history metadata and checks dependencies; it does not read credentials or send chat instructions.
+
+## Shared desktop connection
+
+On compatible ChatGPT for Mac builds, the desktop and Companion can use the same local app server. From the permanent Companion runtime checkout, prepare the private client and start the daemon with the CLI bundled with the selected desktop app. These commands require Python 3.11 or later.
+
+```sh
+"$COMPANION_PYTHON" -m pip download --require-hashes --no-deps -r requirements-shared.txt -d .state/shared-client
+cli_path=$("$COMPANION_PYTHON" -c 'from configuration import load; print(load().codex_path())')
+"$cli_path" app-server daemon start
+"$cli_path" app-server daemon version
+```
+
+Save active work and quit ChatGPT normally. On the next launch run `/usr/bin/open --env CODEX_APP_SERVER_USE_LOCAL_DAEMON=1 -a /Applications/ChatGPT.app` (adjust the app path if configured elsewhere). This setting applies to that launch. Companion also supplies it when you use **Open chat on Mac** with the prepared client and running daemon. Open the intended chat on the Mac. Companion checks the exact chat identity and the server's direct-input capability before offering Send or Steer. The daemon uses a private Unix socket. The phone continues to use the existing paired HTTPS gateway.
 
 ## Background installation and security recovery
 

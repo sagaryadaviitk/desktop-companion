@@ -92,7 +92,7 @@ class RuntimeTests(unittest.TestCase):
             def call(self,method,params):
                 calls.append((method,params))
                 if method=='thread/loaded/list':return {'data':['chat-1'] if loaded else []}
-                if method=='thread/read':return {'thread':{'canAcceptDirectInput':True,'status':{'type':'active' if active else 'idle'},'model':'model-a','reasoningEffort':'high'}}
+                if method=='thread/read':return {'thread':{'id':'chat-1','canAcceptDirectInput':True if loaded else None,'status':{'type':'active' if active else 'idle'},'model':'model-a','reasoningEffort':'high'}}
                 if method=='turn/steer':return {'turnId':ack}
                 return {}
         return Client(),calls
@@ -109,7 +109,7 @@ class RuntimeTests(unittest.TestCase):
     def test_unloaded_chat_is_never_resumed(self):
         runtime=SharedRuntime('/unused');client,calls=self.client(loaded=False)
         with patch.object(runtime,'client',return_value=client),self.assertRaises(RuntimeUnavailable):runtime.steer('chat-1','correction','turn-1')
-        self.assertEqual([method for method,_ in calls],['thread/loaded/list'])
+        self.assertEqual([method for method,_ in calls],['thread/read'])
 
     def test_model_change_only_touches_model_and_effort_and_verifies_readback(self):
         runtime=SharedRuntime('/unused');client,calls=self.client()

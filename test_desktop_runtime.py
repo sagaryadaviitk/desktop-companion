@@ -65,6 +65,7 @@ class DesktopRuntimeTests(unittest.TestCase):
         self.atomic_calls=[]
         outer=self
         class Atomic:
+            def client(self):raise RuntimeUnavailable("No independent chat in this fixture")
             def present(self):return True
             def capabilities(self,_):return {'steer':True}
             def steer(self,*args,**kwargs):
