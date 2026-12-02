@@ -116,7 +116,8 @@ function updateComposer(){
   for(const mode of ['queue','steer'])el('mode-'+mode).setAttribute('aria-pressed',String(mode==='queue'?deliveryMode!=='steer':deliveryMode==='steer'));
   if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Live Send is unavailable. Choose Queue to save this follow-up for later.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
   el('connect-chat').hidden=!available||!connected||live.connected===true||live.model_selection===true;el('connect-chat').disabled=connectingChat||sending;
-  el('connect-chat').textContent=connectingChat?'Opening on Mac…':live.stage==='listener_refused'?'Open chat on Mac ↗':'Connect this chat to desktop ↗';
+  if(live.stage==='listener_refused')el('connect-chat').textContent=connectingChat?'Opening on Mac…':'Open chat on Mac ↗';
+  else el('connect-chat').textContent=connectingChat?'Connecting to desktop…':'Connect this chat to desktop ↗';
   el('connect-chat').setAttribute('aria-busy',String(connectingChat));
   const model=live.model||selectedData?.details?.model;
   const modelName=(currentStatus?.models||[]).find(item=>item.id===model)?.name||model;

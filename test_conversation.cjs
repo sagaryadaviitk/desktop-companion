@@ -92,11 +92,12 @@ test('changing chat or browser session cancels connection confirmation before an
 test('Connect button reflects owner connection independently of activity and shows pending feedback',()=>{
  const source=fs.readFileSync(__dirname+'/web/app.js','utf8');
  const fragment=source.slice(source.indexOf("  el('connect-chat').hidden="),source.indexOf('  const model=live.model'));
- for(const [live,pending,hidden]of [[{connected:true,execution:{status:'unknown'}},false,true],[{connected:false},true,false],[{connected:false},false,false]]){
+ for(const [live,pending,hidden]of [[{connected:true,execution:{status:'unknown'}},false,true],[{connected:false},true,false],[{connected:false},false,false],[{stage:'listener_refused'},true,false],[{stage:'listener_refused'},false,false]]){
   const button={setAttribute(name,value){this[name]=value;}};
   vm.runInNewContext(fragment,{el:()=>button,available:true,connected:true,live,connectingChat:pending,sending:false});
   assert.equal(button.hidden,hidden);assert.equal(button.disabled,pending);assert.equal(button['aria-busy'],String(pending));
-  assert.match(button.textContent,pending?/Connecting/:/Connect this chat/);
+  if(live.stage==='listener_refused')assert.match(button.textContent,pending?/Opening on Mac/:/Open chat on Mac/);
+  else assert.match(button.textContent,pending?/Connecting/:/Connect this chat/);
  }
 });
 
