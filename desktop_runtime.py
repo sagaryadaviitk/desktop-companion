@@ -282,6 +282,7 @@ class DesktopClient:
 
 class DesktopRuntime:
     REASON = 'Live desktop controls are disconnected. Queue can still save a follow-up for later.'
+    REFUSED = 'The desktop control connection is unavailable. Queue saves a follow-up for later. Use the Mac composer to send immediately.'
 
     def __init__(self, home, thread_reader, client_factory=DesktopClient, shared=None,queue_reader=None,receipt_reader=None,promotions=None,queue_claimer=None,approval_redactor=str,observation_clock=time.monotonic):
         self.home = Path(home).resolve()
@@ -346,7 +347,7 @@ class DesktopRuntime:
             return {'connected': True, 'stage': 'ready'}
         except ConnectionRefusedError:
             return {'connected': False, 'stage': 'listener_refused',
-                    'reason': 'The desktop app is open but its control connection is unavailable. Save active work, quit and reopen ChatGPT on the Mac, then connect again.'}
+                    'reason': self.REFUSED}
         except RuntimeUnavailable as error:
             return {'connected': False, 'stage': 'waiting', 'reason': str(error)}
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -374,7 +375,7 @@ class DesktopRuntime:
                     'queue_steer':bool(active and self.promotions and self.queue_reader), 'execution':execution,
                     'reason':'Connected to the desktop chat.'}
         except ConnectionRefusedError:
-            return {**value, 'stage': 'listener_refused', 'reason': 'ChatGPT is not accepting live controls. Reopen ChatGPT on your Mac, then connect again. Queue remains available.'}
+            return {**value, 'stage': 'listener_refused', 'reason': self.REFUSED}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeUnavailable):
             return value
 

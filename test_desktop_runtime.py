@@ -175,8 +175,10 @@ class DesktopRuntimeTests(unittest.TestCase):
     def test_refused_listener_and_unresumed_owner_have_different_recovery(self):
         runtime=DesktopRuntime(self.home,lambda _: {})
         with patch.object(runtime,'client',side_effect=ConnectionRefusedError):
-            self.assertEqual(runtime.connection('chat')['stage'],'listener_refused')
-            self.assertFalse(runtime.capabilities('chat')['connected'])
+            check=runtime.connection('chat');live=runtime.capabilities('chat')
+            self.assertEqual(check['stage'],'listener_refused')
+            self.assertFalse(live['connected']);self.assertFalse(live['send_now']);self.assertFalse(live['steer'])
+            self.assertEqual(check['reason'],live['reason']);self.assertIn('Queue saves',live['reason'])
         self.resume_state='loading'
         self.assertEqual(runtime.connection('chat')['stage'],'waiting')
         self.resume_state='resumed'

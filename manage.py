@@ -158,7 +158,9 @@ def main():
             if not db.execute('SELECT 1 FROM threads WHERE id=?',(args.chat,)).fetchone():raise ValueError('Unknown desktop chat.')
         route=ResponseAssets(ROOT/'.state/response-assets.sqlite',history).publish(args.chat,args.file,args.preview_url)
         from access import RemoteSettings
-        print((RemoteSettings(ROOT/'.state/remote.json').origin() or 'http://127.0.0.1:8765')+route)
+        hostname=load(ROOT).hostname
+        origin='https://'+hostname if hostname else RemoteSettings(ROOT/'.state/remote.json').origin()
+        print((origin or 'http://127.0.0.1:8765')+route)
         return
     if args.command=='bundle':
         count=bundle(args.output);print(f'Exported {count} source files: {args.output.resolve()}\nMachine configuration, sessions, photos, logs, and tunnel credentials are excluded.');return

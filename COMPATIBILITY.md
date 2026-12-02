@@ -23,6 +23,9 @@ Complete these checks on each destination Mac before relying on remote control. 
 No fresh-Mac installation was performed for this documentation revision.
 
 
+
+A December 2 check on macOS with ChatGPT 26.1120.50957 found that its local app server used stdio and Companion's desktop control endpoint refused connections after a full relaunch. The desktop accepted the request to open the exact chat. History, paired report access and the queue are separate from immediate Send and Steer. When this happens, **Open chat on Mac** opens the conversation and **Queue** saves a follow-up. Immediate input can be sent from the Mac composer. A relaunch alone did not restore live control in this installation.
+
 ## Destination-Mac acceptance checklist
 
 Select `COMPANION_PYTHON` in this terminal using [SETUP prerequisites](SETUP.md#prerequisites). Record **pass / fail / not tested**, date, source commit (or supplied ZIP version/checksum), OS/architecture, app build, Python and tunnel-client versions in private notes. Keep codes, tokens, conversations and logs out of shared source. Use disposable chats and harmless synthetic content.
