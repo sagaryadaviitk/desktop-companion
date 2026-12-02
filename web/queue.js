@@ -30,9 +30,9 @@ window.CompanionQueue={install({request,steer,refresh,onResult,isConnected,getCh
    const total=item.attachment_count??item.photos?.length??0;
    if(total)row.append(make('span',`${total} photo${total===1?'':'s'} attached${total>(item.photos?.length||0)?' · preview available on Mac':''}`,'queue-attachment-note'));
    const actions=make('div','','queue-actions');
-   for(const [action,label,enabled] of [['steer','Steer now',data.control?.live?.queue_steer&&item.can_steer],['edit','Edit',item.can_edit],['delete','Delete',item.can_delete]]){
+   for(const [action,label,enabled] of [['steer',data.control?.live?.send_now?'Send now':'Steer now',(data.control?.live?.queue_steer||data.control?.live?.send_now)&&item.can_steer],['edit','Edit',item.can_edit],['delete','Delete',item.can_delete]]){
     const button=make('button',label,'quiet-button queue-action');button.type='button';button.dataset.action=action;button.setAttribute('aria-label',`${label} queued message`);button.disabled=!isConnected()||data.control?.available===false||!enabled||busy.has(item.id);button.title=enabled?label:'This action needs the connected desktop or supported message content.';
-    button.addEventListener('click',async()=>{if(button.disabled)return;if(action!=='steer'){open(item,data,action);return;}button.disabled=true;button.textContent='Steering…';busy.add(item.id);try{await steer(item,data);}catch(e){onResult(e.message);}finally{busy.delete(item.id);await refresh();}});actions.append(button);
+    button.addEventListener('click',async()=>{if(button.disabled)return;if(action!=='steer'){open(item,data,action);return;}button.disabled=true;button.textContent='Sending…';busy.add(item.id);try{await steer(item,data);}catch(e){onResult(e.message);}finally{busy.delete(item.id);await refresh();}});actions.append(button);
    }
    if(item.controls_reason)row.append(make('p',item.controls_reason,'panel-help'));row.append(actions);content.append(row);
   }

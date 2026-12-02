@@ -243,7 +243,7 @@ def recover_tunnel(children,retry_at,now,reconnect=False,reason='network_changed
         elif process:process.wait()
         children.pop('tunnel',None);process=None;retry_at=now+3
         previous=read_record(STATE)
-        publish(STATE,'retrying',retry_at=time.time()+3,reason=reason,**{key:previous[key] for key in ('last_ready_at','transport') if key in previous})
+        publish(STATE,'retrying',retry_at=time.time()+3,reason=reason,**{key:previous[key] for key in ('last_ready_at','transport','edge_dns_ready') if key in previous})
         write_runtime(children)
     exit_code=process.poll() if process else None
     if process and exit_code is not None:
@@ -279,6 +279,16 @@ def network_state(runner=subprocess.run):
         online=bool(re.search(r'^Network interfaces:\s*\S+',result.stdout,re.M))
         return online,hashlib.sha256(result.stdout.encode()).hexdigest()
     except (OSError,subprocess.SubprocessError):return None
+
+
+def edge_dns_available(runner=subprocess.run):
+    """Test connector edge discovery only while waiting for a network retry."""
+    try:
+        result=runner(['/usr/bin/dig','+short','+tries=1','+time=1','SRV','_v2-origintunneld._tcp.argotunnel.com'],
+                      capture_output=True,text=True,timeout=2)
+        return result.returncode==0 and bool(re.search(r'(?m)^\d+\s+\d+\s+\d+\s+[^\s]+\.$',result.stdout))
+    except (OSError,subprocess.SubprocessError):
+        return False
 
 
 class NetworkRecovery:
@@ -370,7 +380,7 @@ def supervise():
             print("Companion supervision started. Check component status for readiness. Phone access: "+('configured' if CONFIG.remote_enabled else 'local only'),flush=True)
             server_retry_at=0
             server_health=ServerHealthMonitor()
-            network=NetworkRecovery();next_network_check=0
+            network=NetworkRecovery();next_network_check=0;last_edge_dns=None
             while not stopping.wait(1):
                 now=time.monotonic();reconnect=False
                 unhealthy=server_health.unhealthy(children.get('server'),now)
@@ -382,6 +392,20 @@ def supervise():
                 awake_retry_at=recover_awake(children,awake_retry_at,now,awake_budget,power_state)
                 if now>=next_network_check:
                     reconnect=network.observe(network_state(),now);next_network_check=now+5
+                    if CONFIG.remote_enabled and not tunnel_budget.blocked and 'tunnel' not in children and tunnel_retry_at>now:
+                        edge_dns=edge_dns_available()
+                        if edge_dns is not last_edge_dns:
+                            record=read_record(STATE)
+                            if record.pop('phase',None)=='retrying':
+                                record.pop('checked_at',None)
+                                try:publish(STATE,'retrying',**{**record,'edge_dns_ready':edge_dns})
+                                except OSError:pass
+                        if edge_dns and last_edge_dns is False:
+                            reconnect=True
+                            record_event(STATE,'edge_dns_recovered')
+                        last_edge_dns=edge_dns
+                    elif 'tunnel' in children and read_record(STATE).get('phase')=='ready':
+                        last_edge_dns=None
                 if CONFIG.remote_enabled:
                     requested=consume_tunnel_restart()
                     tunnel_retry_at=recover_tunnel(children,tunnel_retry_at,now,reconnect=requested or reconnect,reason='manual_restart' if requested else 'network_changed',budget=tunnel_budget)

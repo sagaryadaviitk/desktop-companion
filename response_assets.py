@@ -1,0 +1,154 @@
+"""Chat-scoped response images, desktop preview attachments and portable report snapshots."""
+import base64
+import binascii
+from contextlib import closing
+import hashlib
+import json
+import os
+import stat
+from pathlib import Path
+import re
+import sqlite3
+from urllib.parse import urlsplit
+
+ID = re.compile(r'[a-zA-Z0-9_-]{1,100}')
+MAX_BYTES = 32 * 1024 * 1024
+MIME = {'.html':'text/html', '.pdf':'application/pdf', '.png':'image/png', '.jpg':'image/jpeg',
+        '.jpeg':'image/jpeg', '.gif':'image/gif', '.webp':'image/webp', '.txt':'text/plain',
+        '.mp4':'video/mp4', '.webm':'video/webm', '.mp3':'audio/mpeg', '.wav':'audio/wav',
+        '.csv':'text/csv', '.md':'text/plain', '.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        '.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        '.pptx':'application/vnd.openxmlformats-officedocument.presentationml.presentation', '.zip':'application/zip'}
+
+
+def media_kind(mime):
+    major=mime.split('/')[0]
+    return major if major in ('image','audio','video') else 'file'
+
+
+def photo(data):
+    if not isinstance(data,str) or len(data)>MAX_BYTES*4//3+100:
+        raise KeyError('Image unavailable')
+    if data.startswith('data:'):
+        header, _, data=data.partition(',')
+        if header not in ('data:image/png;base64','data:image/jpeg;base64','data:image/webp;base64','data:image/gif;base64'):
+            raise KeyError('Unsupported image')
+    try:
+        raw=base64.b64decode(data,validate=True)
+    except (ValueError,binascii.Error) as error:
+        raise KeyError('Image unavailable') from error
+    for prefix,mime in [(b'\x89PNG\r\n\x1a\n','image/png'),(b'\xff\xd8\xff','image/jpeg'),(b'GIF87a','image/gif'),(b'GIF89a','image/gif')]:
+        if raw.startswith(prefix):return raw,mime
+    if raw[:4]==b'RIFF' and raw[8:12]==b'WEBP':return raw,'image/webp'
+    raise KeyError('Unsupported image')
+
+
+class ResponseAssets:
+    def __init__(self, store, history):
+        self.store=Path(store)
+        self.history=history
+
+    def publish(self, thread, file, alias=None):
+        if not ID.fullmatch(thread):raise ValueError('Invalid chat.')
+        path=Path(file).expanduser().resolve(strict=True)
+        mime=MIME.get(path.suffix.lower())
+        if not mime or not path.is_file() or path.stat().st_size>MAX_BYTES:
+            raise ValueError('Choose a supported response file up to 32 MiB.')
+        if alias:
+            url=urlsplit(alias)
+            if url.scheme not in ('http','https') or url.hostname not in ('localhost','127.0.0.1','::1') or url.username or url.password:
+                raise ValueError('The preview alias must be a loopback URL.')
+        with path.open('rb') as f: raw=f.read(MAX_BYTES+1)
+        if len(raw)>MAX_BYTES:raise ValueError('The response file exceeds 32 MiB.')
+        identity=hashlib.sha256((thread+'\0'+str(path)).encode()).hexdigest()
+        self.store.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        with closing(sqlite3.connect(self.store)) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS responses(thread TEXT,id TEXT,name TEXT,path TEXT,alias TEXT,mime TEXT,body BLOB,PRIMARY KEY(thread,id))')
+            db.execute('INSERT OR REPLACE INTO responses VALUES(?,?,?,?,?,?,?)',(thread,identity,path.name,str(path),alias,mime,raw))
+        self.store.chmod(0o600)
+        return '/api/response/'+thread+'/shared/'+identity
+
+    def output_parts(self, thread, path):
+        """Only the desktop's per-chat generated output directories are browsable."""
+        parts=path.parts
+        if not ID.fullmatch(thread) or not parts or any(p in ('.','..') or p.startswith('.') for p in parts):
+            raise KeyError('Invalid output')
+        if parts[:2]==('generated_images',thread) and len(parts)>2:return parts
+        if (len(parts)>=6 and parts[0]=='visualizations' and parts[4]==thread
+                and re.fullmatch(r'[0-9]{4}/[0-9]{2}/[0-9]{2}','/'.join(parts[1:4]))):return parts
+        raise KeyError('Output belongs to a different workspace')
+
+    def output_links(self,thread,messages):
+        cards={}
+        home=self.history.home
+        for message in messages:
+            if message.get('role')!='assistant':continue
+            for match in re.finditer(r'\]\(<([^<>\n]+)>\)|\]\((/[^)\n]+)\)|:codex-file-citation\{[^}]*?path="([^"\n]+)"',message['text']):
+                path=Path(next(value for value in match.groups() if value))
+                if not path.is_relative_to(home) or path.suffix.lower() not in MIME:continue
+                rel=path.relative_to(home)
+                try:self.output_parts(thread,rel)
+                except KeyError:continue
+                token=base64.urlsafe_b64encode(bytes(rel)).decode().rstrip('=')
+                if len(token)>1000:continue
+                cards[str(path)]=dict(name=path.name,kind=media_kind(MIME[path.suffix.lower()]),
+                                      aliases=[str(path)],url='/api/response/'+thread+'/output/'+token)
+        return list(cards.values())
+
+    def read_output(self,thread,token):
+        try:
+            rel=Path(base64.urlsafe_b64decode(token+'='*(-len(token)%4)).decode())
+            parts=self.output_parts(thread,rel)
+            mime=MIME[rel.suffix.lower()]
+        except (ValueError,UnicodeError,KeyError) as error:raise KeyError('Unknown output') from error
+        fd=os.open(self.history.home,os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            for part in parts[:-1]:
+                child=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+                os.close(fd);fd=child
+            with os.fdopen(os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd),'rb') as stream:
+                info=os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size>MAX_BYTES:raise KeyError('Unsupported output')
+                raw=stream.read(MAX_BYTES+1)
+                if len(raw)>MAX_BYTES:raise KeyError('Output too large')
+                return raw,mime
+        finally:os.close(fd)
+
+    def listing(self,thread):
+        cards=[]
+        if self.store.is_file():
+            with closing(sqlite3.connect(self.store.as_uri()+'?mode=ro',uri=True)) as db:
+                for identity,name,path,alias,mime in db.execute('SELECT id,name,path,alias,mime FROM responses WHERE thread=? ORDER BY rowid',(thread,)):
+                    cards.append(dict(name=name,url='/api/response/'+thread+'/shared/'+identity,kind=media_kind(mime),aliases=[a for a in (path,alias) if a]))
+        with closing(sqlite3.connect(self.history.state.as_uri()+'?mode=ro',uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='thread_attachments'").fetchone():return cards
+            for ident,kind,link in db.execute("""SELECT id,attachment_type,CASE WHEN json_valid(payload) THEN json_extract(payload,'$.url') END
+                    FROM thread_attachments WHERE thread_id=? AND attachment_type IN ('browser_preview','pull_request') ORDER BY created_at DESC LIMIT 80""",(thread,)):
+                if kind=='browser_preview' and ID.fullmatch(ident):
+                    cards.append(dict(name='Desktop browser preview',kind='image',url='/api/response/'+thread+'/preview/'+ident))
+                elif kind=='pull_request' and isinstance(link,str) and re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+',link):
+                    cards.append(dict(name=link.split('github.com/')[1],kind='link',url=link))
+        return cards
+
+    def read(self, thread, kind, ident, index=0):
+        if kind=='output' and re.fullmatch(r'[a-zA-Z0-9_-]{1,1000}',ident):return self.read_output(thread,ident)
+        if not ID.fullmatch(thread) or not ID.fullmatch(ident):raise KeyError('Invalid response')
+        if kind=='shared' and self.store.is_file():
+            with closing(sqlite3.connect(self.store.as_uri()+'?mode=ro',uri=True)) as db:
+                row=db.execute('SELECT body,mime FROM responses WHERE thread=? AND id=?',(thread,ident)).fetchone()
+                if row:return row
+        elif kind=='preview':
+            with closing(sqlite3.connect(self.history.state.as_uri()+'?mode=ro',uri=True)) as db:
+                row=db.execute("""SELECT json_extract(payload,'$.screenshotUrl') FROM thread_attachments
+                                  WHERE thread_id=? AND id=? AND attachment_type='browser_preview' AND json_valid(payload) AND length(payload)<?""",(thread,ident,MAX_BYTES*2)).fetchone()
+                if row:return photo(row[0])
+        elif kind in ('generated','input') and 0<=index<128:
+            with closing(sqlite3.connect(self.history.history.as_uri()+'?mode=ro',uri=True)) as db:
+                row=db.execute('SELECT item_json FROM thread_items WHERE thread_id=? AND item_id=? AND item_type=? AND length(item_json)<?',(thread,ident,'imageGeneration' if kind=='generated' else 'userMessage',MAX_BYTES*2)).fetchone()
+                if row:
+                    value=json.loads(row[0])
+                    if kind=='generated' and value.get('status')=='completed':return photo(value.get('result'))
+                    parts=value.get('content') or []
+                    if kind=='input' and index<len(parts) and isinstance(parts[index],dict) and parts[index].get('type')=='image':
+                        return photo(parts[index].get('image_url') or parts[index].get('url'))
+        raise KeyError('Response unavailable')

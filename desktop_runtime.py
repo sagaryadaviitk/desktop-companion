@@ -268,7 +268,7 @@ class DesktopClient:
         active=[t for t in turns if isinstance(t,dict) and t.get('status')=='inProgress' and t.get('turnId')]
         turn=max(active,key=lambda t:t.get('turnStartedAtMs') or 0,default={}).get('turnId')
         latest=max(enumerate(turns),key=lambda pair:(pair[1].get('turnStartedAtMs') or 0,pair[0]),default=(0,{}))[1]
-        question_ids=live_question_ids(latest)
+        question_ids=live_question_ids(latest) if runtime=='active' else []
         result={'status':'working' if runtime=='active' else 'idle' if runtime=='idle' else 'unknown',
                 'turn_id':turn if runtime=='active' else None,'checked_at':int(time.time()*1000),
                 'approval_count':len([r for r in pending_requests(state) if r.get('params',{}).get('threadId')==thread_id]),'question_count':len(question_ids),
@@ -338,6 +338,20 @@ class DesktopRuntime:
                 while len(self.large_snapshots)>64:self.large_snapshots.popitem(last=False)
             raise
 
+    def connection(self, thread_id):
+        """Confirm the exact owner without fetching a conversation snapshot."""
+        try:
+            with self.client(timeout=2) as client:
+                self.owner(client, thread_id)
+            return {'connected': True, 'stage': 'ready'}
+        except ConnectionRefusedError:
+            return {'connected': False, 'stage': 'listener_refused',
+                    'reason': 'The desktop app is open but its control connection is unavailable. Save active work, quit and reopen ChatGPT on the Mac, then connect again.'}
+        except RuntimeUnavailable as error:
+            return {'connected': False, 'stage': 'waiting', 'reason': str(error)}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return {'connected': False, 'stage': 'waiting', 'reason': self.REASON}
+
     def capabilities(self, thread_id, *, on_transcript=None):
         value = {'steer': False, 'send_now': False, 'model_selection': False, 'connected':False, 'reason': self.REASON}
         try:
@@ -359,6 +373,8 @@ class DesktopRuntime:
             return {**value, 'steer': active, 'steer_reason':'', 'send_now': execution['status']=='idle',
                     'queue_steer':bool(active and self.promotions and self.queue_reader), 'execution':execution,
                     'reason':'Connected to the desktop chat.'}
+        except ConnectionRefusedError:
+            return {**value, 'stage': 'listener_refused', 'reason': 'ChatGPT is not accepting live controls. Reopen ChatGPT on your Mac, then connect again. Queue remains available.'}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeUnavailable):
             return value
 
@@ -426,17 +442,19 @@ class DesktopRuntime:
             thread = self.thread_reader(thread_id)
             if thread.get('archived') or client.execution_state(thread_id,owner)['status']!='idle':
                 raise RuntimeUnavailable('This chat is now working. Refresh and choose Queue or Steer.')
-            identity = str(uuid.uuid4())
-            response = client.call('thread-follower-start-turn', {
-                'conversationId': thread_id, 'turnStart': {
-                    'request': {'threadId': thread_id, 'input': [{'type': 'text', 'text': message, 'text_elements': []}]+[{'type':'localImage','path':path} for path in photos or []],
-                                'clientUserMessageId': identity, 'turnTrigger': 'send_user_message'},
-                    'context': {'inheritThreadSettings': True,
-                                'restoreMessage': self.restore(thread, message, identity)}}}, target=owner)
-            turn = response.get('result', {}).get('result', {}).get('turn', {})
-            if not isinstance(turn.get('id'), str) or turn.get('status') != 'inProgress':
-                raise RuntimeUnavailable('Desktop start acknowledgement could not be verified. Check the chat before retrying.')
-            return {'state': 'sent', 'turn_id': turn['id'], 'client_id': identity, 'message': 'Sent to the desktop. A new turn has started.'}
+            return self._start(client, owner, thread_id, thread, message, photos, str(uuid.uuid4()))
+
+    def _start(self, client, owner, thread_id, thread, message, photos, identity):
+        response = client.call('thread-follower-start-turn', {
+            'conversationId': thread_id, 'turnStart': {
+                'request': {'threadId': thread_id, 'input': [{'type': 'text', 'text': message, 'text_elements': []}]+[{'type':'localImage','path':path} for path in photos or []],
+                            'clientUserMessageId': identity, 'turnTrigger': 'send_user_message'},
+                'context': {'inheritThreadSettings': True,
+                            'restoreMessage': self.restore(thread, message, identity)}}}, target=owner)
+        turn = response.get('result', {}).get('result', {}).get('turn', {})
+        if not isinstance(turn.get('id'), str) or turn.get('status') != 'inProgress':
+            raise RuntimeUnavailable('Desktop start acknowledgement could not be verified. Check the chat before retrying.')
+        return {'state': 'sent', 'turn_id': turn['id'], 'client_id': identity, 'message': 'Sent to the desktop. A new turn has started.'}
 
     def set_model(self, thread_id, model, effort=None):
         with self.client() as client:
@@ -458,13 +476,14 @@ class DesktopRuntime:
 
     def promote_queued(self,thread_id,item,expected_turn_id):
         if not self.promotions or not self.queue_reader:raise RuntimeUnavailable('Queue promotion is unavailable.')
+        expected_status='idle' if expected_turn_id is None else 'working'
         try:client=self.client()
         except (OSError,ValueError,RuntimeUnavailable) as error:raise QueueNotClaimed('Desktop connection is unavailable. The message is still queued; reconnect and retry.') from error
         with client:
             try:
                 owner,_=self.owner(client,thread_id)
                 execution=client.execution_state(thread_id,owner)
-                if execution['status']!='working' or execution['turn_id']!=expected_turn_id:
+                if execution['status']!=expected_status or execution['turn_id']!=expected_turn_id:
                     raise RuntimeUnavailable('The active turn changed. The message is still queued.')
             except (OSError,ValueError,RuntimeUnavailable) as error:raise QueueNotClaimed(str(error)) from error
             if self.receipt_reader and self.receipt_reader(thread_id,item['client_id']):raise RuntimeUnavailable('This message is already recorded in the conversation. It was not sent again.')
@@ -488,11 +507,16 @@ class DesktopRuntime:
                     raise RuntimeUnavailable('The removed message changed or could not be verified. Its text is saved for review below; no Steer was sent.')
                 # Claim first; never send a copy while the original remains eligible for execution.
                 thread=self.thread_reader(thread_id);execution=client.execution_state(thread_id,owner)
-                if execution['status']!='working' or execution['turn_id']!=expected_turn_id:
+                if execution['status']!=expected_status or execution['turn_id']!=expected_turn_id:
                     raise RuntimeUnavailable('The turn ended during promotion. The message is saved for review below; it was not resent.')
-                result=self._steer(client,owner,thread_id,thread,item['text'],item.get('photos',[]),item['client_id'],expected_turn_id,item['id'])
+                if thread.get('archived') or (self.receipt_reader and self.receipt_reader(thread_id,item['client_id'])):
+                    raise RuntimeUnavailable('The conversation changed while claiming this message.')
+                if expected_status=='idle':
+                    result=self._start(client,owner,thread_id,thread,item['text'],item.get('photos',[]),item['client_id'])
+                else:
+                    result=self._steer(client,owner,thread_id,thread,item['text'],item.get('photos',[]),item['client_id'],expected_turn_id,item['id'])
+                    result['message']='Moved this queued message into the active desktop turn.'
                 self.promotions.stage(item['id'],'sent')
-                result['message']='Moved this queued message into the active turn. It is no longer waiting in the queue.' if not result['turn_changed'] else 'Moved this queued message into the newer active turn in this chat. It is no longer waiting in the queue.'
                 return result
             except QueueNotClaimed:
                 self.promotions.stage(item['id'],'not_claimed')

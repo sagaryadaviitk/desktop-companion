@@ -144,6 +144,22 @@ class LaunchAgentTests(unittest.TestCase):
         stop.assert_not_called();start.assert_not_called();self.assertIs(children['tunnel'],tunnel)
         self.assertEqual(retry,130);self.assertEqual(self.events.call_args.args[1],'network_change_preserved')
 
+    def test_dns_and_long_backoff_visible_separately_from_public_readiness(self):
+        import system_status
+        with tempfile.TemporaryDirectory() as folder,patch('system_status.time.time',return_value=1000):
+            system_status.publish(folder,'retrying',retry_at=1300,edge_dns_ready=False,connections=0)
+            data=system_status.tunnel_snapshot(folder,now=1000)
+            self.assertFalse(data['public_ready'])
+            self.assertFalse(data['edge_dns_ready'])
+            self.assertEqual(data['retry_in_seconds'],300)
+            self.assertIn('Waiting for edge DNS',data['detail'])
+
+    def test_edge_discovery_requires_a_srv_answer(self):
+        for output,expected in [('1 2 7844 region.example.\n',True),('',False),('no answer',False)]:
+            runner=Mock(return_value=subprocess.CompletedProcess([],0,output))
+            self.assertIs(service.edge_dns_available(runner),expected)
+        self.assertFalse(service.edge_dns_available(Mock(side_effect=subprocess.TimeoutExpired('dig',2))))
+
     def test_network_detector_returns_no_network_details(self):
         raw='IPv4 network interface information\n en0: flags : Reachable\n address: PRIVATE_IP\nNetwork interfaces: en0\n'
         value=service.network_state(Mock(return_value=subprocess.CompletedProcess([],0,raw)))

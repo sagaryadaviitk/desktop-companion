@@ -22,7 +22,6 @@ Complete these checks on each destination Mac before relying on remote control. 
 
 No fresh-Mac installation was performed for this documentation revision.
 
-**Exo local chats** are optional, disabled by default, and require independent model, skills/workspaces and API configuration; follow [LOCAL_ASSISTANT.md](LOCAL_ASSISTANT.md) with the selected Python below. Desktop-browser controls in [PR #15](https://github.com/sagaryadaviitk/desktop-companion/pull/15) were an unmerged draft on 2026-10-27, outside `main`. Neither optional feature is implied by core acceptance.
 
 ## Destination-Mac acceptance checklist
 
@@ -63,4 +62,4 @@ Select `COMPANION_PYTHON` in this terminal using [SETUP prerequisites](SETUP.md#
 
 8. **Verify recovery:** when no command is pending, follow the [update/restart table](README.md#after-pulling-an-update), then repeat health, public 401, paired access and a new delivery. Full restarts disconnect the tunnel. Verify normal login startup if required; a job definition alone does not prove startup recovery.
 
-9. **Verify unattended use separately:** test mobile-data access with the lid open, then explicitly configured power/Locked Use, a fresh locked native-app turn, and physical lid-close continuity. Check actual setting readback and final outcome. LaunchAgents cannot run before login/FileVault unlock; power, network and authorization can interrupt access. Record failures and untested scope, remove disposable artifacts, and revoke test sessions. Verify optional Exo/office APIs and each additional Mac independently.
+9. **Verify unattended use separately:** test mobile-data access with the lid open, then explicitly configured power/Locked Use, a fresh locked native-app turn, and physical lid-close continuity. Check actual setting readback and final outcome. LaunchAgents cannot run before login/FileVault unlock; power, network and authorization can interrupt access. Record failures and untested scope, remove disposable artifacts, and revoke test sessions. Verify each additional Mac independently.

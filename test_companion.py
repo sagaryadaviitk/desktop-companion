@@ -356,6 +356,17 @@ class HttpTests(unittest.TestCase):
         code,_,body=self.request("/api/command","POST",headers={"X-Companion-CSRF":self.server.csrf},body=payload)
         self.assertEqual(code,409);self.assertEqual(json.loads(body)["state"],"rejected")
 
+    def test_receipt_read_is_scoped_to_exact_payload_and_does_not_send(self):
+        payload={'command_id':'fixture-receipt-12345','thread_id':CHAT,'message':'hello'}
+        def check(value):
+            status,_,body=self.request('/api/command/receipt','POST',headers={'X-Companion-CSRF':self.server.csrf},body=json.dumps(value))
+            return status,json.loads(body)
+        self.assertEqual(check(payload)[1]['state'],'missing')
+        self.assertIsNone(self.server.journal.lookup(payload['command_id']))
+        self.server.journal.execute(payload['command_id'],payload,lambda:{'state':'sent','client_id':'fixture'})
+        self.assertEqual(check(payload),(200,{'state':'sent','client_id':'fixture'}))
+        self.assertEqual(check({**payload,'thread_id':'different'})[0],400)
+
     def test_private_files_and_path_traversal_not_served(self):
         for path in ["/slack-app.json","/../companion.py","/.state/commands.sqlite"]:
             self.assertEqual(self.request(path)[0],404)

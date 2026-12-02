@@ -68,7 +68,6 @@ struct Reply: Decodable {
 
 final class ControlModel: ObservableObject {
     let conversations = ConversationSession()
-    let localConversations = ConversationSession(initialURL: CompanionWebNavigation.localChats)
     @Published var page = "overview"
     @Published var showRestartDesktop = false
     @Published var snapshot: Snapshot?
@@ -99,11 +98,6 @@ final class ControlModel: ObservableObject {
     } }
 
     init() {
-        conversations.onOpenLocal = { [weak self] url in
-            guard let self = self else { return }
-            self.localConversations.open(url)
-            self.page = "local"
-        }
         refresh()
         timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refresh(force: false) }
         activation = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification).sink { [weak self] _ in self?.refresh() }
@@ -287,7 +281,6 @@ final class ControlModel: ObservableObject {
 final class ConversationSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     @Published var failed = false
     @Published var loading = false
-    var onOpenLocal: ((URL) -> Void)?
     private let initial: URL
     private var lastRequested: URL
     private var hasLoaded = false
@@ -313,13 +306,6 @@ final class ConversationSession: NSObject, ObservableObject, WKNavigationDelegat
         webView.load(URLRequest(url: target, timeoutInterval: 15))
     }
     func reload() { open(failed ? lastRequested : webView.url ?? lastRequested) }
-    func refreshLocal() {
-        if failed || !hasLoaded || webView.url == nil { reload(); return }
-        guard !loading, let url = webView.url, CompanionWebNavigation.isLocalChat(url) else { return }
-        // The page's observational refresh keeps drafts and pending requests.
-        // This fixed DOM action exposes no native command or script interface.
-        webView.evaluateJavaScript("document.getElementById('local-refresh')?.click();", completionHandler: nil)
-    }
     func openInBrowser() {
         if let target = CompanionWebNavigation.browserURL(webView.url ?? lastRequested) { NSWorkspace.shared.open(target) }
     }
@@ -336,11 +322,6 @@ final class ConversationSession: NSObject, ObservableObject, WKNavigationDelegat
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
         if CompanionWebNavigation.isTrusted(url) {
-            if navigationAction.targetFrame?.isMainFrame != false, CompanionWebNavigation.isLocalChat(url), let openLocal = onOpenLocal {
-                openLocal(url)
-                decisionHandler(.cancel)
-                return
-            }
             if navigationAction.targetFrame?.isMainFrame == true { lastRequested = url }
             decisionHandler(.allow)
             return
@@ -363,8 +344,9 @@ final class ConversationSession: NSObject, ObservableObject, WKNavigationDelegat
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let url = navigationAction.request.url else { return nil }
         if CompanionWebNavigation.isTrusted(url) {
-            if CompanionWebNavigation.isLocalChat(url), let openLocal = onOpenLocal { openLocal(url) }
-            else { open(url) }
+            if navigationAction.navigationType == .linkActivated, url.path.hasPrefix("/api/response/") || url.path.hasPrefix("/api/photos/") {
+                NSWorkspace.shared.open(url)
+            } else { open(url) }
         } else if navigationAction.navigationType == .linkActivated && CompanionWebNavigation.canOpenInBrowser(url) { NSWorkspace.shared.open(url) }
         return nil
     }
@@ -402,40 +384,6 @@ struct ConversationPane: View {
     }
 }
 
-struct LocalChatsPane: View {
-    @ObservedObject var session: ConversationSession
-    let showOverview: () -> Void
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Image(systemName: "sparkles").font(.system(size: 19)).foregroundStyle(CompanionTheme.action)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Local chats").font(.system(size: 17, weight: .semibold))
-                    Text("On this Mac · the same chats as your phone").font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if session.loading { ProgressView().controlSize(.small).accessibilityLabel("Loading local chats") }
-                Button("Open in browser") { session.openInBrowser() }
-                Button("Refresh") { session.refreshLocal() }.disabled(session.loading)
-            }.font(.system(size: 11)).padding(.horizontal, 22).padding(.vertical, 16).background(CompanionTheme.surface)
-            ZStack {
-                ConversationWebView(session: session)
-                if session.failed {
-                    VStack(spacing: 16) {
-                        Image(systemName: "desktopcomputer.trianglebadge.exclamationmark").font(.system(size: 34)).foregroundStyle(CompanionTheme.action)
-                        Text("Local chats are unavailable right now").font(.system(size: 19, weight: .semibold))
-                        Text("Your saved chats stay on this Mac. Check the desktop service in Overview, then try again.")
-                            .font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 390)
-                        HStack(spacing: 12) {
-                            Button("Check Overview", action: showOverview).companionControl()
-                            Button("Try again") { session.reload() }.companionControl(prominent: true)
-                        }.controlSize(.large)
-                    }.padding(35).frame(maxWidth: .infinity, maxHeight: .infinity).background(canvas)
-                }
-            }
-        }
-    }
-}
 
 func shortDate(_ value: Double) -> String {
     Date(timeIntervalSince1970: value).formatted(date: .abbreviated, time: .shortened)
@@ -489,9 +437,7 @@ struct ControlView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-            if page == "local" {
-                LocalChatsPane(session: model.localConversations) { model.page = "overview" }
-            } else if page == "chats" {
+            if page == "chats" {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         Text("Conversations").font(.system(size: 16, weight: .semibold))
@@ -544,7 +490,6 @@ struct ControlView: View {
             }.padding(.top, 20).padding(.bottom, 4)
             VStack(spacing: 7) {
                 navButton("Overview", icon: "square.grid.2x2", value: "overview")
-                navButton("Local chats", icon: "sparkles", value: "local")
                 navButton("Conversations", icon: "bubble.left.and.bubble.right", value: "chats")
                 navButton("Unattended mode", icon: "moon.zzz", value: "power")
                 navButton("Phone access", icon: "iphone", value: "phone")

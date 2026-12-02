@@ -35,14 +35,17 @@ def merge_tail(messages, tail):
         return
     indexed = [m for m in messages if not m.get('unindexed')]
     by_id = {m['id']: m for m in indexed}
+    clients = {m['client_id']:m for m in indexed if m['role']=='user' and m.get('client_id')}
     pending = {m['id']: m for m in messages if m.get('unindexed')}
     newest = max((m['timestamp'] or 0 for m in indexed), default=0)
     last_id = indexed[-1]['id'] if indexed else None
     after_last = False
     for item in tail:
         saved = by_id.get(item['id'])
+        if saved is None and item['role']=='user' and item.get('client_id'):
+            saved = clients.get(item['client_id'])
         if saved is not None:
-            if item['id'] == last_id:
+            if saved['id'] == last_id:
                 after_last = True
             if (item['role'] == saved['role'] == 'assistant' and item['text'].startswith(saved['text'])
                     and len(item['text']) > len(saved['text'])):

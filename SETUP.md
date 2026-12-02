@@ -9,7 +9,7 @@ This is a local companion for the desktop app’s own chats. It uses macOS APIs 
 - **Python 3.11 or newer:** select the actual interpreter below. The macOS-provided `python3` can still be older even when a newer Python is installed. The desktop bridge needs no pip packages or separate OpenAI API key.
 - **Git and GitHub CLI** for cloning/updating; **Apple command-line tools and a usable Swift/macOS SDK** for building the optional native app. Install Apple tools with `xcode-select --install`, complete any normal setup prompts, and let `doctor` check them. Raycast is optional; Finder or `open` can launch the app.
 - **Remote phone access only:** `cloudflared`, your own Cloudflare account, and a domain configured on Cloudflare with a hostname you control. Each Mac needs its own locally managed tunnel and credential. A temporary Quick Tunnel is not the configured, paired HTTPS-origin workflow described here.
-- **Tests only:** Node 24 for the JavaScript suite. Node is not needed by the running service. Optional Exo inference has [separate prerequisites](LOCAL_ASSISTANT.md).
+- **Tests only:** Node 24 for the JavaScript suite. Node is not needed by the running service.
 
 Install dependencies through your trusted package manager or official installers. If you already use [Homebrew](https://brew.sh), one option is:
 

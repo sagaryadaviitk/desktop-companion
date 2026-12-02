@@ -218,11 +218,21 @@ class GatewayTests(unittest.TestCase):
 
     def test_anonymous_reads_and_commands_never_reach_history_or_bridge(self):
         with patch.object(self.history,"list_threads") as read, patch.object(self.remote.bridge,"send") as send, patch("companion.cached_power_state") as power_read:
-            for path in ["/api/chats","/api/chat?id="+CHAT,"/api/status","/api/ready","/api/control/status","/api/components","/api/devices","/api/photos/"+'a'*32,'/api/local/status','/api/local/chats','/api/local/chat?id=local-fixture']:
+            for path in ["/api/chats","/api/chat?id="+CHAT,"/api/status","/api/ready","/api/control/status","/api/components","/api/devices","/api/photos/"+'a'*32,'/api/chat/connection?id='+CHAT,'/api/response/'+CHAT+'/shared/fixture']:
                 self.assertEqual(self.request(path)[0],401)
-            for path in ['/api/command','/api/read-state','/api/model','/api/questions/answer','/api/queue/steer','/api/queue/recovery/dismiss','/api/photos','/api/photos/remove','/api/local/chats','/api/local/message','/api/local/archive']:
+            for path in ['/api/command','/api/read-state','/api/model','/api/questions/answer','/api/queue/steer','/api/queue/recovery/dismiss','/api/photos','/api/photos/remove','/api/command/receipt','/api/queue/send']:
                 self.assertEqual(self.request(path,"POST",{"thread_id":CHAT,"message":"hello"})[0],401)
         read.assert_not_called();send.assert_not_called();power_read.assert_not_called()
+
+    def test_paired_response_media_supports_browser_byte_ranges(self):
+        cookie,_=self.pair()
+        file=self.history.home/'example.mp4'
+        file.write_bytes(b'0123456789')
+        route=self.remote.responses.publish(CHAT,file)
+        code,headers,body=self.request(route,headers={'Range':'bytes=0-1'},cookie=cookie)
+        self.assertEqual((code,body),(206,b'01'))
+        self.assertEqual(headers['Content-Range'],'bytes 0-1/10')
+        self.assertEqual(self.request(route,headers={'Range':'bytes=11-'},cookie=cookie)[0],416)
 
     def test_native_snapshot_stays_local_and_invalidates_after_authenticated_posts(self):
         self.local.reads.clear();self.addCleanup(self.local.reads.clear)

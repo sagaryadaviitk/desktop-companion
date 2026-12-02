@@ -172,6 +172,17 @@ class DesktopRuntimeTests(unittest.TestCase):
         value=self.runtime.capabilities('chat-1')
         self.assertFalse(value['connected']);self.assertFalse(value['model_selection'])
 
+    def test_refused_listener_and_unresumed_owner_have_different_recovery(self):
+        runtime=DesktopRuntime(self.home,lambda _: {})
+        with patch.object(runtime,'client',side_effect=ConnectionRefusedError):
+            self.assertEqual(runtime.connection('chat')['stage'],'listener_refused')
+            self.assertFalse(runtime.capabilities('chat')['connected'])
+        self.resume_state='loading'
+        self.assertEqual(runtime.connection('chat')['stage'],'waiting')
+        self.resume_state='resumed'
+        self.assertTrue(runtime.connection('chat')['connected'])
+        self.assertEqual(self.follows,0)
+
     def test_owner_with_unresumed_chat_is_not_connected(self):
         self.resume_state='loading'
         value=self.runtime.capabilities('chat-1')
@@ -305,6 +316,14 @@ class DesktopRuntimeTests(unittest.TestCase):
         self.assertEqual(request['params']['clientUserMessageId'],result['client_id'])
         self.assertEqual(request['params']['input'][-1],{'type':'localImage','path':'/private/photo.jpg'})
         self.assertNotIn('approvalPolicy',request['params']);self.assertEqual(self.atomic_calls,[])
+
+    def test_idle_queued_message_starts_one_turn_with_original_client_id(self):
+        self.live_override={'turn_id':'turn-1','status':'completed'}
+        item=self.promotion_runtime()
+        result=self.runtime.promote_queued('chat-1',item,None)
+        self.assertEqual((result['state'],result['client_id']),('sent',item['client_id']))
+        self.assertFalse(self.queued)
+        self.assertEqual([r['method'] for r in self.requests].count('thread-follower-start-turn'),1)
 
     def test_queue_promotion_removes_original_before_steering_and_reuses_client_identity(self):
         self.use_follower();item=self.promotion_runtime()

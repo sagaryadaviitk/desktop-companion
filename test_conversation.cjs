@@ -106,8 +106,8 @@ test('Connect opens the exact chat once and waits for verified connection; an un
  for(const fail of [false,true]){
   let click,posts=0,reads=0,clock=0;const messages=[];
   const ctx={el:()=>({addEventListener(_,fn){click=fn;}}),readRetryAt:0,desktopOpenRequest:null,followDesktopSelection:false,document:{body:{classList:{contains:()=>false}}},selected:'chat-A',selectionVersion:4,authVersion:2,connectingChat:false,csrf:'test',selectedData:{control:{live:{connected:false}}},updateComposer(){},showCommandResult:message=>messages.push(message),
-   api:async(path,options)=>{posts++;assert.equal(path,'/api/chat/connect');assert.equal(JSON.parse(options.body).thread_id,'chat-A');if(fail)throw Error('Open acknowledgement lost');return {message:'Opening'};},
-   refreshChat:async fresh=>{assert.equal(fresh,true);reads++;if(reads===2)ctx.selectedData.control.live.connected=true;return true;},
+   api:async(path,options)=>{if(!options){assert.equal(path,'/api/chat/connection?id=chat-A');return {connected:++reads===2};}posts++;assert.equal(path,'/api/chat/connect');assert.equal(JSON.parse(options.body).thread_id,'chat-A');if(fail)throw Error('Open acknowledgement lost');return {message:'Opening'};},
+   refreshChat:async fresh=>{assert.equal(fresh,true);ctx.selectedData.control.live.connected=true;return true;},
    CompanionConversation:{waitForConnection:options=>ui.waitForConnection({...options,now:()=>clock,sleep:async ms=>clock+=ms})}};
   vm.runInNewContext(fragment,ctx);await click();assert.equal(posts,1);assert.equal(ctx.connectingChat,false);
   if(fail){assert.equal(reads,0);assert.match(messages.at(-1),/acknowledgement lost/);}
@@ -145,7 +145,7 @@ test('a slow desktop open settles before the most recent selection opens; supers
  const ctx={el:()=>({addEventListener(){}}),desktopOpenRequest:null,followDesktopSelection:true,
    document:{body:{classList:{contains:()=>false}}},selected:'A',selectionVersion:1,authVersion:1,connectingChat:false,
    csrf:'test',readRetryAt:0,selectedData:{control:{live:{connected:true}}},updateComposer(){},showCommandResult(){},
-   api:(_url,opts)=>{const id=JSON.parse(opts.body).thread_id;opened.push(id);
+   refreshChat:async()=>true,api:(_url,opts)=>{const id=JSON.parse(opts.body).thread_id;opened.push(id);
      return id==='A'?new Promise(r=>finishFirst=r):Promise.resolve({message:'Opened'});},
    CompanionConversation:{waitForConnection:async()=>'connected'}};
  vm.runInNewContext(fragment,ctx);
@@ -154,4 +154,20 @@ test('a slow desktop open settles before the most recent selection opens; supers
  ctx.selected='C';ctx.selectionVersion++;ctx.connectingChat=false;const c=ctx.connectChat();
  assert.deepEqual(opened,['A']);finishFirst({message:'Opened'});await Promise.all([a,b,c]);
  assert.deepEqual(opened,['A','C']);assert.equal(ctx.desktopOpenRequest,null);assert.equal(ctx.connectingChat,false);
+});
+
+test('reload restores a pending send for a receipt check only within the same pairing',()=>{
+ const data=new Map();scope.sessionStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+ const first=ui.draftMap('attempts');first.bind('pair-a');first.set('chat',{id:'one',message:'hello'});
+ const next=ui.draftMap('attempts');next.bind('pair-a');
+ assert.equal(next.get('chat').id,'one');assert.equal(next.get('chat').retrying,true);
+ next.bind('pair-b');assert.equal(next.size,0);assert.equal(data.size,0);
+});
+
+test('authoritative history drops withdrawn items and reconciles aliases without merging repeated text',()=>{
+ const row=(id,ordinal,client_id)=>({id,ordinal,client_id,role:'user',text:'same'});
+ const map=new Map([['old',row('old',1,'first')],['stale',row('stale',4,'second')],['alias',row('alias',2,'third')]]);
+ ui.replaceWindow(map,{next_before:3,messages:[row('canonical',3,'third'),row('again',5,'fourth')]},true);
+ assert.deepEqual([...map.keys()],['old','canonical','again']);
+ ui.replaceWindow(map,{next_before:null,messages:[]},true);assert.equal(map.size,0);
 });

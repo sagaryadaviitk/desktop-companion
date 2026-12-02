@@ -1,7 +1,42 @@
 "use strict";
 // Transient delivery receipts, independent reads, and deliberate scroll following.
-// This module never sends or retries a command and never persists conversation text.
+// Command delivery is handled by the composer.
 window.CompanionConversation={
+ // Tab-scoped drafts survive a reload. Restore only after the paired session is known.
+ draftMap(name){
+  let scope=null;
+  return new class extends Map {
+   bind(identity){
+    if(!identity||identity===scope)return;
+    super.clear();scope=identity;
+    try{
+     const saved=JSON.parse(sessionStorage.getItem('companion.draft.'+name)||'null');
+     if(saved?.scope===scope&&Array.isArray(saved.rows)){
+      for(const [key,value] of saved.rows)super.set(key,name==='attempts'?{...value,retrying:true}:value);
+     }else sessionStorage.removeItem('companion.draft.'+name);
+    }catch(_){}
+   }
+   save(){if(scope)try{sessionStorage.setItem('companion.draft.'+name,JSON.stringify({scope,rows:[...this]}));}catch(_){}}
+   set(key,value){super.set(key,value);this.save();return this;}
+   delete(key){const result=super.delete(key);this.save();return result;}
+   clear(){super.clear();scope=null;try{sessionStorage.removeItem('companion.draft.'+name);}catch(_){}}
+  };
+ },
+ replaceWindow(map,data,keepOlder){
+  const boundary=data.next_before;
+  for(const [id,message] of map){
+   if(!keepOlder||message.unindexed||boundary==null||message.ordinal>=boundary)map.delete(id);
+  }
+  const clients=new Map();
+  for(const message of map.values())if(message.role==='user'&&message.client_id)clients.set(message.client_id,message.id);
+  for(const message of data.messages){
+   if(message.role==='user'&&message.client_id){
+    const prior=clients.get(message.client_id);if(prior&&prior!==message.id)map.delete(prior);
+    clients.set(message.client_id,message.id);
+   }
+   map.set(message.id,message);
+  }
+ },
  receipts(){
   const entries=new Map();
   return {
