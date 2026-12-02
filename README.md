@@ -32,7 +32,7 @@ This Python adapter update requires `python3 service.py restart-web`; no native 
 
 The source is in the **private** repository [sagaryadaviitk/desktop-companion](https://github.com/sagaryadaviitk/desktop-companion). The owner must grant your GitHub account access before cloning. Each Mac runs independently; Git shares code, not chats, sign-ins, settings, pairing, or credentials.
 
-1. Follow [prerequisites and interpreter selection](SETUP.md#prerequisites) first. You need a compatible, signed-in desktop app with local history, Python **3.11+**, Git/GitHub CLI and Apple command-line tools for the native app. Raycast is optional; Finder can open `~/Applications/Desktop Companion.app`. There are no pip dependencies or separate OpenAI API keys for the desktop bridge. Node **24** is only for JavaScript tests.
+1. Follow [prerequisites and interpreter selection](SETUP.md#prerequisites) first. You need a compatible, signed-in desktop app with local history, Python **3.11+**, Git/GitHub CLI and Apple command-line tools for the native app. Raycast is optional; Finder can open `~/Applications/Desktop Companion.app`. The default desktop bridge uses the Python standard library. The optional shared-server connection uses a pinned WebSocket client. Node **24** is only for JavaScript tests.
 2. In the terminal where you selected `COMPANION_PYTHON`, authenticate with the account granted repository access and choose a permanent source location:
 
 ```sh
@@ -158,7 +158,7 @@ On the phone:
 
 - **Recent** sorts by the latest recorded action in each chat. Unread badges never reorder the list. Search and project/folder filters include all available local chats; archived and subagent chats have separate filters.
 - Home cards use consistent neutral surfaces. A blue dot/edge means **unread**, a green badge means **Working**, and gray means **Idle**. Project/folder chips keep their own muted colors. A remembered selection never colors a Home card.
-- Open a chat for Conversation, Activity, Changes, and Details. Earlier messages load with explicit pagination. Recorded activity is allowlisted metadata; arbitrary tool output and reasoning are excluded.
+- Conversation shows messages and their files. Changes appears when the Mac recorded a file patch. Details contains the saved plan and any previous queue versions. Earlier messages load on request.
 - **New chat** at the bottom right starts with your question and optional pasted/chosen photos. Pick a saved project/folder or Personal chat, then press **Start chat**. The initial name comes from the question; a photo-only chat starts as “Photo question.” The desktop’s model and permission defaults apply.
 - The project picker uses the current project when opening a new draft. It cannot silently fall back to Personal if that project is unavailable. Existing drafts keep their selected destination. The Mac project and folder are verified before delivery. Start chat opens that conversation and delivers its first question through live controls or its native queue. Acknowledged questions do not reappear as drafts.
 - **Chat options → Rename chat** updates the saved desktop name. The same menu offers **New chat in this project** and **Copy chat link**; copied phone links still require a paired browser.
@@ -201,7 +201,7 @@ Working status comes from a bounded snapshot of the running desktop owner. A fre
 
 ## Running and recovery
 
-The core remains Python standard library plus the native Swift app; it adds no Python packages, cloud service, or resident model. Recovery runs in the existing supervisor. Photo RPC capability is checked lazily on first use using the installed CLI's read-only schema generator; a successful result is reused.
+The core uses the Python standard library and the native Swift app. The optional shared-server transport loads its pinned WebSocket client only when used. Recovery runs in the existing supervisor. Photo RPC capability is checked lazily on first use using the installed CLI's read-only schema generator; a successful result is reused.
 
 The supervisor checks both loopback listeners every ten seconds, with a two-second limit per request. Three consecutive failures restart only the web process through its existing bounded backoff; the tunnel and awake guard keep running. Health checks verify the child PID and detect a command stuck for two minutes without waiting for its journal lock. Uncertain command records survive the restart and are never automatically replayed. Runtime RPC deadlines include both pipe writes and reply reads, including large Unicode inputs.
 
