@@ -15,10 +15,24 @@ window.ChatMarkdown = (() => {
     const path = url.pathname + url.search;
     if (target !== path && target !== url.origin + path) return null;
     return /^\/api\/media\/[a-z0-9][a-z0-9-]{0,79}\/poster(?:\?v=[a-f0-9]{64})?$/.test(path) ||
-      /^\/api\/response\/[\w-]+\/(?:generated|preview|shared|output)\/[\w-]+$/.test(path) ||
+      /^\/api\/response\/[\w-]+\/(?:generated|shared|output)\/[\w-]+$/.test(path) ||
       /^\/api\/photos\/[a-f0-9]{32}$/.test(path) ? path : null;
   }
 
+  function portableAsset(target,responses){
+    const direct=responses.find(a=>a.url===target||a.aliases?.includes(target));
+    if(direct)return direct;
+    try{
+      const url=new URL(target);
+      if(url.protocol==='file:'&&(!url.hostname||url.hostname==='localhost')&&!url.search){
+        return responses.find(a=>a.aliases?.includes(decodeURIComponent(url.pathname)));
+      }
+      if(['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&!url.username&&!url.password&&!url.search){
+        return responses.find(a=>a.url===url.pathname);
+      }
+    }catch(_){}
+    return null;
+  }
   function inline(parent, text, depth = 0, responses = []) {
     if (depth > 6) {parent.append(document.createTextNode(text));return;}
     const tokens = /\\[\\`*_[\]()#>|!-]|`[^`\n]+`|!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]+\]\((?:[^()\n]|\([^()\n]*\))*\)|\*\*[^*\n]+\*\*|(?<![\w])__[^_\n]+__(?![\w])|~~[^~\n]+~~|\*[^*\n]+\*|(?<![\w])_[^_\n]+_(?![\w])/g;
@@ -31,7 +45,7 @@ window.ChatMarkdown = (() => {
       else if (token[0] === "!") {
         const split = token.lastIndexOf("]("), label = token.slice(2, split);
         const target = token.slice(split + 2, -1).trim().replace(/^<|>$/g, "");
-        const asset=responses.find(a=>a.aliases?.includes(target));
+        const asset=portableAsset(target,responses);
         const source = privateImage(asset?.url||target);
         if(asset&&['video','audio'].includes(asset.kind)){
           result=node(asset.kind);result.controls=true;result.preload='none';result.src=asset.url;result.setAttribute('aria-label',label||asset.name);
@@ -47,14 +61,22 @@ window.ChatMarkdown = (() => {
         } else {
           let remote;try {remote=new URL(target);}catch(_){}
           if(remote?.protocol==='https:'&&!remote.username&&!remote.password){
-            result=node('a',label||'Open image');result.href=remote.href;result.target='_blank';result.rel='noopener noreferrer';
+            const link=node('a',label||'Open image');link.href=remote.href;link.target='_blank';link.rel='noopener noreferrer';
+            const publicHost=/^[a-z][a-z0-9.-]*\.[a-z]{2,}$/i.test(remote.hostname)&&!/(?:^|\.)(?:localhost|local|internal)$/i.test(remote.hostname);
+            if(publicHost&&remote.origin!==window.location.origin&&(!remote.port||remote.port==='443')){
+              result=node('span');const show=node('button','Show image');show.type='button';show.className='quiet-button';
+              show.addEventListener('click',()=>{show.disabled=true;const image=node('img',undefined,'chat-image');image.alt=label||'Linked image';
+                image.crossOrigin='anonymous';image.referrerPolicy='no-referrer';image.addEventListener('error',()=>{image.remove();show.textContent='Open original image';show.hidden=true;});
+                image.addEventListener('load',()=>{show.hidden=true;});image.src=remote.href;result.append(image);});
+              result.append(show,document.createTextNode(' '),link);
+            }else result=link;
           }else result=node('span',(label||'Image')+' (available on Mac)');
         }
       }
       else if (token[0] === "[") {
         const split = token.lastIndexOf("]("), label = token.slice(1, split);
         const target = token.slice(split + 2, -1).trim().replace(/^<|>$/g, "");
-        const asset=responses.find(a=>a.aliases?.includes(target));
+        const asset=portableAsset(target,responses);
         let url;
         try {url = asset?new URL(asset.url,window.location.origin):new URL(target);} catch (_) {}
         if (!asset&&url&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&!['127.0.0.1','localhost','[::1]'].includes(new URL(window.location.origin).hostname)){

@@ -19,7 +19,13 @@ let conversationScroll=null,approvalUI=null,photoStorageBusy=false;
 const loadedBuild=document.querySelector('meta[name=companion-build]').content;
 let updater=null;
 function hasUnsentDraft(){return Boolean(approvalUI?.hasDraft())||Boolean(newChatFlow?.hasDraft())||[...drafts.values()].some(value=>value.trim())||[...photoDrafts.values()].some(value=>value.length)||[...questionDrafts.values()].some(value=>typeof value==='string'?value.trim():value?.answer||value?.text);}
-function executionStatus(chat){if(!connected&&chat.last_recorded_turn?.status==='inProgress')return 'unknown';return currentStatus?.execution?.[chat.id]?.status||(chat.last_recorded_turn?.status==='inProgress'?'unknown':chat.last_recorded_turn?.status==='failed'?'failed':chat.last_recorded_turn?.status==='interrupted'?'paused':'idle');}
+function executionStatus(chat){
+  const selectedLive=selectedData?.id===chat.id?selectedData.control?.live?.execution:null;
+  const catalogLive=currentStatus?.execution?.[chat.id];
+  const latest=(selectedLive?.checked_at||0)>(catalogLive?.checked_at||0)?selectedLive:catalogLive;
+  return CompanionConversation.status(chat.last_recorded_turn,latest,connected);
+}
+const workingChat=chat=>['working','recordedWorking'].includes(executionStatus(chat));
 const questionDrafts=new Map(),questionBusy=new Set();
 const questionErrors=new Map();
 let questionSignature='';
@@ -30,7 +36,6 @@ let desktopOpenRequest=null;
 let newChatFlow=null,healthFlow=null,queueUI=null,connectingChat=false,followDesktopSelection=false,renamingChat=false;
 function showCommandResult(message,temporary=false){clearTimeout(resultTimer);el("command-result").textContent=message;if(temporary)resultTimer=setTimeout(()=>{if(el("command-result").textContent===message)el("command-result").textContent="";},7000);}
 const mobile=()=>window.matchMedia("(max-width:760px)").matches;
-const recordedLabels={inProgress:"Working now",completed:"Completed",interrupted:"Interrupted",failed:"Failed"};
 if(new URLSearchParams(location.search).get("embedded")==="1")document.body.classList.add("embedded");
 const shortTime = value => value ? new Date(value).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "Time unavailable";
 
@@ -79,7 +84,7 @@ function lockScreen(){
   el("search").value="";el("chat-filter").value="active";el("projects").hidden=true;el("projects-toggle").setAttribute("aria-pressed","false");
   renderPower();
   el('weekly-value').textContent='Checking…';el('weekly-usage').dataset.tone='neutral';el('weekly-usage').classList.remove('low','stale');el('inbox-overview').replaceChildren();el('home-chats').replaceChildren();
-  for(const id of ["projects","activity-panel","changes-panel","details-panel"])el(id).replaceChildren();
+  for(const id of ["projects","changes-panel","details-panel"])el(id).replaceChildren();
   el("project-filter").replaceChildren(new Option("All projects & folders",""));el("workspace-summary").textContent="";
   el("title").textContent="Choose a conversation";el("activity").textContent="";el("command-result").textContent="";
   el("instruction").disabled=true;el("send").disabled=true;
@@ -105,7 +110,7 @@ function updateComposer(){
   el('queue-save').disabled=!available||!connected||Boolean(queueUI?.isBusy());
   const live=selectedData?.control?.live||{},canSteer=live.steer===true,canSend=live.send_now===true;
   const refused=live.stage==='listener_refused';
-  if(selectedData)input.placeholder=!available?'Draft a message…':refused?'Write a follow-up to queue…':'Message or paste a photo…';
+  if(selectedData)input.placeholder=!available?'Draft a message…':refused?'Write a queued message…':'Message or paste a photo…';
   if(deliveryMode==='queue'&&canSend||deliveryMode==='steer'&&!canSteer&&canSend)deliveryMode='send';
   const chooseQueue=deliveryMode==='send'&&!canSend||deliveryMode==='steer'&&!canSteer;
   const prior=commandAttempts.get(selected),retrying=prior?.retrying&&prior.message===input.value.trim()&&JSON.stringify(prior.photos)===JSON.stringify((photoDrafts.get(selected)||[]).map(photo=>photo.id));
@@ -117,12 +122,12 @@ function updateComposer(){
   el('mode-queue').textContent=canSend?'Send':'Queue';
   for(const mode of ['queue','steer'])el('mode-'+mode).setAttribute('aria-pressed',String(mode==='queue'?deliveryMode!=='steer':deliveryMode==='steer'));
   el('control-status').classList.toggle('desktop-unavailable',refused&&available&&connected);
-  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Live Send is unavailable. Choose Queue to save this follow-up for later.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':refused?'Live Send is unavailable on this Mac. Queue saves a follow-up for later.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
-  el('connect-chat').hidden=!available||!connected||refused||live.connected===true||live.model_selection===true;
+  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Sync with Mac to send now, or choose Queue.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':refused?'Viewing saved history. You can queue a message.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
+  el('connect-chat').hidden=!available||!connected||live.connected===true||live.model_selection===true;
   el('connect-chat').disabled=connectingChat||sending;
-  el('connect-chat').textContent=connectingChat?'Connecting to desktop…':'Connect this chat to desktop ↗';
+  el('connect-chat').textContent=connectingChat?'Syncing with Mac…':'Sync with Mac';
   el('connect-chat').setAttribute('aria-busy',String(connectingChat));
-  el('open-chat-mac').hidden=!refused||!available||!connected;
+  el('open-chat-mac').hidden=true;
   el('open-chat-mac').disabled=connectingChat||sending;
   const model=live.model||selectedData?.details?.model;
   const modelName=(currentStatus?.models||[]).find(item=>item.id===model)?.name||model;
@@ -149,7 +154,7 @@ async function markViewed(){
 
 function mainChats(){return chats.filter(chat=>!chat.archived&&!chat.subagent);}
 function renderHome(){
-  const main=mainChats(),unread=main.filter(chat=>chat.unread),working=main.filter(chat=>executionStatus(chat)==='working');
+  const main=mainChats(),unread=main.filter(chat=>chat.unread),working=main.filter(workingChat);
   el('unread-count').textContent=unread.length;
   el('reply-count').textContent=main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).length;
   for(const view of ['recent','unread','working','reply'])el('quick-'+view).setAttribute('aria-pressed',String(inboxView===view));
@@ -160,7 +165,7 @@ function renderHome(){
   const visible=visibleChats();
   const signature=JSON.stringify([visible.map(chat=>[chat.id,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),chat.project_keys,executionStatus(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
   if(signature===homeSignature)return;homeSignature=signature;
-  const stats=[[String(unread.length),'Unread updates'],[String(working.length),'Working now'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
+  const stats=[[String(unread.length),'Unread updates'],[String(working.length),'Chats in progress'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
   el('inbox-overview').replaceChildren();el('home-stats').replaceChildren();
   for(const [index,[number,label]]of stats.entries())for(const id of ['inbox-overview','home-stats']){
     const button=document.createElement('button');button.className='home-stat';button.type='button';
@@ -170,7 +175,7 @@ function renderHome(){
   el('home-chats').replaceChildren();
   const ordered=visible;
   for(const chat of ordered){const button=chatCard(chat,true);el('home-chats').append(button);}
-  if(!ordered.length){const empty=document.createElement('p');empty.className='empty-message';empty.textContent=inboxView==='unread'?'You’re caught up. New replies will appear here.':'No matching conversations. Try another project or filter.';el('home-chats').append(empty);}
+  if(!ordered.length){const empty=document.createElement('p');empty.className='empty-message';empty.textContent=inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';el('home-chats').append(empty);}
   el('home-chats-heading').textContent=inboxView==='reply'?'Needs your response':inboxView==='unread'?'Unread conversations':inboxView==='working'?'Working now':'Recent conversations';
   const fresh=visible.filter(chat=>chat.unread).length;el('home-updated').textContent=fresh?`${fresh} with unread updates`:inboxView==='unread'?'You’re caught up':`${visible.length} conversations`;
 }
@@ -185,7 +190,11 @@ function chatCard(chat,home=false){
   const preview=document.createElement('span');preview.className='chat-preview';preview.textContent=chat.preview?(chat.preview_role==='user'?'You: ':'')+chat.preview:'Open the recorded conversation';
   const meta=document.createElement('span');meta.className='chat-meta';const workspace=document.createElement('span'),project=projectLabel(chat);let tint=0;for(const char of project.id)tint=(tint*31+char.charCodeAt(0))>>>0;workspace.className='project-label project-color-'+(tint%5);workspace.textContent=project.name;workspace.title=(project.kind==='project'?'Project: ':'Folder: ')+project.name;const time=document.createElement('time');time.textContent=shortTime(chat.last_activity_at||chat.last_message_at||chat.updated_at);meta.append(workspace,time);
   const tags=document.createElement('span');tags.className='chat-tags';
-  const status=executionStatus(chat),badge=document.createElement('span');badge.className='status-tag '+(status==='working'?'inProgress':status);badge.textContent=approvalCount(chat)?'Needs response':status==='working'?'Working':status==='failed'?'Failed':status==='paused'?'Paused':status==='unknown'?'Status unavailable':'Idle';badge.title=status==='unknown'?'Open this chat to check its live desktop connection.':'Desktop state: '+status;button.classList.add(status==='working'?'working-chat':'idle-chat');
+  const status=executionStatus(chat),badge=document.createElement('span');
+  badge.className='status-tag '+(status==='working'?'inProgress':status);
+  badge.textContent=approvalCount(chat)?'Needs response':({working:'Working',recordedWorking:'Last seen working',failed:'Failed',paused:'Interrupted',completed:'Completed',idle:'Ready',ready:'No turn yet'})[status];
+  badge.title=status==='recordedWorking'?'The latest saved turn is in progress. Live confirmation is pending.':badge.textContent;
+  button.classList.add(workingChat(chat)?'working-chat':'idle-chat');
   const headingRow=document.createElement('span');headingRow.className='chat-heading-row';headingRow.append(heading,badge);
   if(chat.archived||chat.subagent){const kind=document.createElement('span');kind.textContent=chat.archived?'Archived':'Subagent';tags.append(kind);}
   if(chat.unread){const newTag=document.createElement('span');newTag.className='new-tag';newTag.textContent='Unread';tags.append(newTag);}
@@ -438,7 +447,7 @@ function visibleChats(){
   const query = el("search").value.trim().toLowerCase();
   const project=el("project-filter").value,filter=el("chat-filter").value;
   return chats.filter(chat=> (inboxView!=='unread'||chat.unread)&&(inboxView!=='reply'||questionCount(chat)>0||approvalCount(chat)>0)&&(!project||(chat.project_keys||[chat.project_key]).includes(project))&&`${chat.title} ${chat.workspace} ${projectLabel(chat).name} ${chat.preview||''} ${chat.id}`.toLowerCase().includes(query)&&
-    (filter==="all"||filter==="active"&&!chat.archived&&!chat.subagent||filter==="archived"&&chat.archived||filter==="pinned"&&chat.pinned||filter==="subagents"&&chat.subagent||filter==="working"&&!chat.archived&&executionStatus(chat)==="working"));
+    (filter==="all"||filter==="active"&&!chat.archived&&!chat.subagent||filter==="archived"&&chat.archived||filter==="pinned"&&chat.pinned||filter==="subagents"&&chat.subagent||filter==="working"&&!chat.archived&&workingChat(chat)));
 }
 
 function renderProjects(){
@@ -472,7 +481,7 @@ function renderChats() {
   for (const chat of ordered) {
     el("chats").append(chatCard(chat));
   }
-  if (!visible.length) {const text=document.createElement("p");text.className="empty-message";text.textContent=inboxView==='unread'?'You’re caught up. New replies will appear here.':"No matching conversations. Try another project or filter.";el("chats").append(text);}
+  if (!visible.length) {const text=document.createElement("p");text.className="empty-message";text.textContent=inboxView==='working'?'No chats in this view have a live or recorded turn in progress.':inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';el("chats").append(text);}
   panel.scrollTop=oldTop;if(focused)[...panel.querySelectorAll("button")].find(button=>button.dataset.chat===focused)?.focus({preventScroll:true});
 }
 
@@ -483,7 +492,7 @@ function applyFilter(){void changeCatalog(null);
   renderChats();
   if(selected&&!visibleChats().some(chat=>chat.id===selected)){
     selected=null;selectedData=null;selectionVersion++;lastSignature="";panelSignature="";messageMap.clear();nextBefore=null;pendingSignature="";
-    for(const id of ["messages","activity-panel","changes-panel","details-panel","pending"])el(id).replaceChildren();
+    for(const id of ["messages","changes-panel","details-panel","pending"])el(id).replaceChildren();
     el("title").textContent="Choose a conversation";el("activity").textContent="Select a chat from this project or filter.";el("instruction").value="";el("instruction").disabled=true;el("send").disabled=true;el("control-status").textContent="Choose an existing chat to queue a follow-up.";
     const url=new URL(location.href);url.searchParams.delete("chat");history.replaceState(null,"",url.pathname+url.search);
     document.body.classList.remove("chat-open");
@@ -494,7 +503,7 @@ function applyFilter(){void changeCatalog(null);
 
 function setView(view){
   activeView=view;
-  for(const name of ["conversation","activity","changes","details"]){
+  for(const name of ["conversation","changes","details"]){
     el("tab-"+name).setAttribute("aria-selected",String(name===view));
     el("tab-"+name).tabIndex=name===view?0:-1;
     el(name==="conversation"?"reading-area":name+"-panel").hidden=name!==view;
@@ -505,28 +514,22 @@ function setView(view){
 }
 
 function renderPanels(data){
-  const signature=JSON.stringify([data.id,data.last_recorded_turn,data.activity,data.plans,data.changes,data.details,data.control?.live,data.archived,data.subagent,currentStatus?.computer_use]);
+  const signature=JSON.stringify([data.id,data.plans,data.changes,data.details,data.control?.live?.model_selection,data.control?.live?.reason,data.archived,data.subagent,currentStatus?.computer_use]);
   if(signature===panelSignature)return;panelSignature=signature;
-  const positions=["activity-panel","changes-panel","details-panel"].map(id=>[id,el(id).scrollTop]);
+  const positions=["changes-panel","details-panel"].map(id=>[id,el(id).scrollTop]);
   const text=(tag,value,className)=>{const item=document.createElement(tag);item.textContent=value;if(className)item.className=className;return item;};
-  const activity=el("activity-panel");activity.replaceChildren(text("h3","Recorded activity"),text("p","Updates automatically while this chat is open. These are saved events from your Mac; live working status is checked separately.","panel-help"));
-  const turn=data.last_recorded_turn;
-  if(turn){const card=text("div",recordedLabels[turn.status]||turn.status,"turn-status "+turn.status);activity.append(card);}
-  for(const plan of data.plans||[]){const card=document.createElement("div");card.className="plan-card";card.append(text("h4","Saved plan"));ChatMarkdown.render(card,plan.text);activity.append(card);}
-  if(!data.activity?.length)activity.append(text("p","No tool or plan events are recorded for this chat.","empty-message"));
-  for(const event of data.activity||[]){const row=document.createElement("div");row.className="activity-row";row.append(text("span",event.label),text("span",event.status,"event-status "+event.status),text("time",shortTime(event.timestamp)));activity.append(row);}
-  if(data.activity?.length===100)activity.append(text("p","Showing the 100 most recent saved activity events.","panel-help"));
+  el('tab-changes').hidden=!data.changes?.length;
+  if(activeView==='changes'&&!data.changes?.length)setView('conversation');
   const changes=el("changes-panel");
   const expanded=new Set([...changes.querySelectorAll("details[open]")].map(item=>item.dataset.path));
-  changes.replaceChildren(text("h3","Recorded file changes"),text("p","Latest saved patch per file from recent activity. This shows what was recorded at the time; it does not compare the current working tree.","panel-help"));
+  changes.replaceChildren(text("h3","Recorded file changes"),text("p","Latest edit recorded for each file in this chat.","panel-help"));
   if(!data.changes?.length)changes.append(text("p","No file patches are present in this chat’s recent saved activity.","empty-message"));
   for(const change of data.changes||[]){const card=document.createElement("details");card.className="change-card";card.dataset.path=change.path;card.open=expanded.has(change.path);card.append(text("summary",change.path));card.append(text("p","Recorded status: "+change.status,"panel-help"));const pre=document.createElement("pre");pre.append(text("code",change.diff||"No patch text recorded."));card.append(pre);if(change.truncated)card.append(text("p","Patch preview shortened. Review the full change in the desktop app.","panel-help"));changes.append(card);}
   const details=el("details-panel");details.replaceChildren(text("h3","Conversation details"));
   const projectNames=projects.filter(project=>(data.project_keys||[data.project_key]).includes(project.id)).map(project=>project.name).join(", ");
   const fields=[["Chat",data.title],["ID",data.id],["Project",projectNames||data.workspace||"Without a project"],["Folder",data.details?.folder||"Not recorded"],["Model",data.control?.live?.model||data.details?.model||"Not recorded"],["Reasoning",data.control?.live?.effort||data.details?.reasoning_effort||"Not recorded"],["Branch",data.details?.branch||"Not recorded"],["Type",data.subagent?"Subagent chat":"Main chat"],["Archive",data.archived?"Archived":"Active"],["Source",data.details?.history_source||"Local desktop history"]];
   const list=document.createElement("dl");for(const [label,value]of fields)list.append(text("dt",label),text("dd",value));details.append(list);
-  details.append(text("p","Older chats are grouped using saved project folders when no project ID was recorded. Projects sharing the same folder can contain the same chat.","panel-help"));
-  details.append(text("h4","Available here"),text("p","Projects and folders, new local chats, active and archived chats, subagent chats, conversation history, recorded activity, saved patches, and photo messages. Connected chats support direct Send, Steer, and model selection.","panel-help"));
+  for(const plan of data.plans||[]){details.append(text('h4','Saved plan'));const body=document.createElement('div');ChatMarkdown.render(body,plan.text);details.append(body);}
   details.append(text('h4','Questions for you'),text('p','Assistant questions include the same saved choices and a free-text answer. Replies use the desktop question format and go directly to a connected active chat. When live controls are disconnected, a reply is explicitly queued. An acknowledged answer clears its question. Queued and unconfirmed replies show delivery status. Live approvals have a separate Review panel. Secure macOS dialogs and sign-ins require your Mac.','panel-help'));
   details.append(text("h4","Your drafts and privacy"),text("p","Drafts stay with each chat while this page is open, including during a connection outage. Reloading or signing out clears them. Conversation text is read from your Mac; tool output and internal reasoning stay private. Detected credentials are hidden.","panel-help"));
   details.append(text('h4','Live controls'),text('p',data.control?.live?.model_selection?'The shared desktop connection can change this chat’s model for subsequent turns. Steer is available while an accepted active turn is running.':data.control?.live?.reason||'The shared desktop control connection is unavailable.','panel-help'));
@@ -561,7 +564,7 @@ async function selectChat(id,navigate=true) {
   el("instruction").value=drafts.get(id)||"";
   el("instruction").disabled=true; el("send").disabled=true;
   el("messages").replaceChildren();el("pending").replaceChildren();el("title").textContent=chats.find(chat=>chat.id===id)?.title||"Loading conversation…";el("activity").textContent="Loading the recorded conversation…";
-  for(const id of ["activity-panel","changes-panel","details-panel"])el(id).replaceChildren();
+  for(const id of ["changes-panel","details-panel"])el(id).replaceChildren();
   document.body.classList.add("chat-open");
   setView("conversation");updateComposer();renderChats();
   return refreshChat();
@@ -700,13 +703,14 @@ async function readCurrentChat() {
     renderQuestions();
     renderResponses(data.responses||[]);
     renderPanels(data);
-    el("title").textContent=data.title; el("workspace").textContent=data.workspace||"LOCAL CHAT";
-    const labels={inProgress:"In progress at last recorded update",completed:"Last turn completed",interrupted:"Last turn interrupted",failed:"Last turn failed"};
+    el("title").textContent=data.title; el("workspace").textContent=projectLabel(data).name||data.workspace||'Personal';
     const execution=data.control.live?.execution;
-    const status=execution?.approval_count?'Waiting for your response':execution?.status==='working'?'Working now':execution?.status==='idle'?'Ready for your message':data.control.live?.connected&&execution?.status==='unknown'?'Connected · live activity unavailable':data.last_recorded_turn?.status==='inProgress'?'Live status unavailable':labels[data.last_recorded_turn?.status]||'Recorded conversation';
+    const sync=data.control.live?.connected?'Synced with Mac':'Viewing Mac history';
+    const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
+    const status=execution?.approval_count?'Needs your response':({working:'Working',recordedWorking:'Last seen working',idle:'Ready',completed:'Completed',paused:'Interrupted',failed:'Failed',ready:'No turn yet'})[state];
     const timestamps=data.messages.map(message=>message.timestamp||0);
     const latest=Math.max(data.updated_at||0,...timestamps);
-    el("activity").textContent=`${status} · Updated ${shortTime(latest)}`;
+    el("activity").textContent=`${sync} · ${status} · ${shortTime(latest)}`;
     const available=data.control.available;
     el("control-status").textContent=available?(deliveryMode==='steer'?(data.control.live?.steer?'Send a correction to the active turn.':data.control.live?.reason||'Steering is unavailable. Choose Queue to send later.'):'Follow-ups wait in this chat’s desktop queue.'):data.control.reason;
     const signature=JSON.stringify([data.pending_instructions,data.control.live?.queue_steer,data.control.live?.send_now,data.queue_recovery,[...queueSteering]]);
@@ -770,7 +774,7 @@ async function refreshWorkspace(skipChat=false){
     el("location-badge").textContent=status.mode==="remote"?"Paired browser":"On this Mac";
     renderPower(status.power||{});
     el("connection").textContent="History connected";el("connection-dot").className="dot connected";
-    el("footer-connection").textContent="Connected to your Mac";
+    el("footer-connection").textContent="Mac history online";
     el("sidebar-retry").hidden=true;
     showNotice("");
     if(status.phone_setup_available&&el("phone-dialog").open)await showDevices();
@@ -821,8 +825,8 @@ el("instruction").addEventListener("input",()=>{if(selected)drafts.set(selected,
 el("instruction").addEventListener("keydown",event=>{if(event.key==="Enter"&&(event.metaKey||event.ctrlKey)&&!event.isComposing){event.preventDefault();if(!el("send").disabled)el("composer").requestSubmit();}});
 el("project-filter").addEventListener("change",applyFilter);el("chat-filter").addEventListener("change",applyFilter);
 el("projects-toggle").addEventListener("click",()=>{el("projects").hidden=!el("projects").hidden;if(!el("projects").hidden)void changeCatalog(null);el("projects-toggle").setAttribute("aria-pressed",String(!el("projects").hidden));});
-const views=["conversation","activity","changes","details"];
-for(const name of views){const tab=el("tab-"+name);tab.addEventListener("click",()=>setView(name));tab.addEventListener("keydown",event=>{const index=views.indexOf(name);let next;if(event.key==="ArrowRight")next=(index+1)%views.length;else if(event.key==="ArrowLeft")next=(index+views.length-1)%views.length;else if(event.key==="Home")next=0;else if(event.key==="End")next=views.length-1;else return;event.preventDefault();setView(views[next]);el("tab-"+views[next]).focus();});}
+const views=["conversation","changes","details"];
+for(const name of views){const tab=el("tab-"+name);tab.addEventListener("click",()=>setView(name));tab.addEventListener("keydown",event=>{const visible=views.filter(view=>!el('tab-'+view).hidden),index=visible.indexOf(name);let next;if(event.key==="ArrowRight")next=(index+1)%visible.length;else if(event.key==="ArrowLeft")next=(index+visible.length-1)%visible.length;else if(event.key==="Home")next=0;else if(event.key==="End")next=visible.length-1;else return;event.preventDefault();setView(visible[next]);el("tab-"+visible[next]).focus();});}
 el("refresh").addEventListener("click",refreshAll);
 el("notice-retry").addEventListener("click",refreshAll);
 el("sidebar-retry").addEventListener("click",refreshAll);
@@ -953,7 +957,7 @@ async function connectChat(){
     const outcome=await CompanionConversation.waitForConnection({read:async()=>{
       observed=await api('/api/chat/connection?id='+encodeURIComponent(target));
       return true;
-    },isCurrent:()=>isCurrent()&&observed?.stage!=='listener_refused',retryAfter:()=>Math.max(0,readRetryAt-Date.now()),
+    },isCurrent,retryAfter:()=>Math.max(0,readRetryAt-Date.now()),
       isConnected:()=>observed?.connected===true});
     if(!isCurrent())return;
     if(observed?.stage==='listener_refused'){
@@ -962,14 +966,15 @@ async function connectChat(){
         selectedData.control.live={...observed,send_now:false,steer:false,model_selection:false,execution:{status:'unknown'}};
         conversationRevision='';
       }
-      showCommandResult('Your Mac accepted the request to open this chat.',true);
+      const refreshed=await refreshChat(true);
+      if(isCurrent())showCommandResult(refreshed?'History synced. Desktop controls are still offline. You can queue a message.':'Sync is incomplete. Your draft is saved.');
       return;
     }
     if(outcome==='connected'){
       followDesktopSelection=true;
       await refreshChat(true);
       if(!isCurrent())return;
-      showCommandResult('Connected to desktop.',true);
+      showCommandResult('Synced with Mac.',true);
     }
     else if(outcome==='timeout')showCommandResult('The chat was opened, but its live connection could not be confirmed. Check the chat on your Mac, then try Connect again. Your draft is kept.');
   }catch(error){if(isCurrent())showCommandResult(error.message);}
@@ -984,10 +989,14 @@ document.addEventListener("visibilitychange",()=>{if(document.hidden)pauseReads(
 window.addEventListener('online',wakeReads);
 window.addEventListener('offline',pauseReads);
 const pollingEnabled=()=>!document.hidden&&navigator.onLine!==false&&!document.body.classList.contains('signed-out');
-const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?15000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
+const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?15000:inboxView==='working'?2000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
 const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>{
   const live=selectedData?.control?.live;
   if(sending||deliveryReceipts.list(selected).length||CompanionConversation.working(live?.execution,connected))return 750;
+  const recorded=selectedData?.last_recorded_turn;
+  const newest=messageMap.size?Array.from(messageMap.values()).at(-1)?.timestamp:0;
+  const lastUpdate=Math.max(newest||0,selectedData?.updated_at||0,(recorded?.started_at||0)*1000);
+  if(recorded?.status==='inProgress'&&Date.now()-lastUpdate<120000)return 1000;
   return live?.transport==='shared'?1000:3000;
 },retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
 function mediaReturn(){const id=new URLSearchParams(location.search).get('media');return /^[a-z0-9][a-z0-9-]{0,79}$/.test(id||'')?'/media?item='+id:null;}

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import stat
+import tempfile
 from pathlib import Path
 import re
 import sqlite3
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit
 
 ID = re.compile(r'[a-zA-Z0-9_-]{1,100}')
 MAX_BYTES = 32 * 1024 * 1024
-MIME = {'.html':'text/html', '.pdf':'application/pdf', '.png':'image/png', '.jpg':'image/jpeg',
+MIME = {'.html':'text/html', '.pdf':'application/pdf', '.svg':'image/svg+xml', '.png':'image/png', '.jpg':'image/jpeg',
         '.jpeg':'image/jpeg', '.gif':'image/gif', '.webp':'image/webp', '.txt':'text/plain',
         '.mp4':'video/mp4', '.webm':'video/webm', '.mp3':'audio/mpeg', '.wav':'audio/wav',
         '.csv':'text/csv', '.md':'text/plain', '.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -37,10 +38,45 @@ def photo(data):
         raw=base64.b64decode(data,validate=True)
     except (ValueError,binascii.Error) as error:
         raise KeyError('Image unavailable') from error
+    return raster(raw)
+
+
+def raster(raw):
     for prefix,mime in [(b'\x89PNG\r\n\x1a\n','image/png'),(b'\xff\xd8\xff','image/jpeg'),(b'GIF87a','image/gif'),(b'GIF89a','image/gif')]:
         if raw.startswith(prefix):return raw,mime
     if raw[:4]==b'RIFF' and raw[8:12]==b'WEBP':return raw,'image/webp'
     raise KeyError('Unsupported image')
+
+
+def attached_raster_path(value):
+    """Paths come from an indexed user attachment, never from the requested URL."""
+    if not isinstance(value,str):return None
+    path=Path(value)
+    if not path.is_absolute() or '..' in path.parts or path.suffix.lower() not in ('.png','.jpg','.jpeg','.webp','.gif'):return None
+    temporary=Path(tempfile.gettempdir())
+    for root in (Path.home(),temporary,temporary.resolve()):
+        if path.is_relative_to(root):
+            parts=path.relative_to(root).parts
+            if parts and not any(part.startswith('.') for part in parts):return root,parts
+    return None
+
+
+def read_attached_raster(value):
+    location=attached_raster_path(value)
+    if not location:raise KeyError('Image unavailable')
+    root,parts=location
+    fd=os.open(root.resolve(),os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        for part in parts[:-1]:
+            child=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+            os.close(fd);fd=child
+        with os.fdopen(os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd),'rb') as stream:
+            info=os.fstat(stream.fileno())
+            if info.st_uid!=os.getuid() or not stat.S_ISREG(info.st_mode) or info.st_size>MAX_BYTES:raise KeyError('Image unavailable')
+            data=stream.read(MAX_BYTES+1)
+            if len(data)>MAX_BYTES:raise KeyError('Image too large')
+            return raster(data)
+    finally:os.close(fd)
 
 
 class ResponseAssets:
@@ -122,12 +158,19 @@ class ResponseAssets:
                     cards.append(dict(name=name,url='/api/response/'+thread+'/shared/'+identity,kind=media_kind(mime),aliases=[a for a in (path,alias) if a]))
         with closing(sqlite3.connect(self.history.state.as_uri()+'?mode=ro',uri=True)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='thread_attachments'").fetchone():return cards
-            for ident,kind,link in db.execute("""SELECT id,attachment_type,CASE WHEN json_valid(payload) THEN json_extract(payload,'$.url') END
-                    FROM thread_attachments WHERE thread_id=? AND attachment_type IN ('browser_preview','pull_request') ORDER BY created_at DESC LIMIT 80""",(thread,)):
-                if kind=='browser_preview' and ID.fullmatch(ident):
-                    cards.append(dict(name='Desktop browser preview',kind='image',url='/api/response/'+thread+'/preview/'+ident))
-                elif kind=='pull_request' and isinstance(link,str) and re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+',link):
+            for kind,link in db.execute("""SELECT attachment_type,json_extract(payload,'$.url') FROM thread_attachments
+                    WHERE thread_id=? AND attachment_type IN ('pull_request','browser_preview') AND json_valid(payload)
+                    AND json_type(payload,'$.url')='text' ORDER BY created_at DESC LIMIT 80""",(thread,)):
+                if not isinstance(link,str) or len(link)>4096:continue
+                if kind=='pull_request' and re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+',link):
                     cards.append(dict(name=link.split('github.com/')[1],kind='link',url=link))
+                elif kind=='browser_preview':
+                    # A recorded screenshot alone is browser activity, not a response asset.
+                    try:url=urlsplit(link)
+                    except ValueError:continue
+                    if any(link in card.get('aliases',[]) or link==card['url'] for card in cards):continue
+                    if url.scheme=='https' and url.hostname and not url.username and not url.password and url.hostname not in ('localhost','127.0.0.1','::1'):
+                        cards.append(dict(name=url.hostname,kind='link',url=link))
         return cards
 
     def read(self, thread, kind, ident, index=0):
@@ -137,11 +180,6 @@ class ResponseAssets:
             with closing(sqlite3.connect(self.store.as_uri()+'?mode=ro',uri=True)) as db:
                 row=db.execute('SELECT body,mime FROM responses WHERE thread=? AND id=?',(thread,ident)).fetchone()
                 if row:return row
-        elif kind=='preview':
-            with closing(sqlite3.connect(self.history.state.as_uri()+'?mode=ro',uri=True)) as db:
-                row=db.execute("""SELECT json_extract(payload,'$.screenshotUrl') FROM thread_attachments
-                                  WHERE thread_id=? AND id=? AND attachment_type='browser_preview' AND json_valid(payload) AND length(payload)<?""",(thread,ident,MAX_BYTES*2)).fetchone()
-                if row:return photo(row[0])
         elif kind in ('generated','input') and 0<=index<128:
             with closing(sqlite3.connect(self.history.history.as_uri()+'?mode=ro',uri=True)) as db:
                 row=db.execute('SELECT item_json FROM thread_items WHERE thread_id=? AND item_id=? AND item_type=? AND length(item_json)<?',(thread,ident,'imageGeneration' if kind=='generated' else 'userMessage',MAX_BYTES*2)).fetchone()
@@ -149,6 +187,8 @@ class ResponseAssets:
                     value=json.loads(row[0])
                     if kind=='generated' and value.get('status')=='completed':return photo(value.get('result'))
                     parts=value.get('content') or []
-                    if kind=='input' and index<len(parts) and isinstance(parts[index],dict) and parts[index].get('type')=='image':
-                        return photo(parts[index].get('image_url') or parts[index].get('url'))
+                    if kind=='input' and 0<=index<len(parts) and isinstance(parts[index],dict):
+                        part=parts[index]
+                        if part.get('type')=='localImage':return read_attached_raster(part.get('path'))
+                        if part.get('type')=='image':return photo(part.get('image_url') or part.get('url'))
         raise KeyError('Response unavailable')

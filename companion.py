@@ -32,7 +32,7 @@ from desktop_runtime import DesktopRuntime,queue_photo_message,photo_queue_suppo
 from approvals import ApprovalChanged, digest as approval_digest
 from computer_use import computer_use_snapshot
 from read_cache import ReadCache
-from response_assets import ResponseAssets
+from response_assets import ResponseAssets, attached_raster_path
 from transcript import SessionTail, merge_tail, owner_tail, public_item
 from promotions import QueuePromotions
 from photos import PhotoStore, PhotoError
@@ -232,6 +232,8 @@ class History:
                     matched_depth=len(path.parts)
                     project_keys.append("project:"+identifier)
             project_keys=list(dict.fromkeys(project_keys))
+            if len(project_keys)>1:
+                project_keys=[]  # The folder is known, but it cannot identify one of several projects.
         workspace_key = "folder:"+hashlib.sha256((row["cwd"] or "").encode()).hexdigest()[:24]
         project_keys=project_keys or (['personal'] if personal else [workspace_key])
         return {
@@ -323,7 +325,11 @@ class History:
             if not isinstance(value.get('content'),list) or is_scheduled_input(value):return ''
             text='\n'.join(part.get('text','') for part in value.get('content',[]) if isinstance(part,dict) and part.get('type')=='text' and isinstance(part.get('text'),str))
             text=visible_user_text(text)
-        else:text=value.get('text','')
+        else:
+            text=value.get('text','')
+            if isinstance(text,str) and value.get('phase')=='commentary' and re.fullmatch(
+                    r'\s*::browser-complete\{title="(?:[^"\\]|\\.)*"\}\s*',text):
+                return ''
         if not isinstance(text,str) or text.strip().startswith(('<external_codex_apps_open_page>','# AGENTS.md instructions')):return ''
         return redact(text)
 
@@ -410,11 +416,13 @@ class History:
                 + ("AND rollout_ordinal<? " if before is not None else "") +
                 "ORDER BY rollout_ordinal DESC LIMIT 121", (thread_id,before) if before is not None else (thread_id,)
             ).fetchall()
-            activity_rows = connection.execute(
-                "SELECT item_id,item_type,item_json,created_at_ms,started_at_ms,completed_at_ms,rollout_ordinal "
-                "FROM thread_items WHERE thread_id=? AND item_type IN ('commandExecution','mcpToolCall','fileChange','webSearch','plan','collabAgentToolCall','subAgentActivity') "
-                "ORDER BY rollout_ordinal DESC LIMIT 100",(thread_id,)
-            ).fetchall()
+            # Patches and plans have independent windows. Routine commands cannot evict them.
+            activity_rows = []
+            if before is None:
+                for item_type, window in (('fileChange',100),('plan',1)):
+                    activity_rows.extend(connection.execute(
+                        'SELECT item_type,item_json,created_at_ms FROM thread_items WHERE thread_id=? AND item_type=? '
+                        'ORDER BY rollout_ordinal DESC LIMIT ?', (thread_id,item_type,window)))
             summary=self.message_summaries(connection,[thread_id])[thread_id]
             questions=self.questions_by_thread(connection,[thread_id])[thread_id]
         has_older = len(rows) > 120
@@ -447,6 +455,8 @@ class History:
                         data=part.get('image_url') or part.get('url')
                         if isinstance(data,str) and data.startswith('data:image/'):
                             photo={'name':'Attached image','url':f"/api/response/{thread_id}/input/{item['item_id']}/{index}"}
+                    if not photo and part.get('type')=='localImage' and index<128 and THREAD_ID.fullmatch(item['item_id']) and attached_raster_path(part.get('path')):
+                        photo={'name':'Attached image','url':f"/api/response/{thread_id}/input/{item['item_id']}/{index}"}
                     if photo:photos.append(photo)
             if message is None:
                 if not photos:continue
@@ -477,8 +487,7 @@ class History:
     @staticmethod
     def public_activity(rows):
         """Allowlist recorded activity metadata; never return commands, arguments, logs or reasoning."""
-        labels={"commandExecution":"Command","mcpToolCall":"Connected tool","fileChange":"File edit","webSearch":"Web search","plan":"Plan","collabAgentToolCall":"Agent collaboration","subAgentActivity":"Subagent activity"}
-        activity=[];plans=[];changes=[];seen_paths=set();patch_budget=300000
+        plans=[];changes=[];seen_paths=set();patch_budget=300000
         for row in rows:
             try:value=json.loads(row["item_json"])
             except (ValueError,TypeError):continue
@@ -486,7 +495,6 @@ class History:
             kind=row["item_type"]
             status=value.get("status","")
             if status not in ("completed","failed","inProgress","declined","interrupted","pending"):status="recorded"
-            activity.append({"id":row["item_id"],"kind":kind,"label":labels[kind],"status":status,"timestamp":row["completed_at_ms"] or row["started_at_ms"] or row["created_at_ms"]})
             if kind=="plan" and isinstance(value.get("text"),str):
                 plans.append({"text":redact(value["text"]),"timestamp":row["created_at_ms"]})
             if kind=="fileChange" and isinstance(value.get("changes"),list):
@@ -498,7 +506,7 @@ class History:
                     diff=redact(change.get("diff") if isinstance(change.get("diff"),str) else "")
                     limit=min(24000,patch_budget);patch_budget-=min(len(diff),limit)
                     changes.append({"path":redact(path),"diff":diff[:limit],"truncated":len(diff)>limit,"status":status})
-        return activity,plans,changes
+        return [],plans,changes  # Retain the activity field for older clients.
 
     def queue_contains(self, thread_id, queue_id):
         path=self.home/'queue_1.sqlite'
@@ -842,7 +850,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        if not any(key.lower()=="content-security-policy" for key,_ in extra_headers or []):self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        if not any(key.lower()=="content-security-policy" for key,_ in extra_headers or []):self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if self.server.remote:
             self.send_header("Strict-Transport-Security", "max-age=86400")
         if not any(key.lower() == 'set-cookie' for key, _ in extra_headers or []):
@@ -980,11 +988,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.remote and not session:
                 return self.reply(401, {"error": "Pair this browser before viewing conversations.", "auth_required": True})
             if parsed.path.startswith('/api/response/'):
-                match=re.fullmatch(r'/api/response/([A-Za-z0-9_-]{1,100})/(shared|preview|input|generated|output)/([A-Za-z0-9_-]{1,1000})(?:/([0-9]{1,3}))?',parsed.path)
+                match=re.fullmatch(r'/api/response/([A-Za-z0-9_-]{1,100})/(shared|input|generated|output)/([A-Za-z0-9_-]{1,1000})(?:/([0-9]{1,3}))?',parsed.path)
                 if not match:return self.reply(404,{'error':'Response unavailable.'})
                 try:body,mime=self.server.responses.read(*match.groups()[:3],int(match[4] or 0))
                 except (KeyError,ValueError,OSError,sqlite3.Error):return self.reply(404,{'error':'Response unavailable.'})
                 headers=[]
+                if mime=='image/svg+xml':
+                    headers.append(('Content-Security-Policy',"sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"))
                 if mime=='text/html':
                     headers.append(('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
                 if mime.startswith(('audio/','video/')):

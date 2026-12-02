@@ -209,15 +209,16 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(self.history.list_threads()[0]["project_key"],"project:project-1")
         self.assertEqual(self.history.read_thread(CHAT)["project_key"],"project:project-1")
 
-    def test_projects_sharing_a_folder_keep_the_same_legacy_chats(self):
+    def test_ambiguous_project_root_groups_the_chat_under_its_actual_folder(self):
         connection=sqlite3.connect(self.root/"state_5.sqlite")
         connection.execute("UPDATE threads SET project_id=NULL")
         connection.execute("INSERT INTO project_roots VALUES ('empty-project','/repo/project',0)")
         connection.execute("INSERT INTO project_roots VALUES ('project-1','/repo/project',0)")
         connection.commit();connection.close()
         chats=self.history.list_threads()
-        self.assertEqual(set(chats[0]["project_keys"]),{"project:project-1","project:empty-project"})
-        self.assertEqual([p["chat_count"] for p in self.history.list_projects(chats)],[1,1])
+        self.assertTrue(chats[0]["project_key"].startswith("folder:"))
+        self.assertEqual(chats[0]["project_keys"],[chats[0]["project_key"]])
+        self.assertEqual([p["chat_count"] for p in self.history.list_projects(chats)],[0,0,1])
 
     def test_activity_allowlist_omits_private_payloads_and_redacts_recorded_patches(self):
         connection=sqlite3.connect(self.root/"thread_history_1.sqlite")

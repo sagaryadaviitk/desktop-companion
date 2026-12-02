@@ -54,6 +54,11 @@ window.CompanionConversation={
    reset(){entries.clear();}
   };
  },
+ status(recorded,live,connected,now=Date.now()){
+  const age=now-live?.checked_at;
+  if(connected&&age>=-1000&&age<=30000&&['working','idle'].includes(live?.status))return live.status;
+  return ({inProgress:'recordedWorking',completed:'completed',interrupted:'paused',failed:'failed'})[recorded?.status]||'ready';
+ },
  working(execution,connected=true,now=Date.now()){
   const age=now-execution?.checked_at;
   return connected&&execution?.status==='working'&&typeof execution.turn_id==='string'&&Boolean(execution.turn_id)&&Number.isFinite(age)&&age>=-1000&&age<=15000;

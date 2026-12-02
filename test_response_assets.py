@@ -58,12 +58,46 @@ class ResponseAssetsTests(unittest.TestCase):
             db.execute('insert into thread_attachments values(?,?,?,?,?)',('preview',CHAT,'browser_preview',json.dumps({'screenshotUrl':src}),1))
         with closing(sqlite3.connect(self.history.history)) as db,db:
             db.execute('insert into thread_items values(?,?,?,?,?,?,?,?)',(CHAT,'input','userMessage',json.dumps({'content':[{'type':'image','image_url':src}]}),100,None,None,22))
-        self.assertEqual(self.assets.listing(CHAT)[0]['kind'],'image')
-        self.assertEqual(self.assets.read(CHAT,'preview','preview'),(self.image,'image/png'))
+        self.assertEqual(self.assets.listing(CHAT),[])
+        with self.assertRaises(KeyError):self.assets.read(CHAT,'preview','preview')
         self.assertEqual(self.assets.read(CHAT,'input','input',0),(self.image,'image/png'))
         self.assertTrue(self.history.read_thread(CHAT)['messages'][-1]['photos'])
         for value in ('http://localhost/','data:image/svg+xml;base64,PHN2Zz4='):
             with self.assertRaises(KeyError):photo(value)
+
+    def test_clipboard_attachment_is_scoped_by_thread_item_and_part_and_refuses_symlinks(self):
+        path=self.root/'picture.png';path.write_bytes(self.image)
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            content={'content':[{'type':'text','text':'a graph'},{'type':'localImage','path':str(path)}]}
+            db.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)',(CHAT,'paste','userMessage',json.dumps(content),100,None,None,55))
+        msg=next(m for m in self.history.read_thread(CHAT)['messages'] if m['id']=='paste')
+        self.assertEqual(msg['photos'][0]['url'],f'/api/response/{CHAT}/input/paste/1')
+        self.assertEqual(self.assets.read(CHAT,'input','paste',1),(self.image,'image/png'))
+        with self.assertRaises(KeyError):self.assets.read('other','input','paste',1)
+        with self.assertRaises(KeyError):self.assets.read(CHAT,'input','paste',0)
+        path.write_text('not an image')
+        with self.assertRaises(KeyError):self.assets.read(CHAT,'input','paste',1)
+        path.unlink();path.symlink_to(self.history.state)
+        with self.assertRaises(OSError):self.assets.read(CHAT,'input','paste',1)
+
+    def test_browser_directive_skipped_in_both_preview_and_messages_preserving_literal_examples(self):
+        directive='::browser-complete{title="Checked files"}'
+        def put(db,key,text,phase,ordinal):
+            value=json.dumps({'text':text,'phase':phase})
+            db.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)',(CHAT,key,'agentMessage',value,100,None,None,ordinal))
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            put(db,'visible','The report is ready.','commentary',51);put(db,'ui',directive,'commentary',52)
+        view=self.history.read_thread(CHAT)
+        self.assertFalse(any(m['id']=='ui' for m in view['messages']));self.assertEqual(view['preview'],'The report is ready.')
+        self.assertEqual(self.history.public_text('agentMessage',{'text':'```\n'+directive+'\n```','phase':'final_answer'}),'```\n'+directive+'\n```')
+
+    def test_commands_cannot_push_recorded_patch_out_of_changes(self):
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            patch=json.dumps({'status':'completed','changes':[{'path':'chart.py','diff':'+plot()'}]})
+            db.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)',(CHAT,'patch','fileChange',patch,10,None,None,20))
+            db.executemany('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)',[(CHAT,str(i),'commandExecution','{}',100,None,None,i) for i in range(22,172)])
+        data=self.history.read_thread(CHAT)
+        self.assertEqual(data['changes'][0]['path'],'chart.py');self.assertEqual(data['activity'],[])
 
 class CatalogPerformanceTests(unittest.TestCase):
     def test_recent_page_bounds_projection_and_legacy_catalog_keeps_older_chats(self):

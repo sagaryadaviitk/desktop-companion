@@ -18,7 +18,7 @@ Use the [changed-file update table](#after-pulling-an-update) to apply a release
 
 ### Chat connection and large activity snapshots
 
-**Connect this chat to desktop** opens the selected chat once and waits up to 15 seconds for fresh owner confirmation, showing **Connecting…** while waiting. After one confirmed connection, explicitly selecting another chat in the same phone tab opens that chat on the Mac once if needed. Reloading the page or signing out clears this preference. Background polling never opens chats. Switching chats or signing out cancels the confirmation; a failed or uncertain open is never automatically replayed.
+**Sync with Mac** opens the selected chat once and waits up to 15 seconds for fresh owner confirmation, showing **Syncing with Mac…** while waiting. After one confirmed connection, explicitly selecting another chat in the same phone tab opens that chat on the Mac once if needed. Reloading the page or signing out clears this preference. Background polling never opens chats. Switching chats or signing out cancels the confirmation; a failed or uncertain open is never automatically replayed.
 
 A verified, resumed desktop owner is connected even if its activity snapshot is too large or temporarily unreadable. The button disappears in that case, while activity is explicitly unknown. Queue and verified model controls remain available; Send, Steer and live approvals still require their existing fresh state checks. Oversized activity observations retain the 32 MiB frame limit and use a bounded, per-owner 30-second cooldown to avoid repeatedly serializing a huge history. This cooldown never substitutes for action preflight. This fix needs a web-service restart and a browser update; no native rebuild or tunnel restart is needed.
 
@@ -134,7 +134,7 @@ Media responses are streamed with byte ranges for seeking, carry private/no-stor
 
 ### Images, reports and desktop previews
 
-Open a chat on the Mac or a paired phone to see its generated images, photos and available desktop browser previews. Shared reports and pull requests appear above the conversation. A desktop browser preview is a captured image. Following a website link opens that site with the browser’s own sign-in. Chat-linked outputs in the desktop’s per-chat generated image and visualization folders open directly.
+Open a chat on a paired phone to see its generated images, attached photos, and linked files. Shared reports open as interactive HTML. A saved browser screenshot is omitted. A desktop browser attachment with an actual HTTPS destination can open the original site on your phone.
 
 To attach a self-contained local HTML report or another supported file, run this in the installed Companion folder. The optional preview URL connects an existing laptop link in the chat to the same snapshot on mobile.
 
@@ -175,7 +175,7 @@ On the phone:
 - Approval responses go through the running desktop owner's existing request handler, with a fresh owner/request/content check, exact typed request ID, a persistent cross-browser duplicate journal and a subsequent check that the request cleared. This confirms desktop handling, not successful completion of the approved action. A lost acknowledgement locks that request against automatic replay. Opening/reloading the page never approves anything. The final answered request closes its panel automatically.
 - Secure macOS dialogs, passwords, sign-ins, verification challenges, execution-bound confirmations, unsupported forms, permanent grants/policy amendments, and approvals with hidden/incomplete details still need the Mac. Pending requests exposed by the owner are listed with that limitation. A macOS system dialog outside the owner's request stream cannot be mirrored by this adapter. Browser pairing grants access to this approval surface; revoke a paired browser if it is no longer trusted.
 - Model/effort choices apply to subsequent turns and are verified by readback. Permissions and global defaults are not changed.
-- For an older unloaded chat, **Connect this chat to desktop** opens that existing chat in the Mac app. The Mac must confirm a live connection before Send or Steer becomes available. If the Mac refuses live control, the composer shows Queue and **Chat options → Open chat on Mac** opens the conversation.
+- For an older unloaded chat, **Sync with Mac** opens that existing chat in the Mac app. The Mac must confirm a live connection before Send or Steer becomes available. If the Mac refuses live control, the composer shows Queue and **Chat options → Open chat on Mac** opens the conversation.
 - Weekly allowance remaining stays inline beside Mac status. Tap it for reset time and freshness details. Unknown or stale usage is labeled accordingly.
 - **… → Appearance** offers Light, Dark, and System. System follows the viewing device. The choice is remembered per browser and updates other open tabs on the same origin. System fonts and local assets require no external font or theme service.
 - Dark mode follows the desktop reference: charcoal canvas, gray navigation/controls, soft white text, blue user bubbles and primary actions. Project/activity colors stay restrained. Questions use blue; amber and red indicate attention or failure. Translucent web materials are limited to navigation and floating controls; messages and forms stay opaque. Reduced transparency and increased contrast preferences remove those blur effects where supported.
@@ -197,7 +197,7 @@ HTML stamps a frontend build into every asset URL. Visible polling, foregroundin
 
 Seen receipts refer to the exact revision displayed at the visible reader’s end. Hidden readers, older history, and open dialogs do not mark newer replies seen. Stale catalog responses cannot undo a same-revision read acknowledgement. Validation/persistence is serialized across paired browsers in Companion’s own store. The desktop databases are never modified.
 
-Working status comes from a bounded snapshot of the running desktop owner. A saved `inProgress` row alone cannot establish Working. An unavailable live status is shown as **Status unavailable**. Send/Steer use fresh live state, including the current turn ID; the runtime checks again immediately before delivery.
+Working status comes from a bounded snapshot of the running desktop owner. A fresh owner observation shows Working. When only the saved turn is available, the Working list labels it Last seen working. An unavailable live status is shown as **Status unavailable**. Send/Steer use fresh live state, including the current turn ID; the runtime checks again immediately before delivery.
 
 ## Running and recovery
 
@@ -209,7 +209,7 @@ Missing or inaccessible tunnel executables and missing local credentials use a r
 
 When upgrading to this combined startup, expiry, battery and recovery release, update the complete source, rebuild/reopen the native app, and perform one coordinated `service.py restart` while no command is pending. `restart-web` alone cannot load the new supervisor. Preserve the Mac's own state and configuration. The battery helper is enabled separately through **Unattended mode → Apply settings…**, using the standard macOS administrator prompt; pulling or merging code does not install it or change power settings.
 
-Python 3.11+ is required; the desktop bridge has no pip dependencies or separate OpenAI API keys. Select `COMPANION_PYTHON` using [SETUP](SETUP.md#prerequisites) in each terminal. From this folder:
+Python 3.11+ is required; the legacy bridge uses the standard library. Shared desktop control uses one optional pinned WebSocket client. Select `COMPANION_PYTHON` using [SETUP](SETUP.md#prerequisites) in each terminal. From this folder:
 
 ```sh
 "$COMPANION_PYTHON" manage.py doctor

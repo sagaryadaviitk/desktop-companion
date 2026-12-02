@@ -64,7 +64,7 @@ cli_path=$("$COMPANION_PYTHON" -c 'from configuration import load; print(load().
 "$cli_path" app-server daemon version
 ```
 
-Save active work and quit ChatGPT normally. On the next launch run `/usr/bin/open --env CODEX_APP_SERVER_USE_LOCAL_DAEMON=1 -a /Applications/ChatGPT.app` (adjust the app path if configured elsewhere). This setting applies to that launch. Companion also supplies it when you use **Open chat on Mac** with the prepared client and running daemon. Open the intended chat on the Mac. Companion checks the exact chat identity and the server's direct-input capability before offering Send or Steer. The daemon uses a private Unix socket. The phone continues to use the existing paired HTTPS gateway.
+Save active work and quit ChatGPT normally. On the next launch run `/usr/bin/open --env CODEX_APP_SERVER_USE_LOCAL_DAEMON=1 -a /Applications/ChatGPT.app` (adjust the app path if configured elsewhere). This setting applies to that launch. Companion also supplies it when you use **Sync with Mac** with the prepared client and running daemon. Open the intended chat on the Mac. Companion checks the exact chat identity and the server's direct-input capability before offering Send or Steer. Some desktop configurations keep the local chat server on private stdio even with this launch setting. A running daemon alone cannot confirm a chat connection. The daemon uses a private Unix socket. The phone continues to use the existing paired HTTPS gateway.
 
 ## Background installation and security recovery
 

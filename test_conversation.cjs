@@ -95,13 +95,13 @@ test('Connect button reflects owner connection independently of activity and sho
  for(const [live,pending,available,connected,showConnect,showOpen]of [
   [{connected:true,execution:{status:'unknown'}},false,true,true,false,false],
   [{connected:false},true,true,true,true,false],[{connected:false},false,true,true,true,false],
-  [{stage:'listener_refused'},true,true,true,false,true],[{stage:'listener_refused'},false,true,true,false,true],
+  [{stage:'listener_refused'},true,true,true,true,false],[{stage:'listener_refused'},false,true,true,true,false],
   [{stage:'listener_refused'},false,false,true,false,false],[{stage:'listener_refused'},false,true,false,false,false]]){
   const button={setAttribute(name,value){this[name]=value;}},menu={};
   vm.runInNewContext(fragment,{el:id=>id==='connect-chat'?button:menu,available,connected,refused:live.stage==='listener_refused',live,connectingChat:pending,sending:false});
   assert.equal(button.hidden,!showConnect);assert.equal(menu.hidden,!showOpen);
   assert.equal(menu.disabled,pending);assert.equal(button.disabled,pending);assert.equal(button['aria-busy'],String(pending));
-  if(showConnect)assert.match(button.textContent,pending?/Connecting/:/Connect this chat/);
+  if(showConnect)assert.match(button.textContent,pending?/Syncing/:/Sync with Mac/);
  }
 
 });
@@ -112,29 +112,29 @@ test('Connect opens the exact chat once and waits for verified connection; an un
  for(const fail of [false,true]){
   let click,posts=0,reads=0,clock=0;const messages=[];
   const ctx={el:()=>({addEventListener(_,fn){click=fn;}}),readRetryAt:0,desktopOpenRequest:null,followDesktopSelection:false,document:{body:{classList:{contains:()=>false}}},selected:'chat-A',selectionVersion:4,authVersion:2,connectingChat:false,csrf:'test',selectedData:{control:{live:{connected:false}}},updateComposer(){},showCommandResult:message=>messages.push(message),
-   api:async(path,options)=>{if(!options){assert.equal(path,'/api/chat/connection?id=chat-A');return {connected:++reads===2};}posts++;assert.equal(path,'/api/chat/connect');assert.equal(JSON.parse(options.body).thread_id,'chat-A');if(fail)throw Error('Open acknowledgement lost');return {message:'Opening'};},
+   api:async(path,options)=>{if(!options){assert.equal(path,'/api/chat/connection?id=chat-A');return ++reads===2?{connected:true}:{connected:false,stage:'listener_refused'};}posts++;assert.equal(path,'/api/chat/connect');assert.equal(JSON.parse(options.body).thread_id,'chat-A');if(fail)throw Error('Open acknowledgement lost');return {message:'Opening'};},
    refreshChat:async fresh=>{assert.equal(fresh,true);ctx.selectedData.control.live.connected=true;return true;},
    CompanionConversation:{waitForConnection:options=>ui.waitForConnection({...options,now:()=>clock,sleep:async ms=>clock+=ms})}};
   vm.runInNewContext(fragment,ctx);await click();assert.equal(posts,1);assert.equal(ctx.connectingChat,false);
   if(fail){assert.equal(reads,0);assert.match(messages.at(-1),/acknowledgement lost/);}
-  else{assert.equal(reads,2);assert.equal(messages.at(-1),'Connected to desktop.');}
+  else{assert.equal(reads,2);assert.equal(messages.at(-1),'Synced with Mac.');}
  }
 });
 
-test('a refused live connection after an acknowledged open immediately switches to queue-only controls',async()=>{
+test('persistent refusal leaves Sync and queue available without repeating the open',async()=>{
  const source=fs.readFileSync(__dirname+'/web/app.js','utf8');
  const start=source.indexOf("el('connect-chat').addEventListener('click'"),fragment=source.slice(start,source.indexOf('\nif(window.CompanionUpdates)',start));
  let click;const calls=[],messages=[];
  const ctx={el:()=>({addEventListener(_,fn){click=fn;}}),readRetryAt:0,desktopOpenRequest:null,followDesktopSelection:true,
   document:{body:{classList:{contains:()=>false}}},selected:'A',selectionVersion:1,authVersion:1,connectingChat:false,
   csrf:'test',conversationRevision:'old',selectedData:{control:{available:true,live:{connected:false,send_now:true}}},updateComposer(){},
-  showCommandResult:m=>messages.push(m),CompanionConversation:ui,
+  refreshChat:async()=>true,showCommandResult:m=>messages.push(m),CompanionConversation:{...ui,waitForConnection:async options=>{await options.read();assert.equal(options.isCurrent(),true);return 'timeout';}},
   api:async(path)=>{calls.push(path);return path==='/api/chat/connect'?{state:'opening',message:'Opening'}:{connected:false,stage:'listener_refused'};}};
  vm.runInNewContext(fragment,ctx);await click();
  assert.deepEqual(calls,['/api/chat/connect','/api/chat/connection?id=A']);
  assert.equal(ctx.selectedData.control.live.stage,'listener_refused');assert.equal(ctx.selectedData.control.live.send_now,false);
  assert.equal(ctx.selectedData.control.available,true);assert.equal(ctx.followDesktopSelection,false);assert.equal(ctx.conversationRevision,'');
- assert.match(messages.at(-1),/accepted the request to open/);
+ assert.match(messages.at(-1),/controls are still offline/);
 });
 
 test('connection confirmation respects server cooldown without exceeding its confirmation window',async()=>{
@@ -193,4 +193,12 @@ test('authoritative history drops withdrawn items and reconciles aliases without
  ui.replaceWindow(map,{next_before:3,messages:[row('canonical',3,'third'),row('again',5,'fourth')]},true);
  assert.deepEqual([...map.keys()],['old','canonical','again']);
  ui.replaceWindow(map,{next_before:null,messages:[]},true);assert.equal(map.size,0);
+});
+
+test('the Working filter can distinguish saved in-progress history and a fresh desktop observation',()=>{
+ const saved={status:'inProgress'};
+ assert.equal(ui.status(saved,{status:'unknown',checked_at:1000},true,2000),'recordedWorking');
+ assert.equal(ui.status(saved,{status:'idle',checked_at:1000},true,2000),'idle');
+ assert.equal(ui.status(saved,{status:'idle',checked_at:1000},true,32000),'recordedWorking');
+ assert.equal(ui.status({status:'completed'},null,false),'completed');
 });
