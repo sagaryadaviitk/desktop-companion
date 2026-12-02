@@ -17,9 +17,29 @@ window.CompanionQueue={install({request,steer,refresh,onResult,isConnected,getCh
   el('queue-edit-photos').replaceChildren(photos(item.photos));error.textContent='';save.textContent=operation==='edit'?'Save changes':'Delete message';save.dataset.kind=operation;
   save.disabled=false;el('queue-cancel').disabled=false;dialog.showModal();if(operation==='edit')input.focus();
  }
- function render(data){
+ function actionsFor(item,data){
+  const actions=make('div','','queue-actions');
+   for(const [action,label,enabled] of [['steer',data.control?.live?.send_now?'Send now':'Steer now',(data.control?.live?.queue_steer||data.control?.live?.send_now)&&item.can_steer],['edit','Edit',item.can_edit],['delete','Delete',item.can_delete]]){
+    if(action==='steer'&&!enabled)continue;
+    const button=make('button',label,'quiet-button queue-action');button.type='button';button.dataset.action=action;button.setAttribute('aria-label',`${label} queued message`);button.disabled=!isConnected()||data.control?.available===false||!enabled||busy.has(item.id);button.title=enabled?label:'This action needs the connected desktop or supported message content.';
+    button.addEventListener('click',async()=>{if(button.disabled)return;if(action!=='steer'){open(item,data,action);return;}button.disabled=true;button.textContent='Sending…';busy.add(item.id);try{await steer(item,data);}catch(e){onResult(e.message);}finally{busy.delete(item.id);await refresh();}});actions.append(button);
+   }
+  return actions;
+ }
+ function waitingMessage(item,data,label){
+  const card=make('div','','delivery-receipt');
+  if(item.text)card.append(make('p',item.text));
+  if(item.photos?.length)card.append(photos(item.photos));
+  card.append(make('small',label));
+  if(item.revision){
+   const options=make('details','','waiting-options');options.dataset.queueId=item.id;
+   options.append(make('summary','Options'),actionsFor(item,data));card.append(options);
+  }
+  return card;
+ }
+ function render(data,items=data.pending_instructions||[]){
   if(editing&&editing.thread!==data.id&&!busy.size){dialog.close();editing=null;}
-  const items=data.pending_instructions||[];if(!items.length)return null;
+  if(!items.length)return null;
   const details=make('details');details.open=expanded;details.addEventListener('toggle',()=>{expanded=details.open;});
   const count=items.reduce((sum,item)=>sum+(item.attachment_count??item.photos?.length??0),0);
   details.append(make('summary',`${items.length} queued message${items.length===1?'':'s'}${count?' · '+count+' photo'+(count===1?'':'s'):''}`));
@@ -29,13 +49,7 @@ window.CompanionQueue={install({request,steer,refresh,onResult,isConnected,getCh
    if(item.photos?.length)row.append(photos(item.photos));
    const total=item.attachment_count??item.photos?.length??0;
    if(total)row.append(make('span',`${total} photo${total===1?'':'s'} attached${total>(item.photos?.length||0)?' · preview available on Mac':''}`,'queue-attachment-note'));
-   const actions=make('div','','queue-actions');
-   for(const [action,label,enabled] of [['steer',data.control?.live?.send_now?'Send now':'Steer now',(data.control?.live?.queue_steer||data.control?.live?.send_now)&&item.can_steer],['edit','Edit',item.can_edit],['delete','Delete',item.can_delete]]){
-    if(action==='steer'&&!enabled)continue;
-    const button=make('button',label,'quiet-button queue-action');button.type='button';button.dataset.action=action;button.setAttribute('aria-label',`${label} queued message`);button.disabled=!isConnected()||data.control?.available===false||!enabled||busy.has(item.id);button.title=enabled?label:'This action needs the connected desktop or supported message content.';
-    button.addEventListener('click',async()=>{if(button.disabled)return;if(action!=='steer'){open(item,data,action);return;}button.disabled=true;button.textContent='Sending…';busy.add(item.id);try{await steer(item,data);}catch(e){onResult(e.message);}finally{busy.delete(item.id);await refresh();}});actions.append(button);
-   }
-   if(item.controls_reason)row.append(make('p',item.controls_reason,'panel-help'));row.append(actions);content.append(row);
+   if(item.controls_reason)row.append(make('p',item.controls_reason,'panel-help'));row.append(actionsFor(item,data));content.append(row);
   }
   details.append(content);return details;
  }
@@ -57,5 +71,5 @@ window.CompanionQueue={install({request,steer,refresh,onResult,isConnected,getCh
  });
  el('queue-cancel').addEventListener('click',()=>{if(!busy.size){dialog.close();editing=null;}});
  dialog.addEventListener('cancel',event=>{if(busy.size)event.preventDefault();});
- return {render,reveal(){expanded=true;},isBusy:()=>busy.size>0,reset(){editing=null;expanded=false;busy.clear();attempts.clear();input.value='';error.textContent='';el('queue-edit-photos').replaceChildren();if(dialog.open)dialog.close();}};
+ return {render,waitingMessage,reveal(){expanded=true;},isBusy:()=>busy.size>0,reset(){editing=null;expanded=false;busy.clear();attempts.clear();input.value='';error.textContent='';el('queue-edit-photos').replaceChildren();if(dialog.open)dialog.close();}};
 }};

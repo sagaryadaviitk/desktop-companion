@@ -315,6 +315,9 @@ a.system-open {text-decoration:none}
 .conversation-live {max-width:900px;margin:0 auto;min-width:0}
 .delivery-receipt {margin:0 0 16px auto;padding:16px 18px;border-radius:20px;max-width:92%;background:var(--bubble);color:var(--bubble-text);overflow-wrap:anywhere}
 .delivery-receipt p {white-space:pre-wrap;font-size:15px;line-height:1.65;margin:0 0 8px}
+.waiting-options summary {color:var(--bubble-text);font-size:12px;cursor:pointer;min-height:32px;display:list-item;align-content:center}
+.waiting-options[open] .queue-actions {margin-top:3px}
+.control-status:empty {display:none}
 .delivery-receipt small {display:block;color:var(--bubble-muted);font-size:11px;line-height:1.5}
 .delivery-receipt .message-photos {margin-top:10px}
 .working-indicator {display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 18px;color:var(--muted);font-size:13px;line-height:1.5}

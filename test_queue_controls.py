@@ -131,6 +131,7 @@ class QueueRouteTests(unittest.TestCase):
 
     def test_edit_is_revision_guarded_authenticated_and_idempotent(self):
         item=self.history.pending_instructions(CHAT)[0]
+        self.assertEqual(item['client_id'],'client-1')
         self.assertTrue(item['can_steer'] and item['can_edit'] and item['can_delete']);self.assertEqual(item['controls_reason'],'')
         payload=self.command();self.assertEqual(self.request('edit',payload,False)[0],403);self.assertEqual(self.request('edit',{**payload,'revision':'0'*64})[0],409);self.assertEqual(self.calls,[])
         payload['command_id']='valid-edit-request-123';self.assertEqual(self.request('edit',payload)[0],200);self.assertEqual(self.request('edit',payload)[0],200);self.assertEqual(len(self.calls),1)

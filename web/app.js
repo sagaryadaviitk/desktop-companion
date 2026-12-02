@@ -13,6 +13,7 @@ let inboxView="recent",homeSignature="",deliveryMode="queue",markingAll=false,mo
 const readAcknowledgements=new Map(),modelAttempts=new Map();
 const readRequests=new Set();
 let displayedRevision=null,readFrame=0,refreshPromise=null,chatRequestVersion=0;
+let chatViewSequence=0;
 let catalogRevision='',conversationRevision='',chatRefreshPromise=null,catalogLimit=40;
 const deliveryReceipts=CompanionConversation.receipts();
 let conversationScroll=null,approvalUI=null,photoStorageBusy=false;
@@ -105,7 +106,7 @@ function updateComposer(){
   input.disabled=!selectedData||Boolean(selectedData.archived);
   if(!available||!connected){
     pendingSignature='';
-    for(const button of el('pending').querySelectorAll('.queue-action'))button.disabled=true;
+    for(const button of document.querySelectorAll('.queue-action'))button.disabled=true;
   }
   el('queue-save').disabled=!available||!connected||Boolean(queueUI?.isBusy());
   const live=selectedData?.control?.live||{},canSteer=live.steer===true,canSend=live.send_now===true;
@@ -127,7 +128,7 @@ function updateComposer(){
   el('mode-steer').parentElement.hidden=el('mode-steer').hidden;
   for(const mode of ['queue','steer'])el('mode-'+mode).setAttribute('aria-pressed',String(mode==='queue'?deliveryMode!=='steer':deliveryMode==='steer'));
   el('control-status').classList.toggle('desktop-unavailable',refused&&available&&connected);
-  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Sync with Mac to send now, or choose Queue.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':deliveryMode==='queue_and_open'?'Opens this chat on your Mac and queues your message.':refused?'Queued messages run when this chat is ready.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
+  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Sync with Mac to send now, or choose Queue.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':deliveryMode==='queue_and_open'?'':refused?'Queued messages run when this chat is ready.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
   el('connect-chat').hidden=!available||!connected||live.connected===true||live.model_selection===true;
   el('connect-chat').disabled=connectingChat||sending;
   el('connect-chat').textContent=connectingChat?'Syncing with Mac…':'Sync with Mac';
@@ -602,7 +603,10 @@ async function selectChat(id,navigate=true) {
 function renderMessages(preservePosition=false){
   const messages=[...messageMap.values()].sort((a,b)=>(a.ordinal??a.timestamp??0)-(b.ordinal??b.timestamp??0));
   const receipts=deliveryReceipts.list(selected,messages),working=CompanionConversation.working(selectedData?.control?.live?.execution,connected);
-  const signature=JSON.stringify([messages,selectedData?.responses,nextBefore,loadingEarlier,receipts,working,selectedData?.control?.live?.execution?.approval_count]);
+  const waiting=selectedData?.waitingForPickup||[];
+  const signature=JSON.stringify([messages,selectedData?.responses,nextBefore,loadingEarlier,receipts,waiting,working,
+    waiting.length&&[connected,selectedData.control.available,selectedData.control.live?.send_now,selectedData.control.live?.queue_steer],
+    receipts.some(item=>item.pickupView!=null&&item.pickupView===chatViewSequence),selectedData?.control?.live?.execution?.approval_count]);
   if(signature===lastSignature)return;
   const panel=el("messages"),nearBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
   const first=!lastSignature,oldTop=panel.scrollTop,top=panel.getBoundingClientRect().top;
@@ -644,8 +648,8 @@ function renderMessages(preservePosition=false){
   }
   for(const [key,article]of existing)if(!retained.has(key))article.remove();
   panel.querySelector(".empty-message")?.remove();
-  if(!messages.length&&!receipts.length){const text=document.createElement("p");text.className="empty-message";text.textContent=selectedData?.archived?'No messages are saved in this chat.':'No messages yet. Write your first message below to get started.';panel.append(text);}
-  renderConversationTail(panel,receipts,working);
+  if(!messages.length&&!receipts.length&&!waiting.length){const text=document.createElement("p");text.className="empty-message";text.textContent=selectedData?.archived?'No messages are saved in this chat.':'No messages yet. Write your first message below to get started.';panel.append(text);}
+  renderConversationTail(panel,receipts,working,waiting);
   if((first||nearBottom)&&!preservePosition&&activeView==="conversation")jumpLatest();
   else if(anchor?.isConnected)panel.scrollTop=oldTop+anchor.getBoundingClientRect().top-top-anchorOffset;
   else panel.scrollTop=oldTop;
@@ -673,11 +677,26 @@ function renderResponses(cards){
     const label=document.createElement('span');label.textContent=card.name+' ↗';link.append(label);panel.append(link);
   }
 }
-function renderConversationTail(panel,receipts,working){
+function renderConversationTail(panel,receipts,working,waiting){
   let tail=panel.querySelector('.conversation-live');
   if(!tail){tail=document.createElement('div');tail.className='conversation-live';panel.append(tail);}
+  const openOptions=new Set([...tail.querySelectorAll('.waiting-options[open]')].map(node=>node.dataset.queueId));
   tail.replaceChildren();
+  for(const item of waiting){
+    const card=queueUI.waitingMessage(item,selectedData,'Waiting for Mac');
+    const options=card.querySelector('.waiting-options');
+    if(options&&openOptions.has(item.id))options.open=true;
+    tail.append(card);
+  }
   for(const receipt of receipts){
+    if(receipt.pickupView!=null){
+      // Once the view changes, show the Mac's copy. Equal text can be a separate send.
+      if(receipt.pickupView===chatViewSequence&&!waiting.some(item=>item.id===receipt.queue_id)){
+        const card=queueUI.waitingMessage(receipt,selectedData,receipt.state==='waiting'?'Waiting for Mac':'Sending…');
+        card.dataset.request=receipt.id;tail.append(card);
+      }
+      continue;
+    }
     const card=document.createElement('div');card.className='delivery-receipt';card.dataset.request=receipt.id;
     const state=document.createElement('small');
     state.textContent=receipt.state==='accepted'?'Accepted by Mac · Syncing conversation…':'Sending to your Mac…';
@@ -722,10 +741,12 @@ async function readCurrentChat() {
     const data=await api(`/api/chat?id=${encodeURIComponent(id)}`,conversationRevision?{headers:{'If-None-Match':conversationRevision}}:{});
     if(id!==selected||version!==selectionVersion||request!==chatRequestVersion||document.body.classList.contains('home-open'))return;
     if(csrf)connected=true;
+    deliveryReceipts.observed(id,request);
     if(data.unchanged&&selectedData){
       if(selectedData.control?.live?.execution&&Number.isFinite(data.checked_at)&&data.checked_at>0)selectedData.control.live.execution.checked_at=data.checked_at;
       renderMessages();if(conversationNeedsScroll&&activeView==='conversation')jumpLatest();return true;
     }
+    chatViewSequence++;
     data.responses=mergeResponses(data.responses);conversationRevision=data.view_revision||'';selectedData=data;
     if(connected)showNotice('');
     if(data.control.live?.execution&&currentStatus){currentStatus.execution=currentStatus.execution||{};currentStatus.execution[id]=data.control.live.execution;}
@@ -736,15 +757,17 @@ async function readCurrentChat() {
     const execution=data.control.live?.execution;
     const sync=data.control.live?.connected?'Synced with Mac':'Viewing Mac history';
     const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
-    const status=execution?.approval_count?'Needs your response':({working:'Working',recordedWorking:'Last seen working',idle:'Ready',completed:'Completed',paused:'Interrupted',failed:'Failed',ready:'No turn yet'})[state];
+    const queue=CompanionConversation.queueView(data,workingChat(data));
+    data.waitingForPickup=queue.waiting;
+    const status=execution?.approval_count?'Needs your response':queue.waiting.length?'Waiting for Mac':({working:'Working',recordedWorking:'Last seen working',idle:'Ready',completed:'Completed',paused:'Interrupted',failed:'Failed',ready:'No turn yet'})[state];
     const timestamps=data.messages.map(message=>message.timestamp||0);
     const latest=Math.max(data.updated_at||0,...timestamps);
     el("activity").textContent=`${sync} · ${status} · ${shortTime(latest)}`;
     const available=data.control.available;
     el("control-status").textContent=available?(deliveryMode==='steer'?(data.control.live?.steer?'Send a correction to the active turn.':data.control.live?.reason||'Steering is unavailable. Choose Queue to send later.'):'Follow-ups wait in this chat’s desktop queue.'):data.control.reason;
-    const signature=JSON.stringify([data.pending_instructions,data.control.live?.queue_steer,data.control.live?.send_now,data.queue_recovery,[...queueSteering]]);
+    const signature=JSON.stringify([queue.queued,data.control.live?.queue_steer,data.control.live?.send_now,data.queue_recovery,[...queueSteering]]);
     if(signature!==pendingSignature){pendingSignature=signature;el("pending").replaceChildren();
-      const queued=queueUI.render(data);if(queued)el('pending').append(queued);
+      const queued=queueUI.render(data,queue.queued);if(queued)el('pending').append(queued);
       for(const item of data.queue_recovery||[])if(!item.confirmed)el('pending').append(recoveryCard(data,item));
 
     }
@@ -867,10 +890,9 @@ function post(path,payload){return api(path,{method:'POST',headers:{'Content-Typ
 if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,preparePhoto,draftStore:newChatDrafts,isConnected:()=>connected,getVersion:()=>authVersion,onCreated:async(result,draft,submitted)=>{
   if(result.delivery?.state==='sent'&&submitted){deliveryReceipts.begin(result.thread_id,'initial:'+result.thread_id,submitted.message,submitted.photos);deliveryReceipts.settle(result.thread_id,'initial:'+result.thread_id,result.delivery);}
   inboxView='recent';el('search').value='';el('project-filter').value='';el('chat-filter').value='active';
-  if(result.delivery?.state==='queued')queueUI.reveal();
   await refreshAll(true);await selectChat(result.thread_id);
   if(draft){drafts.set(result.thread_id,draft.message);photoDrafts.set(result.thread_id,draft.photos);el('instruction').value=draft.message;updateComposer();}
-  showCommandResult(result.delivery?.message||result.message,['queued','sent'].includes(result.delivery?.state));
+  if(result.delivery?.state!=='queued'||!result.desktop_opened)showCommandResult(result.delivery?.message||result.message,['queued','sent'].includes(result.delivery?.state));
 }});
 el('new-chat').addEventListener('click',()=>newChatFlow?.open(newChatProject()));
 el('chat-options').addEventListener('click',()=>{if(!selectedData)return;el('chat-actions-title').textContent=selectedData.title;el('chat-actions-result').textContent='';el('rename-form').hidden=true;el('chat-link-fallback').hidden=true;el('chat-rename').disabled=!selectedData.control?.available;el('chat-new').disabled=!currentStatus?.control?.available;el('chat-actions-dialog').showModal();});
@@ -938,9 +960,10 @@ el("composer").addEventListener("submit",async event=>{
   if(!attempt.retrying&&((mode==='steer'&&!selectedData.control.live?.steer)||(mode==='send'&&!selectedData.control.live?.send_now)))return;
   commandAttempts.set(target,attempt);
   const checking=Boolean(attempt.retrying);
-  deliveryReceipts.begin(target,attempt.id,message,(photoDrafts.get(target)||[]).filter(photo=>photos.includes(photo.id)));
+  const pickup=mode==='queue_and_open';
+  deliveryReceipts.begin(target,attempt.id,message,(photoDrafts.get(target)||[]).filter(photo=>photos.includes(photo.id)),pickup&&!checking?chatViewSequence:null);
   sending=true;renderMessages();jumpLatest();updateComposer();
-  el("command-result").textContent=mode==='steer'?'Sending to the active desktop turn…':mode==='send'?'Starting the next desktop turn…':"Queueing for the selected desktop chat…";
+  el("command-result").textContent=pickup?'':mode==='steer'?'Sending to the active desktop turn…':mode==='send'?'Starting the next desktop turn…':"Queueing for the selected desktop chat…";
   try{
     const payload={command_id:attempt.id,thread_id:target,message,mode,photos};if(mode==='steer')payload.expected_turn_id=attempt.turn;
     const result=await api(checking?"/api/command/receipt":"/api/command",{method:"POST",headers:{"Content-Type":"application/json","X-Companion-CSRF":csrf},body:JSON.stringify(payload)});
@@ -953,14 +976,14 @@ el("composer").addEventListener("submit",async event=>{
       return;
     }
     if(version!==authVersion)return;
-    deliveryReceipts.settle(target,attempt.id,result);
+    deliveryReceipts.settle(target,attempt.id,result,chatRequestVersion);
     commandAttempts.delete(target);
-    if(result.state==='queued')queueUI.reveal();
+    if(result.state==='queued'&&!pickup)queueUI.reveal();
     photoDrafts.set(target,(photoDrafts.get(target)||[]).filter(photo=>!photos.includes(photo.id)));
     if(drafts.get(target)===original)drafts.delete(target);
-    if(selected===target){showCommandResult(result.message,true);if(el("instruction").value===original)el("instruction").value="";}
+    if(selected===target){showCommandResult(pickup&&result.desktop_opened===true?'':result.message,true);if(el("instruction").value===original)el("instruction").value="";}
   }catch(error){if(version!==authVersion)return;attempt.retrying=true;const rejected=!checking&&(error.result?.state==='rejected'||error.status>=400&&error.status<500&&error.result?.state!=='unknown'&&error.status!==429);if(rejected)commandAttempts.delete(target);else commandAttempts.set(target,attempt);deliveryReceipts.remove(attempt.id);if(version===authVersion&&selected===target)el("command-result").textContent=rejected?`${error.message} Your draft is kept. Refresh and send again when ready.`:`${error.message} Your draft is kept. Check ${mode==='queue'?'the queued follow-ups':'the desktop conversation'} before retrying; an unchanged retry uses the same request ID.`;}
-  finally{sending=false;if(version===authVersion){renderMessages();updateComposer();await refreshChat(true);}}
+  finally{sending=false;if(version===authVersion){renderMessages();updateComposer();if(pickup&&selected===target&&!document.hidden)conversationPoll.wake();else await refreshChat(true);}}
 });
 el('connect-chat').addEventListener('click',()=>{if(el('chat-actions-dialog').open)el('chat-actions-dialog').close();return connectChat();});
 async function connectChat(){
@@ -1020,7 +1043,8 @@ const pollingEnabled=()=>!document.hidden&&navigator.onLine!==false&&!document.b
 const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?15000:inboxView==='working'?2000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
 const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>{
   const live=selectedData?.control?.live;
-  if(sending||deliveryReceipts.list(selected).length||CompanionConversation.working(live?.execution,connected))return 750;
+  const recentPickup=selectedData?.waitingForPickup?.some(item=>Date.now()-item.timestamp<15000);
+  if(sending||recentPickup||deliveryReceipts.list(selected).length||CompanionConversation.working(live?.execution,connected))return 750;
   const recorded=selectedData?.last_recorded_turn;
   const newest=messageMap.size?Array.from(messageMap.values()).at(-1)?.timestamp:0;
   const lastUpdate=Math.max(newest||0,selectedData?.updated_at||0,(recorded?.started_at||0)*1000);

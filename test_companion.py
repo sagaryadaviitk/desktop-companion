@@ -593,7 +593,7 @@ class HttpTests(unittest.TestCase):
         with patch.object(self.server,'new_chat',SimpleNamespace(opener=Mock(side_effect=OSError()))),patch.object(self.server.bridge,'send',return_value={'state':'queued','queue_item_id':'one'}) as queue:
             for _ in range(2):
                 code,_,body=self.request('/api/command','POST',headers={'X-Companion-CSRF':self.server.csrf},body=json.dumps(payload))
-                self.assertEqual(code,200);self.assertIn('Open this chat',json.loads(body)['message'])
+                self.assertEqual(code,200);self.assertIn('Open this chat',json.loads(body)['message']);self.assertFalse(json.loads(body)['desktop_opened'])
             queue.assert_called_once_with(CHAT,'Next task');self.server.new_chat.opener.assert_called_once_with(CHAT)
 
     def test_idle_send_is_direct_deduplicated_and_never_queued(self):

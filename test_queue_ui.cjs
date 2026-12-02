@@ -36,7 +36,7 @@ test('a failed edit retains the draft and reuses its request identity on an expl
 const app=fs.readFileSync(__dirname+'/web/app.js','utf8');
 function composerFixture(result){
  const doc=document(),drafts=new Map([['chat-1','My photo message']]),photos=new Map([['chat-1',[{id:'one'},{id:'two'}]]]);doc.getElementById('instruction').value='My photo message';const calls=[];
- const context={el:id=>doc.getElementById(id),selected:'chat-1',selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sending:false,connected:true,csrf:'test',photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{calls.push(JSON.parse(options.body));return result(context,doc);}};
+ const context={el:id=>doc.getElementById(id),selected:'chat-1',selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sending:false,connected:true,csrf:'test',chatRequestVersion:2,chatViewSequence:1,document:doc,conversationPoll:{wake(){}},photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{calls.push(JSON.parse(options.body));return result(context,doc);}};
  vm.runInNewContext(app.slice(app.indexOf('el("composer").addEventListener("submit"'),app.indexOf("el('connect-chat').addEventListener")),context);
  return {doc,context,calls,drafts,photos,submit:()=>doc.getElementById('composer').emit('submit')};
 }
@@ -96,4 +96,26 @@ test('badge counts only exact unanswered IDs present in the desktop observation'
   context.currentStatus.execution.chat.async_question_ids.push('two');
   assert.equal(context.questionCount(chat),1);
   context.connected=false;assert.equal(context.questionCount(chat),1);
+});
+
+test('idle mobile Send uses inline feedback and preserves a failed open warning',async()=>{
+ for(const opened of [true,false]){
+  const f=composerFixture(async()=>({state:'queued',desktop_opened:opened,queue_item_id:'native',message:opened?'queued':'Open the chat on your Mac.'}));
+  let wake=0,notice=null,revealed=false;
+  Object.assign(f.context,{deliveryMode:'queue_and_open',queueUI:{reveal(){revealed=true;}},conversationPoll:{wake(){wake++;}},showCommandResult(message){notice=message;}});
+  await f.submit();
+  assert.equal(wake,1);assert.equal(revealed,false);assert.equal(f.calls.length,1);
+  assert.equal(notice,opened?'':'Open the chat on your Mac.');
+ }
+});
+
+test('a waiting bubble keeps its photo and offers the same edit control as the queue',async()=>{
+ const f=queueFixture(),card=f.ui.waitingMessage(f.item,f.data,'Waiting for Mac');
+ const nodes=walk(card);
+ assert.equal(nodes.filter(n=>n.textContent==='Original').length,1);
+ assert.ok(nodes.some(n=>n.tag==='img'));assert.ok(nodes.some(n=>n.textContent==='Waiting for Mac'));
+ const options=nodes.find(n=>n.tag==='details');assert.equal(options.open,false);
+ await walk(options).find(n=>n.dataset.action==='edit').emit('click');
+ assert.equal(f.doc.getElementById('queue-message').value,'Original');
+ assert.equal(f.calls.length,0);
 });

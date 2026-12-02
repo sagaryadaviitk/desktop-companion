@@ -218,3 +218,23 @@ test('the Working filter can distinguish saved in-progress history and a fresh d
  assert.equal(ui.status(saved,{status:'idle',checked_at:1000},true,32000),'recordedWorking');
  assert.equal(ui.status({status:'completed'},null,false),'completed');
 });
+
+test('idle sends appear inline until the exact native message arrives',()=>{
+ const pending={id:'queue-a',client_id:'client-a',text:'Same text'},answer={id:'answer',answer:true};
+ const data={pending_instructions:[pending,answer],messages:[{role:'user',client_id:'other',text:'Same text'}]};
+ let view=ui.queueView(data,false);
+ assert.equal(view.waiting[0],pending);assert.equal(view.queued[0],answer);
+ assert.equal(ui.queueView(data,true).queued.length,2);
+ data.messages.push({role:'user',client_id:'client-a'});
+ view=ui.queueView(data,false);
+ assert.equal(view.waiting.length,0);assert.equal(view.queued.length,1);
+});
+
+test('a pickup receipt survives an older read and yields to the first fresh snapshot, including a deletion',()=>{
+ const r=ui.receipts();r.begin('chat','id','message',[],'view-a');
+ r.settle('chat','id',{state:'queued',queue_item_id:'queue-a'},4);
+ assert.equal(r.list('chat')[0].state,'waiting');
+ r.observed('other',5);r.observed('chat',4);
+ assert.equal(r.list('chat').length,1);
+ r.observed('chat',5);assert.equal(r.list('chat').length,0);
+});

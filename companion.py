@@ -535,7 +535,7 @@ class History:
             text,photos,supported=self.queued_content(content,thread_id)
             plain=isinstance(client,str) and bool(THREAD_ID.fullmatch(client)) and supported and bool(text.strip() or photos) and len(text)<=8000
             answers=question_replies(text)
-            pending.append({"id": row["id"], "text": redact(text)[:8000], "timestamp": row["created_at_ms"],
+            pending.append({"id": row["id"], "client_id": client if isinstance(client,str) and THREAD_ID.fullmatch(client) else None, "text": redact(text)[:8000], "timestamp": row["created_at_ms"],
                             'photos':photos,'attachment_count':sum(1 for part in content if isinstance(part,dict) and part.get('type') in ('image','localImage')),'revision':hashlib.sha256(row['payload_json'].encode()).hexdigest(),'can_steer':plain,
                             'can_edit':plain and len(answers)<=1 and redact(text)==text,'can_delete':plain,'controls_reason':'' if plain else 'This message includes content that needs the Mac app.',
                             'editable_text':redact(answers[0]['answer'] if len(answers)==1 else text)[:8000],
@@ -1445,10 +1445,11 @@ class Handler(BaseHTTPRequestHandler):
                 def action():
                     receipt=self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
                     if mode=='queue_and_open':
+                        receipt['desktop_opened']=False
                         try:self.server.new_chat.opener(thread_id)
                         except (OSError,subprocess.SubprocessError):
                             receipt['message']='Queued on your Mac. Open this chat there to start the message.'
-                        else:receipt['message']='Queued on your Mac. This chat will pick it up when ready.'
+                        else:receipt.update(desktop_opened=True,message='Queued on your Mac. This chat will pick it up when ready.')
                     return receipt
             if photo_ids:
                 original_action=action
