@@ -369,6 +369,34 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(check(payload),(200,{'state':'sent','client_id':'fixture'}))
         self.assertEqual(check({**payload,'thread_id':'different'})[0],400)
 
+    def test_stop_requires_write_access_and_replays_only_a_failed_preflight(self):
+        path = '/api/chat/stop'
+        csrf = {'X-Companion-CSRF': self.server.csrf}
+        payload = {'thread_id': CHAT, 'turn_id': 'original'}
+        def stop(value=payload, headers=csrf):
+            code, _, body = self.request(path, 'POST', headers=headers, body=json.dumps(value))
+            return code, json.loads(body)
+        self.assertEqual(stop(headers={})[0], 403)
+        self.assertEqual(stop()[0], 409)
+        with patch.object(self.server, 'runtime') as runtime, patch.object(self.server.bridge, 'availability', return_value={'available':True}):
+            for value in [{**payload, 'turn_id':''}, {'thread_id':CHAT}, {**payload,'force':True}]:
+                self.assertEqual(stop(value)[0], 400)
+            with patch.object(self.server.history, 'is_archived', return_value=True):
+                self.assertEqual(stop()[0], 409)
+            runtime.stop_turn.assert_not_called()
+            runtime.stop_turn.side_effect = [
+                {'state':'rejected','retryable':True,'message':'offline'},
+                {'state':'stopped','message':'Reply stopped.'},
+                {'state':'unknown','message':'Lost acknowledgement.'}
+            ]
+            self.assertEqual(stop()[0], 409)
+            self.assertEqual(stop()[1]['state'], 'stopped')
+            self.assertEqual(stop()[1]['state'], 'stopped')
+            runtime.stop_turn.assert_called_with(CHAT,'original')
+            for _ in range(2):
+                self.assertEqual(stop({**payload,'turn_id':'another'})[1]['state'], 'unknown')
+            self.assertEqual(runtime.stop_turn.call_count, 3)
+
     def test_private_files_and_path_traversal_not_served(self):
         for path in ["/slack-app.json","/../companion.py","/.state/commands.sqlite"]:
             self.assertEqual(self.request(path)[0],404)

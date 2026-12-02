@@ -1185,6 +1185,20 @@ class Handler(BaseHTTPRequestHandler):
             client_build=self.headers.get('X-Companion-UI')
             if client_build and client_build!=web_build():
                 return self.reply(409,{'error':'Companion was updated. Reload this tab before sending. Your instruction has not been submitted.','update_required':True})
+            if self.path == '/api/chat/stop':
+                payload = self.read_payload()
+                if set(payload) != {'thread_id', 'turn_id'} or any(
+                    not isinstance(value, str) or not THREAD_ID.fullmatch(value) for value in payload.values()
+                ):
+                    raise ValueError('Choose a specific chat and reply to stop.')
+                thread_id, turn_id = payload['thread_id'], payload['turn_id']
+                if (not self.server.runtime or not self.server.bridge.availability()['available']
+                        or self.server.history.is_archived(thread_id)):
+                    return self.reply(409, {'error': 'Stop is unavailable in this viewer.'})
+                receipt = 'stop-' + hashlib.sha256(f'{thread_id}/{turn_id}'.encode()).hexdigest()
+                result = self.server.journal.execute(receipt, {'operation': 'stop', **payload},
+                                                     lambda: self.server.runtime.stop_turn(thread_id, turn_id))
+                return self.reply(200 if result['state'] in ('stopped', 'requested', 'changed') else 409, result)
             if self.path=='/api/chat/connect':
                 payload=self.read_payload();thread=self.server.history.read_thread(payload['thread_id'])
                 if thread['archived'] or not self.server.new_chat or not self.server.bridge.availability()['available']:

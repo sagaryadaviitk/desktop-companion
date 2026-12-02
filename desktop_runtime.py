@@ -357,6 +357,9 @@ class DesktopRuntime:
                 owner = None
             yield client, owner, settings
 
+    def stop_turn(self, thread_id, turn_id):
+        return self.shared.stop_turn(thread_id, turn_id)
+
     def current_execution(self, client, owner, thread_id):
         if owner is None:
             return self.shared.execution(client, self.shared.loaded(client, thread_id))
