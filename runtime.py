@@ -22,7 +22,7 @@ class RpcClient:
         self.selector = selectors.DefaultSelector()
         self.selector.register(self.process.stdout, selectors.EVENT_READ)
         self.timeout = timeout
-        self.buffer = b""
+        self.buffer = bytearray()
         self.serial = 0
         try:
             os.set_blocking(self.process.stdin.fileno(), False)
@@ -43,7 +43,7 @@ class RpcClient:
             raise RuntimeUnavailable("The local runtime disconnected.") from error
         if not chunk:
             raise RuntimeUnavailable("The local runtime is unavailable.")
-        self.buffer += chunk
+        self.buffer.extend(chunk)
         if len(self.buffer) > 8 * 1024 * 1024:
             raise RuntimeUnavailable("The local runtime response exceeded the safe limit.")
 
@@ -79,9 +79,13 @@ class RpcClient:
         request = {"id": identity, "method": method, "params": params}
         deadline = time.monotonic() + self.timeout
         self._write(request, deadline)
+        search_from = 0
         while time.monotonic() < deadline:
-            while b"\n" in self.buffer:
-                line, self.buffer = self.buffer.split(b"\n", 1)
+            newline = self.buffer.find(b"\n", search_from)
+            if newline >= 0:
+                line = self.buffer[:newline]
+                del self.buffer[:newline + 1]
+                search_from = 0
                 try:
                     response = json.loads(line)
                 except (ValueError, UnicodeError):
@@ -94,6 +98,8 @@ class RpcClient:
                     # Raw runtime errors can contain paths or request details.
                     raise RuntimeUnavailable("The desktop runtime did not accept this operation. Refresh and try again.")
                 return response.get("result", {})
+            # The bytes before this point were already checked for a line ending.
+            search_from = len(self.buffer)
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not self.selector.select(remaining):
                 break

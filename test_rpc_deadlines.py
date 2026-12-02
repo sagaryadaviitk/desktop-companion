@@ -104,6 +104,19 @@ print(json.dumps({'id':request['id'],'result':{'length':len(request['params']['t
         client.process.stdout.close()
         with self.assertRaisesRegex(RuntimeUnavailable,'disconnected'):client._read_chunk()
 
+    def test_fragmented_line_and_buffered_notifications_preserve_both_responses(self):
+        client = self.client("""json.loads(sys.stdin.readline())
+request=json.loads(sys.stdin.readline())
+line=json.dumps({'id':request['id'],'result':{'text':'x'*200000}})
+sys.stdout.write('not JSON\\n'+line[:100000]);sys.stdout.flush()
+time.sleep(0.02)
+print(line[100000:]);print(json.dumps({'method':'fixture/notice'}));sys.stdout.flush()
+request=json.loads(sys.stdin.readline())
+print(json.dumps({'id':request['id'],'result':{'ok':True}}),flush=True)
+""")
+        self.assertEqual(client.call('first', {}), {'text':'x'*200000})
+        self.assertEqual(client.call('next', {}), {'ok':True})
+
     def test_oversized_response_is_rejected_before_unbounded_buffer_growth(self):
         client=self.client("""json.loads(sys.stdin.readline())
 request=json.loads(sys.stdin.readline())
