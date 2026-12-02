@@ -89,6 +89,21 @@ test('changing chat or browser session cancels connection confirmation before an
  const outcome=await ui.waitForConnection({read:async()=>{reads++;current=false;return true;},isConnected:()=>true,isCurrent:()=>current,now:()=>0,sleep:async()=>assert.fail('cancelled wait must not sleep')});
  assert.equal(outcome,'cancelled');assert.equal(reads,1);
 });
+test('composer only shows a delivery selector when Steer is available or needs switching back to Queue',()=>{
+ const source=fs.readFileSync(__dirname+'/web/app.js','utf8');
+ const start=source.indexOf("  el('mode-steer').disabled=");
+ const fragment=source.slice(start,source.indexOf("  el('control-status').classList",start));
+ for(const [canSteer,canSend,deliveryMode,hidden] of [
+  [false,true,'send',true],[false,false,'queue_and_open',true],[false,false,'queue',true],
+  [true,false,'queue',false],[true,false,'steer',false],[false,false,'steer',false]]){
+  const group={},nodes={'mode-steer':{parentElement:group,setAttribute(){}},'mode-queue':{setAttribute(){}}};
+  vm.runInNewContext(fragment,{el:id=>nodes[id],canSteer,canSend,deliveryMode,connected:true,sending:false,live:{}});
+  assert.equal(group.hidden,hidden);
+  assert.equal(nodes['mode-steer'].disabled,!canSteer);
+  assert.equal(nodes['mode-queue'].disabled,false);
+ }
+});
+
 test('manual sync lives in Chat options and reflects owner connection and pending feedback',()=>{
  const html=fs.readFileSync(__dirname+'/web/index.html','utf8');assert.match(html.match(/<dialog id="chat-actions-dialog".*?<\/dialog>/s)[0],/id="connect-chat"/);assert.equal(html.slice(0,html.indexOf('<dialog id="chat-actions-dialog"')).includes('id="connect-chat"'),false);
  const source=fs.readFileSync(__dirname+'/web/app.js','utf8');

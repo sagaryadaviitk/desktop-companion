@@ -124,6 +124,7 @@ function updateComposer(){
   el('mode-queue').disabled=sending;
   el('mode-queue').textContent=canSend||deliveryMode==='queue_and_open'?'Send':'Queue';
   el('mode-steer').hidden=!canSteer&&deliveryMode!=='steer';
+  el('mode-steer').parentElement.hidden=el('mode-steer').hidden;
   for(const mode of ['queue','steer'])el('mode-'+mode).setAttribute('aria-pressed',String(mode==='queue'?deliveryMode!=='steer':deliveryMode==='steer'));
   el('control-status').classList.toggle('desktop-unavailable',refused&&available&&connected);
   if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Sync with Mac to send now, or choose Queue.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':deliveryMode==='queue_and_open'?'Opens this chat on your Mac and queues your message.':refused?'Queued messages run when this chat is ready.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
