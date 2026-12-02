@@ -1,3 +1,4 @@
+from contextlib import closing
 import hashlib
 import http.client
 import json
@@ -509,8 +510,12 @@ class HttpTests(unittest.TestCase):
 
     def test_archived_history_is_readable_but_cannot_queue_input(self):
         payload=json.dumps({"thread_id":CHAT,"message":"hello","command_id":"archived-command-1234"})
-        thread=self.server.history.read_thread(CHAT);thread["archived"]=True
-        with patch.object(self.server.history,"read_thread",return_value=thread),patch.object(self.server.bridge,"send") as send:
+        def set_archived(value):
+            with closing(sqlite3.connect(self.server.history.state)) as db, db:
+                db.execute("UPDATE threads SET archived=? WHERE id=?", (value, CHAT))
+        set_archived(1)
+        self.addCleanup(set_archived, 0)
+        with patch.object(self.server.bridge,"send") as send:
             self.assertEqual(self.request(f"/api/chat?id={CHAT}")[0],200)
             self.assertEqual(self.request("/api/command","POST",headers={"X-Companion-CSRF":self.server.csrf},body=payload)[0],409)
         send.assert_not_called()
@@ -587,6 +592,23 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(result['state'],'rejected');self.assertTrue(result['retryable'])
             self.assertEqual(self.request('/api/command','POST',headers=headers,body=json.dumps(payload))[0],200)
             self.assertEqual(steer.call_count,2)
+
+    def test_queue_send_checks_exact_target_without_loading_chat_contents(self):
+        headers = {'X-Companion-CSRF': self.server.csrf}
+        opener = Mock()
+        receipt = {'state': 'queued', 'queue_item_id': 'one'}
+        with (patch.object(self.server.history, 'read_thread', side_effect=AssertionError('loaded transcript')),
+              patch.object(self.server, 'new_chat', SimpleNamespace(opener=opener)),
+              patch.object(self.server.bridge, 'send', return_value=receipt) as queue):
+            for mode in ('queue', 'queue_and_open'):
+                for thread_id, expected in ((CHAT, 200), ('missing-chat-12345', 400)):
+                    with self.subTest(mode=mode, thread_id=thread_id):
+                        payload = {'mode': mode, 'thread_id': thread_id, 'message': 'Hello',
+                                   'command_id': f'fast-queue-{mode}-{thread_id}'}
+                        code, _, _ = self.request('/api/command', 'POST', headers=headers, body=json.dumps(payload))
+                        self.assertEqual(code, expected)
+            self.assertEqual(queue.call_count, 2)
+            opener.assert_called_once_with(CHAT)
 
     def test_queue_and_open_replay_never_requeues_even_when_mac_navigation_fails(self):
         payload={'thread_id':CHAT,'message':'Next task','command_id':'queue-open-request-1234','mode':'queue_and_open'}

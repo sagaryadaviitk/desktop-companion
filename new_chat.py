@@ -13,9 +13,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from runtime import RpcClient, RuntimeUnavailable, SharedRuntime
-from configuration import ROOT, load
-from shared_control import WHEEL
+from runtime import RpcClient, RuntimeUnavailable
+from configuration import load
 
 
 CHAT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -54,10 +53,8 @@ class NewChat:
         return [{key:value for key,value in target.items() if key not in ('path','project_id')} for target in self._targets()]
 
     def open_desktop(self, thread_id):
-        command = ['/usr/bin/open']
-        if (ROOT / '.state' / 'shared-client' / WHEEL).is_file() and SharedRuntime(self.home).present():
-            command.extend(['--env', 'CODEX_APP_SERVER_USE_LOCAL_DAEMON=1', '-a', str(load().app_path())])
-        subprocess.run([*command, 'codex://threads/'+thread_id], stdin=subprocess.DEVNULL,
+        command = ['/usr/bin/open', '-a', str(load().app_path()), 'codex://threads/'+thread_id]
+        subprocess.run(command, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
 
     def metadata(self,thread_id):

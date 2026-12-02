@@ -384,6 +384,13 @@ class History:
             result[identifier]=pending_questions(rows,redact)
         return result
 
+    def is_archived(self, thread_id):
+        with readonly_db(self.state) as db:
+            row = db.execute("SELECT archived FROM threads WHERE id=?", (thread_id,)).fetchone()
+        if row is None:
+            raise KeyError(thread_id)
+        return bool(row["archived"])
+
     def read_thread(self, thread_id, before=None):
         if not THREAD_ID.fullmatch(thread_id):
             raise KeyError(thread_id)
@@ -1413,13 +1420,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200 if previous['state'] in ('queued','steered','sent') else 409,previous)
             photo_paths=self.server.photos.resolve(photo_ids,thread_id,session['id'] if session else 'local') if photo_ids else []
             message=message.strip() or 'Photo attached.'
-            thread=self.server.history.read_thread(thread_id)
-            if thread["archived"]:
-                return self.reply(409,{"state":"rejected","message":"Restore this archived chat in the desktop app before queueing instructions."})
             mode=payload.get('mode','queue')
             if mode not in ('queue','steer','send','queue_and_open'):raise ValueError('Invalid instruction mode.')
+            if mode in ('queue','queue_and_open'):
+                archived=self.server.history.is_archived(thread_id)
+            else:
+                thread=self.server.history.read_thread(thread_id)
+                archived=thread['archived']
+            if archived:
+                return self.reply(409,{"state":"rejected","message":"Restore this archived chat in the desktop app before queueing instructions."})
             if mode=='steer':
-                turn=thread.get('last_recorded_turn') or {}
                 if not self.server.runtime or not self.server.bridge.availability()['available']:
                     return self.reply(409,{'error':SharedRuntime.REASON})
                 expected=payload.get('expected_turn_id')

@@ -1,6 +1,6 @@
 # Work on Desktop Companion from multiple Macs
 
-The private repository is the shared source of truth:
+Contributors share source through this public repository.
 [sagaryadaviitk/desktop-companion](https://github.com/sagaryadaviitk/desktop-companion).
 It contains the native Mac control app, mobile web app, Python bridge, tests, and setup documentation.
 
@@ -8,11 +8,10 @@ Each Mac runs independently. Source changes can be shared; active chats, desktop
 
 ## Set up the second Mac
 
-First obtain access to this private repository and follow [SETUP prerequisites](SETUP.md#prerequisites), including selecting `COMPANION_PYTHON` in this terminal. Sign in with the GitHub account granted access, then clone:
+Select `COMPANION_PYTHON` as described in the [setup prerequisites](SETUP.md#prerequisites), then clone the public source into a permanent folder.
 
 ```sh
-gh auth login
-gh repo clone sagaryadaviitk/desktop-companion
+git clone https://github.com/sagaryadaviitk/desktop-companion.git
 cd desktop-companion
 "$COMPANION_PYTHON" manage.py doctor
 "$COMPANION_PYTHON" manage.py setup
@@ -61,7 +60,7 @@ git pull --ff-only
 node --test test_*.cjs
 ```
 
-Append `--without-app` to doctor for installations that skip the native control app. Node 24 is used by CI; Python 3.11 or newer is required. There are no Python package dependencies. Read the [release-specific action in README](README.md#one-time-upgrade-from-999f022-or-an-older-recovery-service), then use the commands appropriate to the files changed:
+Append `--without-app` to doctor for installations that skip the native control app. Node 24 is used by CI; Python 3.11 or newer is required. The default bridge uses the standard library. The optional shared transport uses a pinned WebSocket client. Read the [release-specific action in README](README.md#one-time-upgrade-from-999f022-or-an-older-recovery-service), then use the commands appropriate to the files changed:
 
 | Changed source | Apply locally |
 | --- | --- |

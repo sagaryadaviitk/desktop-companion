@@ -51,6 +51,13 @@ class NewChatTests(unittest.TestCase):
         self.opener=Mock()
         self.creator=NewChat(self.root,self.root/'personal',Client,'/test/codex',self.opener)
 
+    def test_open_uses_configured_app_and_preserves_its_launch_mode(self):
+        app = Path('/Applications/Chosen Desktop.app')
+        with patch('new_chat.load', return_value=SimpleNamespace(app_path=lambda: app)), patch('new_chat.subprocess.run') as run:
+            self.creator.open_desktop(IDENTITY)
+        self.assertEqual(run.call_args.args[0], ['/usr/bin/open', '-a', str(app), 'codex://threads/'+IDENTITY])
+        self.assertTrue(run.call_args.kwargs['check'])
+
     def tearDown(self):self.temp.cleanup()
 
     def test_saved_project_binding_and_only_empty_chat_methods(self):

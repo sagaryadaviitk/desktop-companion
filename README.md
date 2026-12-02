@@ -1,6 +1,6 @@
 # Desktop Companion
 
-Browse the desktop app’s local projects, chats, history, and recorded progress from a paired phone browser. Send text/photos, answer questions and live approvals, and choose a model through the running Mac. Steer uses the existing desktop owner, matching the Mac composer’s active-chat behavior. No Slack or Telegram integration is required.
+Browse the desktop app’s local projects, chats, history, and recorded progress from a paired phone browser. Send text/photos, answer questions and live approvals, and choose a model through the running Mac. Steer is available when the Mac exposes a writable owner for the active turn. No Slack or Telegram integration is required.
 
 For a new installation, start with [SETUP.md](SETUP.md) and the [compatibility and acceptance checklist](COMPATIBILITY.md). Each Mac has independent settings, history, pairing, and tunnel access. A clean source copy starts locally only.
 
@@ -30,16 +30,15 @@ This Python adapter update requires `python3 service.py restart-web`; no native 
 
 ## Install on a second Mac
 
-The source is in the **private** repository [sagaryadaviitk/desktop-companion](https://github.com/sagaryadaviitk/desktop-companion). The owner must grant your GitHub account access before cloning. Each Mac runs independently; Git shares code, not chats, sign-ins, settings, pairing, or credentials.
+Download a tagged build from [GitHub Releases](https://github.com/sagaryadaviitk/desktop-companion/releases). The repository is public. Each Mac keeps its own chats, sign-in, settings, pairing and tunnel credentials.
 
 1. Follow [prerequisites and interpreter selection](SETUP.md#prerequisites) first. You need a compatible, signed-in desktop app with local history, Python **3.11+**, Git/GitHub CLI and Apple command-line tools for the native app. Raycast is optional; Finder can open `~/Applications/Desktop Companion.app`. The default desktop bridge uses the Python standard library. The optional shared-server connection uses a pinned WebSocket client. Node **24** is only for JavaScript tests.
-2. In the terminal where you selected `COMPANION_PYTHON`, authenticate with the account granted repository access and choose a permanent source location:
+2. In the terminal where you selected `COMPANION_PYTHON`, choose a permanent source location.
 
 ```sh
-gh auth login
 mkdir -p ~/Developer
 cd ~/Developer
-gh repo clone sagaryadaviitk/desktop-companion
+git clone https://github.com/sagaryadaviitk/desktop-companion.git
 cd desktop-companion
 "$COMPANION_PYTHON" manage.py doctor
 "$COMPANION_PYTHON" manage.py setup

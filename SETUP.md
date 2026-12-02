@@ -4,10 +4,10 @@ This is a local companion for the desktop app’s own chats. It uses macOS APIs 
 
 ## Prerequisites
 
-- **Repository access:** this is a private repository. Ask its owner to grant your GitHub account access, then authenticate through `gh auth login`. Authentication alone does not grant access. A source-only ZIP is an alternative when supplied by an authorized owner.
+- **Source** is available from the public [GitHub repository](https://github.com/sagaryadaviitk/desktop-companion) and [tagged releases](https://github.com/sagaryadaviitk/desktop-companion/releases). Anonymous HTTPS cloning works. Each Mac needs its own desktop sign-in and phone pairing.
 - **Compatible Mac and desktop app:** the native app declares macOS 13.0 as its minimum, but older OS/SDK combinations are not certified by that declaration. Read the [tested baseline and limits](COMPATIBILITY.md#compatibility-baseline). Install and sign in to the intended desktop app normally, then create or open a local chat. It must provide this adapter's supported local history and native owner protocols; an unrelated desktop app or a cloud-only chat is insufficient.
 - **Python 3.11 or newer:** select the actual interpreter below. The macOS-provided `python3` can still be older even when a newer Python is installed. The legacy connection uses the Python standard library. The optional shared connection uses one pinned, pure-Python WebSocket client.
-- **Git and GitHub CLI** for cloning/updating; **Apple command-line tools and a usable Swift/macOS SDK** for building the optional native app. Install Apple tools with `xcode-select --install`, complete any normal setup prompts, and let `doctor` check them. Raycast is optional; Finder or `open` can launch the app.
+- **Git** for cloning/updating; **Apple command-line tools and a usable Swift/macOS SDK** for building the optional native app. Install Apple tools with `xcode-select --install`, complete any normal setup prompts, and let `doctor` check them. Raycast is optional; Finder or `open` can launch the app.
 - **Remote phone access only:** `cloudflared`, your own Cloudflare account, and a domain configured on Cloudflare with a hostname you control. Each Mac needs its own locally managed tunnel and credential. A temporary Quick Tunnel is not the configured, paired HTTPS-origin workflow described here.
 - **Tests only:** Node 24 for the JavaScript suite. Node is not needed by the running service.
 
@@ -34,7 +34,7 @@ With an official Python installer or another environment, set `COMPANION_PYTHON`
 
 ## Install
 
-1. From your permanent source parent folder, run `gh repo clone sagaryadaviitk/desktop-companion`, then `cd desktop-companion`. For a supplied source bundle, extract it and enter `desktop_companion`. Keep this folder in place: the control app and LaunchAgent refer to it. Never copy another Mac's `.state/`, `config.local.json`, sign-in or tunnel credentials.
+1. From your permanent source parent folder, run `git clone https://github.com/sagaryadaviitk/desktop-companion.git`, then `cd desktop-companion`. For a supplied source bundle, extract it and enter `desktop_companion`. Keep this folder in place: the control app and LaunchAgent refer to it. Never copy another Mac's `.state/`, `config.local.json`, sign-in or tunnel credentials.
 2. If the desktop app is outside the usual Applications folders, or both ChatGPT and Codex are installed, choose the intended app **before doctor/setup**: `"$COMPANION_PYTHON" manage.py configure --desktop-app /absolute/path/ChatGPT.app`. Automatic detection prefers ChatGPT and does not verify that it is the app you intended. The default history home is `~/.codex`; a custom history home is not transferred from another Mac by setup.
 3. Check prerequisites and prepare the app:
 

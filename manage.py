@@ -116,7 +116,7 @@ def doctor(root=ROOT,*,check_native=True):
 def bundle(output,root=ROOT):
     root=Path(root).resolve();output=Path(output).resolve()
     files=[root/name for name in MODULES]+[root/name for name in ('.gitignore','requirements-shared.txt','config.example.json','README.md','SETUP.md','CODEX-INSTALL.md','COMPATIBILITY.md')]
-    for name in ('.gitattributes','AGENTS.md','CONTRIBUTING.md','.github/workflows/checks.yml'):
+    for name in ('.gitattributes','AGENTS.md','CONTRIBUTING.md','RELEASE_NOTES.md','.github/workflows/checks.yml'):
         path=root/name
         if path.exists() or path.is_symlink():files.append(path)
     for directory,patterns in [('web',('*.js','*.css','*.html')),('native',('*.swift',)),
