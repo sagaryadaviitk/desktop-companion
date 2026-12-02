@@ -28,3 +28,19 @@ test('Home Screen Reload app uses the same draft and in-flight guards without ne
  const f=fixture();f.setDraft(true);assert.equal(f.reload(),false);assert.equal(f.reloads(),0);f.confirm();assert.equal(f.reload(),true);assert.equal(f.reloads(),1);
  f.setBusy(true);assert.equal(f.reload(),false);assert.equal(f.reloads(),1);assert.equal(f.warnings(),1);
 });
+
+test('a fresh status can update an idle phone tab while its chat catalog is still loading',async()=>{
+ const f=fixture(),source=fs.readFileSync(__dirname+'/web/app.js','utf8');
+ const fragment=source.slice(source.indexOf('async function refreshWorkspace('),source.indexOf('async function changeCatalog('));
+ let releaseCatalog;
+ const catalog=new Promise(done=>{releaseCatalog=done;}),store={bind(){}};
+ const ctx={authVersion:1,catalogLimit:40,catalogRevision:'',refreshing:false,connected:false,csrf:'',currentStatus:null,
+  drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,updater:f,
+  api:path=>path==='/api/status'?Promise.resolve({build:'b'.repeat(16)}):catalog};
+ vm.runInNewContext(fragment,ctx);
+ const refresh=ctx.refreshWorkspace();
+ await new Promise(resolve=>setImmediate(resolve));
+ const beforeCatalog=f.reloads();
+ ctx.authVersion++;releaseCatalog({});await refresh;
+ assert.equal(beforeCatalog,1);
+});

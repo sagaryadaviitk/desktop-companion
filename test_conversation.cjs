@@ -92,13 +92,18 @@ test('changing chat or browser session cancels connection confirmation before an
 test('Connect button reflects owner connection independently of activity and shows pending feedback',()=>{
  const source=fs.readFileSync(__dirname+'/web/app.js','utf8');
  const fragment=source.slice(source.indexOf("  el('connect-chat').hidden="),source.indexOf('  const model=live.model'));
- for(const [live,pending,hidden]of [[{connected:true,execution:{status:'unknown'}},false,true],[{connected:false},true,false],[{connected:false},false,false],[{stage:'listener_refused'},true,false],[{stage:'listener_refused'},false,false]]){
-  const button={setAttribute(name,value){this[name]=value;}};
-  vm.runInNewContext(fragment,{el:()=>button,available:true,connected:true,live,connectingChat:pending,sending:false});
-  assert.equal(button.hidden,hidden);assert.equal(button.disabled,pending);assert.equal(button['aria-busy'],String(pending));
-  if(live.stage==='listener_refused')assert.match(button.textContent,pending?/Opening on Mac/:/Open chat on Mac/);
-  else assert.match(button.textContent,pending?/Connecting/:/Connect this chat/);
+ for(const [live,pending,available,connected,showConnect,showOpen]of [
+  [{connected:true,execution:{status:'unknown'}},false,true,true,false,false],
+  [{connected:false},true,true,true,true,false],[{connected:false},false,true,true,true,false],
+  [{stage:'listener_refused'},true,true,true,false,true],[{stage:'listener_refused'},false,true,true,false,true],
+  [{stage:'listener_refused'},false,false,true,false,false],[{stage:'listener_refused'},false,true,false,false,false]]){
+  const button={setAttribute(name,value){this[name]=value;}},menu={};
+  vm.runInNewContext(fragment,{el:id=>id==='connect-chat'?button:menu,available,connected,refused:live.stage==='listener_refused',live,connectingChat:pending,sending:false});
+  assert.equal(button.hidden,!showConnect);assert.equal(menu.hidden,!showOpen);
+  assert.equal(menu.disabled,pending);assert.equal(button.disabled,pending);assert.equal(button['aria-busy'],String(pending));
+  if(showConnect)assert.match(button.textContent,pending?/Connecting/:/Connect this chat/);
  }
+
 });
 
 test('Connect opens the exact chat once and waits for verified connection; an uncertain open is never replayed',async()=>{
@@ -114,6 +119,22 @@ test('Connect opens the exact chat once and waits for verified connection; an un
   if(fail){assert.equal(reads,0);assert.match(messages.at(-1),/acknowledgement lost/);}
   else{assert.equal(reads,2);assert.equal(messages.at(-1),'Connected to desktop.');}
  }
+});
+
+test('a refused live connection after an acknowledged open immediately switches to queue-only controls',async()=>{
+ const source=fs.readFileSync(__dirname+'/web/app.js','utf8');
+ const start=source.indexOf("el('connect-chat').addEventListener('click'"),fragment=source.slice(start,source.indexOf('\nif(window.CompanionUpdates)',start));
+ let click;const calls=[],messages=[];
+ const ctx={el:()=>({addEventListener(_,fn){click=fn;}}),readRetryAt:0,desktopOpenRequest:null,followDesktopSelection:true,
+  document:{body:{classList:{contains:()=>false}}},selected:'A',selectionVersion:1,authVersion:1,connectingChat:false,
+  csrf:'test',conversationRevision:'old',selectedData:{control:{available:true,live:{connected:false,send_now:true}}},updateComposer(){},
+  showCommandResult:m=>messages.push(m),CompanionConversation:ui,
+  api:async(path)=>{calls.push(path);return path==='/api/chat/connect'?{state:'opening',message:'Opening'}:{connected:false,stage:'listener_refused'};}};
+ vm.runInNewContext(fragment,ctx);await click();
+ assert.deepEqual(calls,['/api/chat/connect','/api/chat/connection?id=A']);
+ assert.equal(ctx.selectedData.control.live.stage,'listener_refused');assert.equal(ctx.selectedData.control.live.send_now,false);
+ assert.equal(ctx.selectedData.control.available,true);assert.equal(ctx.followDesktopSelection,false);assert.equal(ctx.conversationRevision,'');
+ assert.match(messages.at(-1),/accepted the request to open/);
 });
 
 test('connection confirmation respects server cooldown without exceeding its confirmation window',async()=>{
@@ -132,7 +153,8 @@ test('explicit navigation follows a confirmed connection once and ignores stale 
  vm.runInNewContext(fragment,ctx);
  await ctx.openSelectedChat('B');assert.deepEqual(opens,[]);
  ctx.followDesktopSelection=true;await ctx.openSelectedChat('A');await ctx.openSelectedChat('A');assert.deepEqual(opens,['A']);
- ctx.selectedData.control.live.connected=true;await ctx.openSelectedChat('B');assert.deepEqual(opens,['A']);
+ ctx.selectedData.control.live.stage='listener_refused';await ctx.openSelectedChat('refused');assert.deepEqual(opens,['A']);
+ delete ctx.selectedData.control.live.stage;ctx.selectedData.control.live.connected=true;await ctx.openSelectedChat('B');assert.deepEqual(opens,['A']);
  ctx.selectedData.control.live.connected=false;ctx.selectedData.archived=true;await ctx.openSelectedChat('C');assert.deepEqual(opens,['A']);
  ctx.selectedData.archived=false;let finish;ctx.selectChat=id=>{ctx.selected=id;ctx.selectionVersion++;return new Promise(r=>finish=r);};
  const pending=ctx.openSelectedChat('D');ctx.selectionVersion++;finish(true);await pending;assert.deepEqual(opens,['A']);

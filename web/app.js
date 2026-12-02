@@ -104,8 +104,10 @@ function updateComposer(){
   }
   el('queue-save').disabled=!available||!connected||Boolean(queueUI?.isBusy());
   const live=selectedData?.control?.live||{},canSteer=live.steer===true,canSend=live.send_now===true;
+  const refused=live.stage==='listener_refused';
+  if(selectedData)input.placeholder=!available?'Draft a message…':refused?'Write a follow-up to queue…':'Message or paste a photo…';
   if(deliveryMode==='queue'&&canSend||deliveryMode==='steer'&&!canSteer&&canSend)deliveryMode='send';
-  const chooseQueue=deliveryMode==='send'&&!canSend;
+  const chooseQueue=deliveryMode==='send'&&!canSend||deliveryMode==='steer'&&!canSteer;
   const prior=commandAttempts.get(selected),retrying=prior?.retrying&&prior.message===input.value.trim()&&JSON.stringify(prior.photos)===JSON.stringify((photoDrafts.get(selected)||[]).map(photo=>photo.id));
   el("send").disabled=!available||!connected||chooseQueue&&!retrying||sending||uploading>0||!input.value.trim()&&!photoCount||deliveryMode==='steer'&&!canSteer&&!retrying;
   const label=retrying?'Check previous send':deliveryMode==='steer'?'Steer active turn':deliveryMode==='send'?'Send message':'Queue follow-up';
@@ -114,11 +116,14 @@ function updateComposer(){
   el('mode-queue').disabled=sending;
   el('mode-queue').textContent=canSend?'Send':'Queue';
   for(const mode of ['queue','steer'])el('mode-'+mode).setAttribute('aria-pressed',String(mode==='queue'?deliveryMode!=='steer':deliveryMode==='steer'));
-  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Live Send is unavailable. Choose Queue to save this follow-up for later.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
-  el('connect-chat').hidden=!available||!connected||live.connected===true||live.model_selection===true;el('connect-chat').disabled=connectingChat||sending;
-  if(live.stage==='listener_refused')el('connect-chat').textContent=connectingChat?'Opening on Mac…':'Open chat on Mac ↗';
-  else el('connect-chat').textContent=connectingChat?'Connecting to desktop…':'Connect this chat to desktop ↗';
+  el('control-status').classList.toggle('desktop-unavailable',refused&&available&&connected);
+  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Live Send is unavailable. Choose Queue to save this follow-up for later.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':refused?'Live Send is unavailable on this Mac. Queue saves a follow-up for later.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
+  el('connect-chat').hidden=!available||!connected||refused||live.connected===true||live.model_selection===true;
+  el('connect-chat').disabled=connectingChat||sending;
+  el('connect-chat').textContent=connectingChat?'Connecting to desktop…':'Connect this chat to desktop ↗';
   el('connect-chat').setAttribute('aria-busy',String(connectingChat));
+  el('open-chat-mac').hidden=!refused||!available||!connected;
+  el('open-chat-mac').disabled=connectingChat||sending;
   const model=live.model||selectedData?.details?.model;
   const modelName=(currentStatus?.models||[]).find(item=>item.id===model)?.name||model;
   el('model-trigger').textContent=modelName&&modelName!=='Unknown'?modelName+' ⌄':'Model & controls ⌄';el('model-trigger').disabled=!selected;
@@ -536,7 +541,7 @@ async function openSelectedChat(id){
   if(await load!==true||!opening||!followDesktopSelection||version!==selectionVersion||session!==authVersion)return;
   if(selected!==id||document.body.classList.contains('home-open')||!connected||!selectedData?.control?.available||selectedData.archived)return;
   const live=selectedData.control.live;
-  if(!live?.connected&&!live?.model_selection)await connectChat();
+  if(live?.stage!=='listener_refused'&&!live?.connected&&!live?.model_selection)await connectChat();
 }
 
 async function selectChat(id,navigate=true) {
@@ -704,7 +709,6 @@ async function readCurrentChat() {
     el("activity").textContent=`${status} · Updated ${shortTime(latest)}`;
     const available=data.control.available;
     el("control-status").textContent=available?(deliveryMode==='steer'?(data.control.live?.steer?'Send a correction to the active turn.':data.control.live?.reason||'Steering is unavailable. Choose Queue to send later.'):'Follow-ups wait in this chat’s desktop queue.'):data.control.reason;
-    el("instruction").placeholder=available?"Message or paste a photo…":"Draft a message…";
     const signature=JSON.stringify([data.pending_instructions,data.control.live?.queue_steer,data.control.live?.send_now,data.queue_recovery,[...queueSteering]]);
     if(signature!==pendingSignature){pendingSignature=signature;el("pending").replaceChildren();
       const queued=queueUI.render(data);if(queued)el('pending').append(queued);
@@ -749,6 +753,7 @@ async function refreshWorkspace(skipChat=false){
     if(version!==authVersion)return;
     csrf=status.csrf;currentStatus=status;connected=true;
     for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts])store.bind(status.draft_scope);
+    if(updater?.check(status.build))return;
     const outcome=await catalog;
     if(version!==authVersion)return;
     if(outcome.error){
@@ -759,7 +764,6 @@ async function refreshWorkspace(skipChat=false){
     if(limit!==catalogLimit)return false;
     if(!list.unchanged){el('catalog-more').hidden=!limit||!list.has_more;el('catalog-more').textContent='Load more chats';}
     if(version!==authVersion)return;
-    if(updater?.check(status.build))return;
     if(!list.unchanged){chats=list.chats;projects=list.projects||[];catalogRevision=list.revision||'';}applyReadAcknowledgements();renderProjects();renderChats();renderUsage();el('new-chat').disabled=!status.control?.available;
     document.body.classList.remove("booting","signed-out","disconnected");document.body.classList.add("ready");
     el("phone-setup").hidden=!status.phone_setup_available;el('sign-out-area').hidden=status.mode!=="remote";el('account-description').textContent=status.mode==='remote'?'This browser is paired with your Mac.':'You’re viewing Companion on this Mac.';
@@ -836,6 +840,7 @@ if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,prepar
   showCommandResult(result.delivery?.message||result.message,result.delivery?.state==='sent');
 }});
 el('new-chat').addEventListener('click',()=>newChatFlow?.open(newChatProject()));
+el('open-chat-mac').addEventListener('click',()=>{el('chat-actions-dialog').close();return connectChat();});
 el('chat-options').addEventListener('click',()=>{if(!selectedData)return;el('chat-actions-title').textContent=selectedData.title;el('chat-actions-result').textContent='';el('rename-form').hidden=true;el('chat-link-fallback').hidden=true;el('chat-rename').disabled=!selectedData.control?.available;el('chat-new').disabled=!currentStatus?.control?.available;el('chat-actions-dialog').showModal();});
 el('chat-actions-close').addEventListener('click',()=>{if(!renamingChat)el('chat-actions-dialog').close();});
 el('chat-actions-dialog').addEventListener('cancel',event=>{if(renamingChat)event.preventDefault();});
@@ -951,7 +956,15 @@ async function connectChat(){
     },isCurrent:()=>isCurrent()&&observed?.stage!=='listener_refused',retryAfter:()=>Math.max(0,readRetryAt-Date.now()),
       isConnected:()=>observed?.connected===true});
     if(!isCurrent())return;
-    if(observed?.stage==='listener_refused'){showCommandResult(observed.reason);return;}
+    if(observed?.stage==='listener_refused'){
+      followDesktopSelection=false;
+      if(selectedData){
+        selectedData.control.live={...observed,send_now:false,steer:false,model_selection:false,execution:{status:'unknown'}};
+        conversationRevision='';
+      }
+      showCommandResult('Your Mac accepted the request to open this chat.',true);
+      return;
+    }
     if(outcome==='connected'){
       followDesktopSelection=true;
       await refreshChat(true);
