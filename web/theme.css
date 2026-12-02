@@ -167,7 +167,6 @@ textarea,.auth-box input,#new-chat-form select,#new-chat-form input,#new-chat-pr
 .queued-row,.pending-content .pending-text {border-color:var(--accent-border)}
 .queue-steer {background:var(--panel);border-color:var(--accent-border);color:var(--accent)}
 .queue-recovery {background:var(--warning-bg);border-color:var(--warn)}
-.connect-chat {background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
 .questions-banner {background:var(--blue-soft);border-color:var(--blue-border);color:var(--blue)}
 .questions-banner[data-state=warning] {background:var(--warning-bg);border-color:var(--warn);color:var(--warn)}
 .conversation-tabs button[aria-selected=true] {color:var(--focus);border-bottom-color:var(--focus)}

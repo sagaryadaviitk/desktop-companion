@@ -798,25 +798,44 @@ class Handler(BaseHTTPRequestHandler):
         if result.get('state')!='created' or 'message' not in payload:return result
         result=dict(result);thread_id=result['thread_id'];photos=payload.get('photos',[])
         prior=self.server.journal.lookup('initial-'+payload['command_id'])
-        if prior:return {**result,'delivery':prior}
+        if prior:
+            if prior.get('state') in ('sent','queued'):
+                result['project_verified']=True
+                if not result.get('desktop_opened'):
+                    opened=self.server.journal.lookup('open-created-'+payload['command_id'])
+                    if opened:result['desktop_opened']=opened['state']=='opened'
+            return {**result,'delivery':prior}
         try:verified=self.server.new_chat.verify_target(thread_id,payload['target_id'])
         except (OSError,sqlite3.Error,RuntimeUnavailable):
             return {**result,'delivery':{'state':'pending','message':'Chat created. Waiting to verify its saved project; your question has not been sent.'}}
         if not verified:
             return {**result,'delivery':{'state':'blocked','message':'The selected project could not be verified. Open this chat and check its project before sending.'}}
+        if result.get('project_verified') is False and not result.get('desktop_opened'):
+            def open_verified():
+                try:self.server.new_chat.opener(thread_id)
+                except (OSError,subprocess.SubprocessError) as error:
+                    raise ControlError('Open this chat on your Mac to start its queued question.',uncertain=True) from error
+                return {'state':'opened'}
+            opened=self.server.journal.execute('open-created-'+payload['command_id'],{'thread_id':thread_id},open_verified)
+            result['desktop_opened']=opened['state']=='opened'
         result['project_verified']=True
         try:paths=self.server.photos.bind_draft(photos,'draft:'+payload['draft_id'],thread_id,owner) if photos else []
         except (PhotoError,OSError,sqlite3.Error):
             return {**result,'delivery':{'state':'blocked','message':'Chat created, but a draft photo is no longer available. Open this chat and attach the photo again; your question has not been sent.'}}
         live=self.server.runtime.capabilities(thread_id) if self.server.runtime else {}
-        if not live.get('send_now'):
+        direct=bool(live.get('send_now'))
+        if not direct and not payload.get('queue_if_offline'):
             return {**result,'delivery':{'state':'pending','message':'Chat created. Waiting for its desktop connection; your question and photos are kept.'}}
         message=payload['message'].strip() or 'Photo attached.'
         canonical={'thread_id':thread_id,'message':message,'photos':photos}
         def start():
             try:
                 if photos:self.server.photos.submit(photos)
-                return self.server.runtime.send_now(thread_id,message,photos=paths) if paths else self.server.runtime.send_now(thread_id,message)
+                if direct:
+                    return self.server.runtime.send_now(thread_id,message,photos=paths) if paths else self.server.runtime.send_now(thread_id,message)
+                receipt=self.server.bridge.send(thread_id,message,photos=paths) if paths else self.server.bridge.send(thread_id,message)
+                receipt['message']='First message queued on your Mac.' if result.get('desktop_opened') else 'First message queued. Open this chat on your Mac to start it.'
+                return receipt
             except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
         delivery=self.server.journal.execute('initial-'+payload['command_id'],canonical,start)
         return {**result,'delivery':delivery}
@@ -1099,6 +1118,7 @@ class Handler(BaseHTTPRequestHandler):
                 value['queue_recovery']=self.server.runtime.queue_recovery(thread_id,redact) if self.server.runtime and hasattr(self.server.runtime,'queue_recovery') else []
                 value['questions'] = self.server.journal.question_status(thread_id, value['questions'], self.server.history.queue_contains)
                 value["control"] = self.server.bridge.describe(thread_id)
+                value['control']['queue_and_open']=bool(self.server.new_chat and value['control']['available'])
                 runtime=self.server.runtime
                 if runtime and value['control']['available'] and not value['archived']:
                     if cursor is None and isinstance(runtime, DesktopRuntime):
@@ -1174,7 +1194,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.server.new_chat or not self.server.bridge.availability()['available']:
                     return self.reply(409,{'error':'New chat is unavailable in this viewer.'})
                 payload=self.read_payload()
-                if set(payload)-{'command_id','target_id','title','message','photos','draft_id'}:raise ValueError('Unexpected creation fields.')
+                if set(payload)-{'command_id','target_id','title','message','photos','draft_id','queue_if_offline'}:raise ValueError('Unexpected creation fields.')
+                if 'queue_if_offline' in payload and ('message' not in payload or not isinstance(payload['queue_if_offline'],bool)):raise ValueError('Invalid first message delivery option.')
                 identity=payload.get('command_id');target_id=payload.get('target_id');title=payload.get('title','')
                 if not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',identity) or not isinstance(target_id,str):
                     raise ValueError('Invalid creation request.')
@@ -1190,6 +1211,7 @@ class Handler(BaseHTTPRequestHandler):
                         if previous is None:self.server.photos.resolve(photos,'draft:'+draft_id,owner)
                     title=prompt_title(redact(message),bool(photos))
                     canonical.update(title=title,message=message,photos=photos,draft_id=draft_id,owner=owner)
+                    if payload.get('queue_if_offline'):canonical['queue_if_offline']=True
                 def create_chat():
                     try:return self.server.new_chat.create(target_id,title)
                     except ValueError as error:raise ControlError(str(error)) from error
@@ -1395,7 +1417,7 @@ class Handler(BaseHTTPRequestHandler):
             if thread["archived"]:
                 return self.reply(409,{"state":"rejected","message":"Restore this archived chat in the desktop app before queueing instructions."})
             mode=payload.get('mode','queue')
-            if mode not in ('queue','steer','send'):raise ValueError('Invalid instruction mode.')
+            if mode not in ('queue','steer','send','queue_and_open'):raise ValueError('Invalid instruction mode.')
             if mode=='steer':
                 turn=thread.get('last_recorded_turn') or {}
                 if not self.server.runtime or not self.server.bridge.availability()['available']:
@@ -1417,7 +1439,17 @@ class Handler(BaseHTTPRequestHandler):
                 def action():
                     try:return self.server.runtime.send_now(thread_id,message,photos=photo_paths) if photo_paths else self.server.runtime.send_now(thread_id,message)
                     except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
-            else:action=lambda:self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
+            else:
+                if mode=='queue_and_open' and not self.server.new_chat:
+                    return self.reply(409,{'error':'Opening this chat on your Mac is unavailable.'})
+                def action():
+                    receipt=self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
+                    if mode=='queue_and_open':
+                        try:self.server.new_chat.opener(thread_id)
+                        except (OSError,subprocess.SubprocessError):
+                            receipt['message']='Queued on your Mac. Open this chat there to start the message.'
+                        else:receipt['message']='Queued on your Mac. This chat will pick it up when ready.'
+                    return receipt
             if photo_ids:
                 original_action=action
                 def action():

@@ -151,6 +151,26 @@ class NewChatTests(unittest.TestCase):
             self.assertEqual(sum(method=='thread/start' for method,_ in self.calls),1)
         finally:server.shutdown();server.server_close();worker.join()
 
+    def test_start_question_queues_once_after_delayed_project_binding(self):
+        bridge=SimpleNamespace(availability=lambda:{'available':True},send=Mock(return_value={'state':'queued','queue_item_id':'queued-id'}))
+        server=CompanionServer(('127.0.0.1',0),self.history,bridge,CommandJournal(self.root/'cmd.sqlite'),new_chat=self.creator)
+        self.creator.create=Mock(return_value={'state':'created','thread_id':IDENTITY,'project_verified':False,'desktop_opened':False})
+        self.creator.verify_target=Mock(side_effect=[RuntimeUnavailable('Pending'),False,True])
+        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+        payload={'command_id':'queued-first-request-12345','target_id':'personal','draft_id':'new-draft-123456789','message':'First question','queue_if_offline':True}
+        def request():
+            conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
+            conn.request('POST','/api/chats/create',body=json.dumps(payload),headers={'X-Companion-CSRF':server.csrf})
+            result=json.loads(conn.getresponse().read());conn.close();return result
+        try:
+            self.assertEqual(request()['delivery']['state'],'pending')
+            self.assertEqual(request()['delivery']['state'],'blocked')
+            self.opener.assert_not_called();bridge.send.assert_not_called()
+            first=request();again=request();self.assertEqual(first['delivery']['state'],'queued')
+            self.assertEqual(first['delivery'],again['delivery']);self.opener.assert_called_once_with(IDENTITY)
+            bridge.send.assert_called_once_with(IDENTITY,'First question');self.creator.create.assert_called_once()
+        finally:server.shutdown();server.server_close();worker.join()
+
     def test_project_verification_checks_both_native_assignment_and_folder(self):
         self.creator.create('personal')
         self.assertTrue(self.creator.verify_target(IDENTITY,'personal'))

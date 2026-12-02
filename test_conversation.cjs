@@ -89,7 +89,8 @@ test('changing chat or browser session cancels connection confirmation before an
  const outcome=await ui.waitForConnection({read:async()=>{reads++;current=false;return true;},isConnected:()=>true,isCurrent:()=>current,now:()=>0,sleep:async()=>assert.fail('cancelled wait must not sleep')});
  assert.equal(outcome,'cancelled');assert.equal(reads,1);
 });
-test('Connect button reflects owner connection independently of activity and shows pending feedback',()=>{
+test('manual sync lives in Chat options and reflects owner connection and pending feedback',()=>{
+ const html=fs.readFileSync(__dirname+'/web/index.html','utf8');assert.match(html.match(/<dialog id="chat-actions-dialog".*?<\/dialog>/s)[0],/id="connect-chat"/);assert.equal(html.slice(0,html.indexOf('<dialog id="chat-actions-dialog"')).includes('id="connect-chat"'),false);
  const source=fs.readFileSync(__dirname+'/web/app.js','utf8');
  const fragment=source.slice(source.indexOf("  el('connect-chat').hidden="),source.indexOf('  const model=live.model'));
  for(const [live,pending,available,connected,showConnect,showOpen]of [
@@ -99,8 +100,8 @@ test('Connect button reflects owner connection independently of activity and sho
   [{stage:'listener_refused'},false,false,true,false,false],[{stage:'listener_refused'},false,true,false,false,false]]){
   const button={setAttribute(name,value){this[name]=value;}},menu={};
   vm.runInNewContext(fragment,{el:id=>id==='connect-chat'?button:menu,available,connected,refused:live.stage==='listener_refused',live,connectingChat:pending,sending:false});
-  assert.equal(button.hidden,!showConnect);assert.equal(menu.hidden,!showOpen);
-  assert.equal(menu.disabled,pending);assert.equal(button.disabled,pending);assert.equal(button['aria-busy'],String(pending));
+  assert.equal(button.hidden,!showConnect);
+  assert.equal(button.disabled,pending);assert.equal(button['aria-busy'],String(pending));
   if(showConnect)assert.match(button.textContent,pending?/Syncing/:/Sync with Mac/);
  }
 

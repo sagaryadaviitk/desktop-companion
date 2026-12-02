@@ -42,3 +42,9 @@ test('a reloaded paired tab restores a new-chat draft, photo references and the 
  const next=fixture(new Map(),null,store);await next.flow.open();assert.equal(next.nodes['new-chat-prompt'].value,'Keep my first question');assert.equal(next.nodes['new-chat-target'].value,'project-target');next.fail();await next.submit();
  const request=next.posts[0].payload;const reload=fixture(new Map(),null,store);await reload.flow.open();assert.equal(reload.posts.length,0);assert.equal(reload.nodes['new-chat-open'].hidden,false);await reload.submit();assert.deepEqual(reload.posts[0].payload,request);assert.equal(store.has('new'),false);
 });
+
+test('a queued first question opens the selected chat without copying the prompt into a second draft',async()=>{
+ const f=fixture();await f.flow.open('project:one');f.type('First message');f.delivery('queued');await f.submit();
+ assert.equal(f.posts.length,1);assert.equal(f.posts[0].payload.queue_if_offline,true);assert.equal(f.posts[0].payload.target_id,'project-target');
+ assert.equal(f.created[0][0].delivery.state,'queued');assert.equal(f.created[0][1],null);assert.equal(f.flow.hasDraft(),false);
+});

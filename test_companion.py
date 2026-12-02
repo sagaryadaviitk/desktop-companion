@@ -10,7 +10,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from companion import Bridge, CommandJournal, CompanionServer, ControlError, History, redact, visible_user_text, is_scheduled_input, initialize_remote_origin
 from access import RemoteSettings
@@ -587,6 +587,14 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(result['state'],'rejected');self.assertTrue(result['retryable'])
             self.assertEqual(self.request('/api/command','POST',headers=headers,body=json.dumps(payload))[0],200)
             self.assertEqual(steer.call_count,2)
+
+    def test_queue_and_open_replay_never_requeues_even_when_mac_navigation_fails(self):
+        payload={'thread_id':CHAT,'message':'Next task','command_id':'queue-open-request-1234','mode':'queue_and_open'}
+        with patch.object(self.server,'new_chat',SimpleNamespace(opener=Mock(side_effect=OSError()))),patch.object(self.server.bridge,'send',return_value={'state':'queued','queue_item_id':'one'}) as queue:
+            for _ in range(2):
+                code,_,body=self.request('/api/command','POST',headers={'X-Companion-CSRF':self.server.csrf},body=json.dumps(payload))
+                self.assertEqual(code,200);self.assertIn('Open this chat',json.loads(body)['message'])
+            queue.assert_called_once_with(CHAT,'Next task');self.server.new_chat.opener.assert_called_once_with(CHAT)
 
     def test_idle_send_is_direct_deduplicated_and_never_queued(self):
         payload={'thread_id':CHAT,'message':'Next task','command_id':'direct-send-request-1234','mode':'send'}

@@ -42,7 +42,7 @@ window.CompanionNewChat={install({api,post,preparePhoto,isConnected,onCreated,ge
    {let saved;try{saved=JSON.parse(sessionStorage.getItem('companion-new-chat'));}catch(_){}
     const requestId=attempt?.command_id||(!draftStore?.get('new')&&saved?.command_id);
     if(requestId){const previous=await api('/api/chats/creation?id='+encodeURIComponent(requestId));if(epoch!==version||request!==openRequest||auth!==getVersion())return;createdResult=previous;
-     if(previous.delivery?.state==='sent')attempt=null;
+     if(['sent','queued'].includes(previous.delivery?.state))attempt=null;
      result(previous.thread_id?'Your previous chat was created. Open it to check delivery before starting another.':previous.message);el('new-chat-another').hidden=false;}
    }
   }catch(error){if(epoch===version&&request===openRequest&&auth===getVersion()){targets=[];result(error.message);}}
@@ -60,7 +60,7 @@ window.CompanionNewChat={install({api,post,preparePhoto,isConnected,onCreated,ge
  el('new-chat-another').addEventListener('click',()=>{reset();el('new-chat-another').hidden=true;});
  el('new-chat-form').addEventListener('submit',async event=>{
   event.preventDefault();if(busy||loadingTargets||uploading||!isConnected()||createdResult?.thread_id&&!attempt)return;
-  const epoch=version,auth=getVersion();attempt=attempt||{command_id:crypto.randomUUID(),target_id:target.value,message:input.value.trim(),photos:photos.map(p=>p.id),draft_id:draftId};
+  const epoch=version,auth=getVersion();attempt=attempt||{command_id:crypto.randomUUID(),target_id:target.value,queue_if_offline:true,message:input.value.trim(),photos:photos.map(p=>p.id),draft_id:draftId};
   saveDraft();if(!draftStore)witness(attempt);busy=true;update();result('Creating your chat and connecting to the desktop…');
   try{
    let response;
@@ -73,7 +73,7 @@ window.CompanionNewChat={install({api,post,preparePhoto,isConnected,onCreated,ge
    if(response.delivery?.state==='unknown'||response.delivery?.state==='rejected'||response.delivery?.state==='blocked'){
     result((response.delivery.message||'Delivery could not be confirmed.')+' Open the chat before sending again.');el('new-chat-another').hidden=false;return;
    }
-   const draft=response.delivery?.state==='sent'?null:{message:attempt.message,photos:[...photos]};
+   const draft=['sent','queued'].includes(response.delivery?.state)?null:{message:attempt.message,photos:[...photos]};
    dialog.close();await onCreated(response,draft,{message:attempt.message,photos:[...photos]});reset();el('new-chat-another').hidden=true;
   }catch(error){if(epoch===version&&auth===getVersion()){
    if(error.result?.state==='rejected'||error.status===400||error.status===403){attempt=null;saveDraft();witness(null);}
