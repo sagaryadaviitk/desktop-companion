@@ -337,6 +337,27 @@ class DesktopRuntimeTests(unittest.TestCase):
         self.assertEqual([r['method'] for r in mutations],['thread-follower-steer-turn'])
         self.assertEqual(result['client_id'],item['client_id']);self.assertEqual(self.runtime.queue_recovery('chat-1',str),[])
 
+    def test_refused_owner_keeps_queue_until_a_manual_retry_reaches_the_original_turn(self):
+        item=self.promotion_runtime()
+        with patch.object(self.runtime,'client',side_effect=ConnectionRefusedError()):
+            caps=self.runtime.capabilities('chat-1')
+            self.assertTrue(caps['queue_steer_reconnect'])
+            self.assertFalse(caps['steer'])
+            with self.assertRaisesRegex(QueueNotClaimed,'left the message in the queue'):
+                self.runtime.promote_queued('chat-1',item,'turn-1')
+        self.assertTrue(self.queued)
+        self.assertEqual(self.requests,[])
+        result=self.runtime.promote_queued('chat-1',item,'turn-1')
+        self.assertEqual((result['turn_id'],result['client_id']),('turn-1',item['client_id']))
+        self.assertEqual(sum(r['method']=='thread-follower-steer-turn' for r in self.requests),1)
+
+    def test_queue_promotion_reports_the_turn_acknowledged_by_the_owner_on_rollover(self):
+        item=self.promotion_runtime();self.wrong_turn=True
+        result=self.runtime.promote_queued('chat-1',item,'turn-1')
+        self.assertTrue(result['turn_changed'])
+        self.assertIn('turn advanced',result['message'])
+        self.assertEqual(sum(r['method']=='thread-follower-steer-turn' for r in self.requests),1)
+
     def test_changed_queue_item_is_rejected_before_claim(self):
         item=self.promotion_runtime();self.runtime.queue_reader=lambda *_:{**item,'revision':'new'}
         with self.assertRaises(QueueNotClaimed):self.runtime.promote_queued('chat-1',item,'turn-1')

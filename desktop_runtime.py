@@ -401,7 +401,8 @@ class DesktopRuntime:
                     'queue_steer':bool(active and self.promotions and self.queue_reader), 'execution':execution,
                     'reason':'Connected to the desktop chat.'}
         except ConnectionRefusedError:
-            return {**value, 'stage': 'listener_refused', 'reason': self.REFUSED}
+            return {**value, 'stage': 'listener_refused', 'reason': self.REFUSED,
+                    'queue_steer_reconnect': bool(self.promotions and self.queue_reader)}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeUnavailable):
             return value
 
@@ -515,6 +516,8 @@ class DesktopRuntime:
                 execution=self.current_execution(client,owner,thread_id)
                 if execution['status']!=expected_status or execution['turn_id']!=expected_turn_id:
                     raise RuntimeUnavailable('The active turn changed. The message is still queued.')
+            except ConnectionRefusedError as error:
+                raise QueueNotClaimed("The Mac refused the live connection. Companion left the message in the queue.") from error
             except (OSError,ValueError,RuntimeUnavailable) as error:raise QueueNotClaimed(str(error)) from error
             if self.receipt_reader and self.receipt_reader(thread_id,item['client_id']):raise RuntimeUnavailable('This message is already recorded in the conversation. It was not sent again.')
             try:
@@ -547,7 +550,8 @@ class DesktopRuntime:
                     result=self._start(client,owner,thread_id,thread,item['text'],item.get('photos',[]),item['client_id'])
                 else:
                     result=self._steer(client,owner,thread_id,thread,item['text'],item.get('photos',[]),item['client_id'],expected_turn_id,item['id'])
-                    result['message']='Moved this queued message into the active desktop turn.'
+                    if not result['turn_changed']:
+                        result['message']='Moved this queued message into the active desktop turn.'
                 self.promotions.stage(item['id'],'sent')
                 return result
             except QueueNotClaimed:

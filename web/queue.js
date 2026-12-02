@@ -2,7 +2,7 @@
 // Native queue controls. Editing keeps the existing entry and its attachments.
 window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConnected,getChat,document:doc=document}){
  const el=id=>doc.getElementById(id),dialog=el('queue-dialog'),form=el('queue-form'),input=el('queue-message'),save=el('queue-save'),error=el('queue-error');
- const busy=new Set(),attempts=new Map();let editing=null,expanded=false;
+ const busy=new Set(),attempts=new Map();let editing=null,expanded=null;
  const make=(tag,text,cls)=>{const node=doc.createElement(tag);if(text)node.textContent=text;if(cls)node.className=cls;return node;};
  function photos(items){const gallery=make('div','','queued-photos');for(const [index,photo] of (items||[]).entries()){const img=make('img');img.src=photo.url;img.alt=`Photo ${index+1}: ${photo.name||'Attached photo'}`;img.loading='lazy';gallery.append(img);}return gallery;}
  function display(item){
@@ -17,23 +17,32 @@ window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConne
   el('queue-edit-photos').replaceChildren(photos(item.photos));error.textContent='';save.textContent=operation==='edit'?'Save changes':'Delete message';save.dataset.kind=operation;
   save.disabled=false;el('queue-cancel').disabled=false;dialog.showModal();if(operation==='edit')input.focus();
  }
+ function promotion(data){
+  if(!data||data.archived||data.control?.available===false)return null;
+  const live=data.control?.live,recorded=data.last_recorded_turn;
+  if(live?.send_now)return {label:'Send now',turnId:null};
+  if(live?.queue_steer&&live.execution?.turn_id)return {label:'Steer now',turnId:live.execution.turn_id};
+  if(live?.queue_steer_reconnect&&recorded?.status==='inProgress'&&recorded.turn_id)return {label:'Try Steer',turnId:recorded.turn_id};
+  return null;
+ }
  function actionsFor(item,data){
-  const actions=make('div','','queue-actions');
-   for(const [action,label,enabled] of [['steer',data.control?.live?.send_now?'Send now':'Steer now',(data.control?.live?.queue_steer||data.control?.live?.send_now)&&item.can_steer],['edit','Edit',item.can_edit],['delete','Delete',item.can_delete]]){
-    if(action==='steer'&&!enabled)continue;
-    const button=make('button',label,'quiet-button queue-action');button.type='button';button.dataset.action=action;button.setAttribute('aria-label',`${label} queued message`);button.disabled=!isConnected()||data.control?.available===false||!enabled||busy.has(item.id);button.title=enabled?label:'This action needs the connected desktop or supported message content.';
-    button.addEventListener('click',async()=>{
-     if(button.disabled||!isConnected())return;
-     if(action!=='steer'){open(item,data,action);return;}
-     const current=getChat(),live=current?.control?.live;
-     if(current?.id!==data.id||current.control.available===false)return;
-     // The button's label and the operation must agree even during a refresh.
-     if(data.control.live.send_now?!live?.send_now:!live?.queue_steer){await refresh();return;}
-     button.disabled=true;button.textContent='Sending…';busy.add(item.id);
-     try{await steer(item,current);}catch(e){onResult(e.message);}finally{busy.delete(item.id);await refresh();}
-    });
-    actions.append(button);
-   }
+  const actions=make('div','','queue-actions'),offer=promotion(data);
+  for(const [action,label,enabled] of [['steer',offer?.label,offer&&item.can_steer],['edit','Edit',item.can_edit],['delete','Delete',item.can_delete]]){
+   if(action==='steer'&&!enabled)continue;
+   const button=make('button',label,'quiet-button queue-action');button.type='button';button.dataset.action=action;button.setAttribute('aria-label',`${label} queued message`);button.disabled=!isConnected()||data.control?.available===false||!enabled||busy.has(item.id);button.title=label;
+   button.addEventListener('click',async()=>{
+    if(button.disabled||!isConnected()||busy.has(item.id))return;
+    if(action!=='steer'){open(item,data,action);return;}
+    const current=getChat(),latest=promotion(current);
+    if(current?.id!==data.id)return;
+    if(!latest||latest.turnId!==offer.turnId){await refresh();return;}
+    button.disabled=true;button.textContent=offer.turnId?'Checking Mac…':'Sending…';busy.add(item.id);
+    try{await steer(item,current,offer.turnId);}catch(e){if(getChat()?.id===data.id)onResult(e.message);}finally{
+     busy.delete(item.id);button.textContent=label;button.disabled=!isConnected();await refresh();
+    }
+   });
+   actions.append(button);
+  }
   return actions;
  }
  function waitingMessage(item,data,label){
@@ -41,7 +50,9 @@ window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConne
   if(item.text)card.append(make('p',item.text));
   if(item.photos?.length)card.append(photos(item.photos));
   card.append(make('small',label));
-  if(item.revision){
+  if(item.revision&&item.can_steer&&promotion(data)?.turnId){
+   card.append(actionsFor(item,data));
+  }else if(item.revision){
    const options=make('details','','waiting-options');options.dataset.queueId=item.id;
    options.append(make('summary','Options'),actionsFor(item,data));card.append(options);
   }
@@ -50,7 +61,7 @@ window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConne
  function render(data,items=data.pending_instructions||[]){
   if(editing&&editing.thread!==data.id&&!busy.size){dialog.close();editing=null;}
   if(!items.length)return null;
-  const details=make('details');details.open=expanded;details.addEventListener('toggle',()=>{expanded=details.open;});
+  const details=make('details');details.open=expanded??Boolean(promotion(data)?.turnId&&items.some(item=>item.can_steer));details.addEventListener('toggle',()=>{expanded=details.open;});
   const count=items.reduce((sum,item)=>sum+(item.attachment_count??item.photos?.length??0),0);
   details.append(make('summary',`${items.length} queued message${items.length===1?'':'s'}${count?' · '+count+' photo'+(count===1?'':'s'):''}`));
   const content=make('div','','pending-content');
@@ -82,5 +93,5 @@ window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConne
  });
  el('queue-cancel').addEventListener('click',()=>{if(!busy.size){dialog.close();editing=null;}});
  dialog.addEventListener('cancel',event=>{if(busy.size)event.preventDefault();});
- return {render,waitingMessage,reveal(){expanded=true;},isBusy:()=>busy.size>0,reset(){editing=null;expanded=false;busy.clear();attempts.clear();input.value='';error.textContent='';el('queue-edit-photos').replaceChildren();if(dialog.open)dialog.close();}};
+ return {render,promotion,waitingMessage,reveal(){expanded=true;},isBusy:()=>busy.size>0,reset(){editing=null;expanded=null;busy.clear();attempts.clear();input.value='';error.textContent='';el('queue-edit-photos').replaceChildren();if(dialog.open)dialog.close();}};
 }};

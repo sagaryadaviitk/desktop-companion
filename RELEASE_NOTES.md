@@ -1,3 +1,8 @@
+# Updates since v2026.12.02
+
+- If the Mac last recorded an active reply and refused the live connection, its queued messages and question answers now offer **Try Steer**. Tapping checks the owning chat and original turn again. A refused connection leaves the entry in the queue and displays the reason. When connected, **Steer now** uses the existing live action. The phone keeps each tap tied to the turn shown when the button appeared.
+- If the native Mac action acknowledges a newer turn during a rollover, Companion reports that outcome. The ordinary desktop launch on the Mac used for testing still refuses the live connection.
+
 # Desktop Companion v2026.12.02
 
 This release updates the mobile web chat, Mac delivery path and setup guides. Each installation uses the desktop account, history and phone pairing on its own Mac.
