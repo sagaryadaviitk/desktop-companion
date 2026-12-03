@@ -16,37 +16,6 @@ test('working indicator requires a recent live active turn and disappears for st
  const live={status:'working',turn_id:'turn',checked_at:1000};assert.equal(ui.working(live,true,2000),true);
  for(const [value,connected,now]of [[live,false,2000],[live,true,17000],[{...live,status:'idle'},true,2000],[{status:'working'},true,2000],[{...live,checked_at:30000},true,2000]])assert.equal(ui.working(value,connected,now),false);
 });
-test('Stop reply targets the observed turn and respects fresh idle, archived and read-only states',()=>{
- const chat={id:'chat',control:{available:true},last_recorded_turn:{status:'inProgress',turn_id:'recorded'}};
- assert.equal(ui.stopTarget(chat,true,1000),'recorded');
- chat.control.live={execution:{status:'working',turn_id:'active',checked_at:1000}};
- assert.equal(ui.stopTarget(chat,true,1000),'active');
- chat.control.live.execution.status='idle';
- assert.equal(ui.stopTarget(chat,true,1000),null);
- assert.equal(ui.stopTarget({...chat,archived:true},true,50000),null);
- assert.equal(ui.stopTarget({...chat,control:{available:false}},true,50000),null);
- chat.last_recorded_turn.status='interrupted';
- assert.equal(ui.stopTarget(chat,true,50000),null);
-});
-test('two Stop taps submit once, and a late refusal cannot change the next chat',async()=>{
- const source=fs.readFileSync(__dirname+'/../web/app.js','utf8');
- const listener=source.slice(source.indexOf("el('stop-reply').addEventListener"),source.indexOf("el('rename-form').addEventListener"));
- let tap,reject;
- const sent=[],notices=[],button={dataset:{thread:'chat',turn:'first'},addEventListener(_,fn){tap=fn;}};
- const env={el:()=>button,selected:'chat',connected:true,authVersion:1,selectionVersion:1,
-  selectedData:{id:'chat',control:{available:true},last_recorded_turn:{status:'inProgress',turn_id:'first'}},
-  CompanionConversation:ui,stoppingReplies:new Set(),updateComposer(){},refreshChat(){},
-  showCommandResult:text=>notices.push(text),
-  post:(path,body)=>{sent.push([path,body.thread_id,body.turn_id]);return new Promise((_,fail)=>{reject=fail;});}};
- vm.runInNewContext(listener,env);
- const event={currentTarget:button},first=tap(event);
- await tap(event);
- assert.deepEqual(sent,[['/api/chat/stop','chat','first']]);
- env.selected='other';env.selectionVersion++;reject(Error('lost'));
- await first;assert.deepEqual(notices,[]);
- env.selected='chat';env.selectedData.last_recorded_turn.turn_id='newer';
- await tap(event);assert.equal(sent.length,1);
-});
 test('polls do not overlap and schedule the next read after completion; hidden views are skipped',async()=>{
  let callback,reads=0,resolve,enabled=true,nextDelay=1500;const timers=[];
  const p=ui.poll({read:()=>{reads++;return new Promise(r=>resolve=r);},enabled:()=>enabled,delay:()=>nextDelay,setTimer:(fn,ms)=>{callback=fn;timers.push(ms);return timers.length;},clearTimer:()=>{}});

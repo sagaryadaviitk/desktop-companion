@@ -1,6 +1,6 @@
 # Desktop Companion
 
-Browse the desktop app’s local projects, chats, history, and recorded progress from a paired phone browser. Send text/photos, answer questions and live approvals, and choose a model through the running Mac. Steer is available when the Mac exposes a writable owner for the active turn. On the standard desktop build tested December 3, mobile Send uses the queue. A follow-up can take several seconds to start. Stop and Steer require a writable connection to the running reply.
+Browse the desktop app’s local projects, chats, history, and recorded progress from a paired phone browser. Send text/photos, answer questions and live approvals, and choose a model through the running Mac. Steer is available when the Mac exposes a writable owner for the active turn. On the standard desktop build tested December 3, mobile Send uses the queue. A follow-up can take several seconds to start. Use Stop in the desktop app to end a running reply.
 
 For a new installation, start with [SETUP.md](SETUP.md) and the [compatibility and acceptance checklist](COMPATIBILITY.md). Each Mac has independent settings, history, pairing, and tunnel access. A clean source copy starts locally only.
 

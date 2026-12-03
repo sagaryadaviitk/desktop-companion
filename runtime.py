@@ -292,37 +292,6 @@ class SharedRuntime:
             raise RuntimeUnavailable('Steering acknowledgement could not be verified. Check this chat before retrying.')
         return {'state': 'steered', 'turn_id': expected_turn_id, 'client_id': client_id, 'message': 'Sent to the active desktop turn.'}
 
-    def stop_turn(self, thread_id, turn_id):
-        if not isinstance(turn_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', turn_id):
-            raise ValueError('Choose a specific reply to stop.')
-        dispatched = False
-        try:
-            with self.client() as client:
-                thread = self.loaded(client, thread_id)
-                active = self.execution(client, thread)
-                if active['status'] == 'unknown':
-                    return {'state': 'rejected', 'retryable': True,
-                            'message': 'The Mac could not identify the active reply. Refresh and try again.'}
-                if active['turn_id'] != turn_id:
-                    return {'state': 'changed', 'message': 'That reply is no longer running.'}
-                dispatched = True
-                client.call('turn/interrupt', {'threadId': thread_id, 'turnId': turn_id})
-                # The owner may acknowledge a natural completion racing with Stop.
-                page = client.call('thread/turns/list', {'threadId': thread_id, 'limit': 5,
-                                                         'sortDirection': 'desc', 'itemsView': 'notLoaded'})
-                target = next((turn for turn in page.get('data') or []
-                               if isinstance(turn, dict) and turn.get('id') == turn_id), {})
-                if target.get('status') == 'interrupted':
-                    return {'state': 'stopped', 'message': 'Reply stopped.'}
-                if target.get('status') in ('completed', 'failed'):
-                    return {'state': 'changed', 'message': 'That reply finished before Stop took effect.'}
-                return {'state': 'requested', 'message': 'Stop requested. Waiting for the Mac to confirm.'}
-        except (OSError, RuntimeUnavailable, TypeError, AttributeError, ValueError):
-            if dispatched:
-                return {'state': 'unknown', 'message': 'Stop is unconfirmed. Check this reply on your Mac.'}
-            return {'state': 'rejected', 'retryable': True,
-                    'message': 'Mobile could not reach the running reply. Use Stop in this chat on your Mac.'}
-
     def steer(self, thread_id, message, expected_turn_id, photos=None, client_id=None):
         with self.client() as client:
             return self.submit(client, thread_id, message, photos, client_id, expected_turn_id)

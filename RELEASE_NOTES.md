@@ -1,3 +1,7 @@
+# Mobile chat controls
+
+Removed the standalone **Stop reply** action from Companion web. On the standard Mac setup it could appear during a running reply even when Companion had no connection capable of stopping it. Use Stop in the desktop app to end a reply. Updating the installed gateway requires a Companion web-service restart.
+
 # Independent sends in each chat
 
 - Companion accepts mobile messages in the order they reach each chat. A slow desktop acknowledgement in one chat leaves other chats available to send. If a new Send finds earlier work in its chat, it joins that chat’s native queue.
