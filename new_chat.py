@@ -84,7 +84,7 @@ class NewChat:
             raise ValueError('Invalid chat ID.')
         if not self.executable:
             raise RuntimeUnavailable('The Mac archive service is unavailable.')
-        with self.client_factory([self.executable, 'app-server', '--stdio'], timeout=10) as client:
+        with self.client_factory([self.executable, 'app-server', '--stdio'], timeout=3) as client:
             client.call('thread/archive', {'threadId': thread_id})
 
     def create(self, target_id, title=''):

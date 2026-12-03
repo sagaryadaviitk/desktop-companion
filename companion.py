@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from access import AccessStore, COOKIE_NAME, DAY_SECONDS, MAX_SESSION_DAYS, PairingError, RemoteSettings
 from power import cached_power_state
 from inbox import Inbox
-from runtime import AccountMonitor, SharedRuntime, RuntimeUnavailable
+from runtime import AccountMonitor, SharedRuntime, RuntimeUnavailable, RpcRejected
 from questions import pending_questions, answer_envelope, answer_identity, queued_question_answers, replies as question_replies
 from desktop_runtime import DesktopRuntime,DesktopSnapshotTooLarge,EarlierWorkPending,SendNotDispatched,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
 from approvals import ApprovalChanged, digest as approval_digest
@@ -391,6 +391,15 @@ class History:
         if row is None:
             raise KeyError(thread_id)
         return bool(row["archived"])
+
+    def wait_for_archive(self, thread_id, timeout=2):
+        deadline = time.monotonic() + timeout
+        while not self.is_archived(thread_id):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.1, remaining))
+        return True
 
     def recorded_work_pending(self, thread_id):
         with readonly_db(self.history) as db:
@@ -1286,31 +1295,7 @@ class Handler(BaseHTTPRequestHandler):
                 result=self.server.journal.execute(identity,{'operation':'rename',**payload},rename)
                 return self.reply(200 if result['state']=='updated' else 409,result)
             if self.path=='/api/chat/archive':
-                payload = self.read_payload()
-                identity, thread_id = payload.get('command_id'), payload.get('thread_id')
-                if not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',identity):
-                    raise ValueError('Invalid request ID.')
-                if not isinstance(thread_id,str) or not THREAD_ID.fullmatch(thread_id):
-                    raise ValueError('Invalid chat ID.')
-                if not self.server.new_chat or not self.server.bridge.availability()['available']:
-                    return self.reply(409,{'error':'Archiving is unavailable in this viewer.'})
-                def archive():
-                    thread = self.server.history.read_thread(thread_id)
-                    if thread['subagent']:
-                        raise ControlError('Only main chats can be archived from Companion.')
-                    if not thread['archived']:
-                        if self.server.history.recorded_work_pending(thread_id) or self.execution_state(thread)['status']=='working':
-                            raise ControlError('Wait for this chat and its queue to finish before archiving.')
-                        try:
-                            self.server.new_chat.archive(thread_id)
-                        except (RuntimeUnavailable, OSError) as error:
-                            if not self.server.history.is_archived(thread_id):
-                                raise ControlError('The Mac could not confirm the archive. Refresh to check the chat.',uncertain=True) from error
-                    if not self.server.history.is_archived(thread_id):
-                        raise ControlError('The Mac could not confirm the archive. Refresh to check the chat.',uncertain=True)
-                    return {'state':'archived','message':'Chat archived.'}
-                result = self.server.journal.execute(identity, {'operation':'archive','thread_id':thread_id}, archive)
-                return self.reply(200 if result['state']=='archived' else 409,result)
+                return self.archive_chat(self.read_payload())
             if self.path in ('/api/photos','/api/photos/remove'):
                 if not self.server.photos or not self.server.bridge.availability()['available']:return self.reply(409,{'error':'Photo attachments are unavailable in this viewer.'})
                 payload=self.read_payload();owner=session['id'] if session else 'local'
@@ -1488,6 +1473,61 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.invalidate_reads()
 
+
+    def archive_chat(self, payload):
+        identity, thread_id = payload.get('command_id'), payload.get('thread_id')
+        check_only = payload.get('check_only', False)
+        if not isinstance(check_only, bool):
+            raise ValueError('Invalid archive request.')
+        if not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',identity):
+            raise ValueError('Invalid request ID.')
+        if not isinstance(thread_id,str) or not THREAD_ID.fullmatch(thread_id):
+            raise ValueError('Invalid chat ID.')
+        if not self.server.new_chat or not self.server.bridge.availability()['available']:
+            return self.reply(409, {'state':'rejected','message':'Archiving is unavailable in this viewer.'})
+        history, journal = self.server.history, self.server.journal
+        canonical = {'operation':'archive','thread_id':thread_id}
+        archived = {'state':'archived','message':'Chat archived.'}
+        unconfirmed = 'The Mac hasn’t confirmed the archive yet. Check status to see whether it finished.'
+
+        def archive():
+            thread = history.read_thread(thread_id)
+            if thread['subagent']:
+                raise ControlError('Only main chats can be archived from Companion.')
+            if thread['archived']:
+                return archived
+            if history.recorded_work_pending(thread_id) or self.execution_state(thread)['status']=='working':
+                raise ControlError('Wait for this chat and its queue to finish before archiving.')
+            try:
+                self.server.new_chat.archive(thread_id)
+            except RpcRejected as error:
+                if history.is_archived(thread_id):
+                    return archived
+                if error.active_writer:
+                    raise ControlError('Codex still has this chat open on your Mac. Archive it in the Mac app.') from error
+                raise ControlError('The Mac declined the archive. Try again or archive the chat in the Mac app.') from error
+            except (RuntimeUnavailable, OSError):
+                # The request may have reached Codex. Check saved state before reporting uncertainty.
+                pass
+            if history.wait_for_archive(thread_id):
+                return archived
+            raise ControlError(unconfirmed, uncertain=True)
+
+        with journal.in_order(('chat', thread_id)):
+            previous = journal.lookup(identity, canonical)
+            if check_only or (previous and previous['state']=='unknown'):
+                self._invalidate_reads = False
+                if history.is_archived(thread_id):
+                    return self.reply(200, archived)
+                if previous is None:
+                    return self.reply(200, {'state':'missing','message':'Your Mac did not receive the archive request. Try again.'})
+                if previous['state']=='archived':
+                    return self.reply(200, {'state':'rejected','message':'This chat is active again on your Mac.'})
+                if previous['state']=='unknown':
+                    return self.reply(200, {'state':'unknown','message':unconfirmed})
+                return self.reply(200, previous)
+            result = journal.record(identity, canonical, archive)
+        return self.reply(200 if result['state']=='archived' else 409, result)
 
     def submit_instruction(self, thread_id, payload, session):
         message = payload["message"]

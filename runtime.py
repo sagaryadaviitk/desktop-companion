@@ -15,6 +15,12 @@ import time
 from shared_control import SharedClient, RuntimeUnavailable, private_endpoint
 
 
+class RpcRejected(RuntimeUnavailable):
+    def __init__(self, *, active_writer=False):
+        super().__init__('The desktop runtime did not accept this operation. Refresh and try again.')
+        self.active_writer = active_writer
+
+
 class RpcClient:
     def __init__(self, command, timeout=15):
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -96,7 +102,11 @@ class RpcClient:
                     continue
                 if "error" in response:
                     # Raw runtime errors can contain paths or request details.
-                    raise RuntimeUnavailable("The desktop runtime did not accept this operation. Refresh and try again.")
+                    error = response["error"]
+                    active_writer = (method == 'thread/archive' and isinstance(error, dict)
+                                     and error.get('code') == -32600
+                                     and error.get('message') == f"thread {params.get('threadId')} already has an active writer")
+                    raise RpcRejected(active_writer=active_writer)
                 return response.get("result", {})
             # The bytes before this point were already checked for a line ending.
             search_from = len(self.buffer)

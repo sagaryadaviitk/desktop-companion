@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 from companion import Bridge, CommandJournal, CompanionServer, ControlError, History, redact, visible_user_text, is_scheduled_input, initialize_remote_origin
 from access import RemoteSettings
 from desktop_runtime import EarlierWorkPending, SendNotDispatched
-from runtime import RuntimeUnavailable
+from runtime import RpcRejected, RuntimeUnavailable
 
 
 CHAT = "test-chat-1234567890"
@@ -741,6 +741,50 @@ class HttpTests(unittest.TestCase):
             payload['command_id']='archive-http-test-0003'
             for _ in range(2):
                 status,_,body=self.request(endpoint,'POST',headers=headers,body=json.dumps(payload))
+                self.assertEqual((status,json.loads(body)['state']),(200,'archived'))
+            new_chat.archive.assert_called_once_with(CHAT)
+
+    def test_archive_waits_for_saved_state_before_confirming_success(self):
+        headers={'X-Companion-CSRF':self.server.csrf}
+        payload={'thread_id':CHAT,'command_id':'archive-delayed-test-0001'}
+        new_chat=SimpleNamespace(archive=Mock())
+        with (patch.object(self.server,'new_chat',new_chat),
+              patch.object(self.server.bridge,'availability',return_value={'available':True}),
+              patch.object(self.server.history,'is_archived',side_effect=[False, True]) as archived):
+            status,_,body=self.request('/api/chat/archive','POST',headers=headers,body=json.dumps(payload))
+            self.assertEqual((status,json.loads(body)['state']),(200,'archived'))
+            self.assertEqual(archived.call_count,2)
+            new_chat.archive.assert_called_once_with(CHAT)
+
+    def test_archive_reports_active_writer_without_waiting_or_replaying(self):
+        headers={'X-Companion-CSRF':self.server.csrf}
+        payload={'thread_id':CHAT,'command_id':'archive-writer-test-0001'}
+        new_chat=SimpleNamespace(archive=Mock(side_effect=RpcRejected(active_writer=True)))
+        with (patch.object(self.server,'new_chat',new_chat),
+              patch.object(self.server.bridge,'availability',return_value={'available':True}),
+              patch.object(self.server.history,'wait_for_archive') as wait):
+            for check_only, status_expected in [(False,409),(True,200)]:
+                status,_,body=self.request('/api/chat/archive','POST',headers=headers,body=json.dumps({**payload,'check_only':check_only}))
+                self.assertEqual(status,status_expected)
+                self.assertEqual(json.loads(body)['state'],'rejected')
+                self.assertIn('Codex still has this chat open',json.loads(body)['message'])
+            wait.assert_not_called()
+            new_chat.archive.assert_called_once_with(CHAT)
+
+    def test_archive_status_recovers_delayed_commit_without_second_mutation(self):
+        headers={'X-Companion-CSRF':self.server.csrf}
+        payload={'thread_id':CHAT,'command_id':'archive-uncertain-test-1'}
+        new_chat=SimpleNamespace(archive=Mock(side_effect=RuntimeUnavailable('Lost acknowledgement')))
+        with (patch.object(self.server,'new_chat',new_chat),
+              patch.object(self.server.bridge,'availability',return_value={'available':True}),
+              patch.object(self.server.history,'wait_for_archive',return_value=False),
+              patch.object(self.server.history,'is_archived',return_value=False) as archived):
+            for check_only,expected in [(True,'missing'),(False,'unknown'),(True,'unknown')]:
+                _,_,body=self.request('/api/chat/archive','POST',headers=headers,body=json.dumps({**payload,'check_only':check_only}))
+                self.assertEqual(json.loads(body)['state'],expected)
+            archived.return_value=True
+            for check_only in (True, False):
+                status,_,body=self.request('/api/chat/archive','POST',headers=headers,body=json.dumps({**payload,'check_only':check_only}))
                 self.assertEqual((status,json.loads(body)['state']),(200,'archived'))
             new_chat.archive.assert_called_once_with(CHAT)
 

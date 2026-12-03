@@ -1,3 +1,8 @@
+# Archive result in the confirmation dialog
+
+- Archive waits for the Mac to verify saved state and shows the result in the same dialog. If Codex still owns the chat on the Mac, the dialog reports that refusal immediately. Interrupted connections can check the original request without sending it again.
+- Apply the update with a Companion web-service restart.
+
 # Swipe to archive and compact Phone access
 
 - Swipe an idle chat card left to reveal Archive. Tap Archive to review and confirm.
