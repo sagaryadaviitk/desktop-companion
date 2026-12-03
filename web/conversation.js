@@ -106,13 +106,6 @@ window.CompanionConversation={
   if(connected&&age>=-1000&&age<=30000&&['working','idle'].includes(live?.status))return live.status;
   return ({inProgress:'recordedWorking',completed:'completed',interrupted:'paused',failed:'failed'})[recorded?.status]||'ready';
  },
- stopTarget(chat,connected,now=Date.now()){
-  if(!chat || !chat.control?.available || chat.archived)return null;
-  const live=chat.control.live?.execution,recorded=chat.last_recorded_turn;
-  const state=this.status(recorded,live,connected,now);
-  if(state==='working')return live.turn_id || null;
-  return state==='recordedWorking' ? recorded.turn_id || null : null;
- },
  working(execution,connected=true,now=Date.now()){
   const age=now-execution?.checked_at;
   return connected&&execution?.status==='working'&&typeof execution.turn_id==='string'&&Boolean(execution.turn_id)&&Number.isFinite(age)&&age>=-1000&&age<=15000;

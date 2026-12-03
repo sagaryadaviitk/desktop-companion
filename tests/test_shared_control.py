@@ -19,7 +19,6 @@ class SharedDesktopTests(unittest.TestCase):
         self.writable = True
         self.identifier = 'chat'
         self.fail_ack = False
-        self.after_interrupt = 'interrupted'
         self.latest = {'id': 'turn', 'status': 'inProgress'}
         outer = self
 
@@ -32,9 +31,6 @@ class SharedDesktopTests(unittest.TestCase):
                     return {'thread': {'id': outer.identifier, 'status': {'type': outer.status}, 'canAcceptDirectInput': outer.writable}}
                 if method == 'thread/turns/list':return {'data': [outer.latest]}
                 if outer.fail_ack:raise RuntimeUnavailable('Connection closed after write')
-                if method == 'turn/interrupt':
-                    outer.latest = dict(outer.latest, status=outer.after_interrupt)
-                    return {}
                 if method == 'turn/start':return {'turn': outer.latest}
                 if method == 'turn/steer':return {'turnId': 'turn'}
                 raise AssertionError(method)
@@ -83,35 +79,6 @@ class SharedDesktopTests(unittest.TestCase):
         self.latest['status']='inProgress'
         with self.assertRaises(RuntimeUnavailable):self.runtime.steer('chat','unsent','earlier')
         self.assertFalse(any(m.startswith('turn/') for m,_ in self.log))
-
-    def test_stop_checks_owner_and_turn_and_confirms_interruption(self):
-        self.status = 'active'
-        for final, expected in [('interrupted', 'stopped'), ('completed', 'changed'), ('inProgress', 'requested')]:
-            with self.subTest(final=final):
-                self.log.clear()
-                self.latest['status'] = 'inProgress'
-                self.after_interrupt = final
-                self.assertEqual(self.runtime.stop_turn('chat', 'turn')['state'], expected)
-                writes = [(m,p) for m,p in self.log if m.startswith('turn/')]
-                self.assertEqual(writes, [('turn/interrupt', {'threadId':'chat','turnId':'turn'})])
-                self.assertEqual(self.log[-1][0], 'thread/turns/list')
-
-    def test_stop_never_targets_a_newer_reply_or_an_unknown_owner(self):
-        self.status = 'active'
-        self.assertEqual(self.runtime.stop_turn('chat', 'previous')['state'], 'changed')
-        self.writable = False
-        self.assertTrue(self.runtime.stop_turn('chat', 'turn')['retryable'])
-        with self.assertRaises(ValueError):
-            self.runtime.stop_turn('chat', '')
-        self.assertFalse(any(m.startswith('turn/') for m,_ in self.log))
-
-    def test_stop_lost_ack_is_uncertain(self):
-        self.status = 'active'
-        self.fail_ack = True
-        result = self.runtime.stop_turn('chat', 'turn')
-        self.assertEqual(result['state'], 'unknown')
-        self.assertNotIn('retryable', result)
-        self.assertEqual(sum(m=='turn/interrupt' for m,_ in self.log), 1)
 
     def test_response_matching_ignores_notifications_and_unrelated_ids(self):
         ws = Mock();ws.recv.side_effect = [json.dumps(x) for x in [{'method':'notice','id':1},{'id':7,'result':{}},{'id':1,'result':{'ok':True}}]]

@@ -31,7 +31,6 @@ const questionDrafts=new Map(),questionBusy=new Set();
 const questionErrors=new Map();
 let questionSignature='';
 const queueSteering=new Set();
-const stoppingReplies=new Set();
 const photoDrafts=CompanionConversation.draftMap('photos'),photoUploads=new Map();
 let resultTimer=null;
 let desktopOpenRequest=null;
@@ -97,14 +96,6 @@ function lockScreen(){
 function showNotice(message){el("notice-text").textContent=message;el("notice").hidden=!message;}
 function updateComposer(){
   const sending=sendingChats.has(selected);
-  const stop=el('stop-reply');
-  const turn=CompanionConversation.stopTarget(selectedData,connected);
-  stop.hidden=!turn;
-  stop.dataset.thread=selectedData?.id||'';
-  stop.dataset.turn=turn||'';
-  const stopping=stoppingReplies.has(stop.dataset.thread+'/'+turn);
-  stop.disabled=!connected||stopping;
-  stop.textContent=stopping?'Stopping…':'Stop reply';
   el('chat-options').disabled=!selectedData;
   const panel=el("messages"),atBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
   const input=el("instruction"),available=Boolean(selectedData?.control?.available);
@@ -952,36 +943,6 @@ el('chat-rename').addEventListener('click',()=>{el('rename-title').value=selecte
 el('rename-cancel').addEventListener('click',()=>el('rename-form').hidden=true);
 el('chat-new').addEventListener('click',()=>{const project=selectedData?.project_key||'personal';el('chat-actions-dialog').close();newChatFlow?.open(project);});
 el('chat-copy-link').addEventListener('click',async()=>{const url=new URL(currentStatus?.public_origin||location.origin);url.searchParams.set('chat',selected);try{await navigator.clipboard.writeText(url.href);el('chat-actions-result').textContent='Chat link copied. Opening it still requires a paired browser.';}catch(_){el('chat-link-fallback').value=url.href;el('chat-link-fallback').hidden=false;el('chat-link-fallback').select();el('chat-actions-result').textContent='Select and copy this chat link.';}});
-el('stop-reply').addEventListener('click',async event=>{
-  const button=event.currentTarget,{thread,turn}=button.dataset;
-  const key=thread+'/'+turn,version=authVersion,selection=selectionVersion;
-  if(button.disabled||!connected||stoppingReplies.has(key)||thread!==selected||
-     turn!==CompanionConversation.stopTarget(selectedData,connected))return;
-  const stillHere=()=>version===authVersion&&selection===selectionVersion&&selected===thread;
-  stoppingReplies.add(key);updateComposer();
-  try{
-    const result=await post('/api/chat/stop',{thread_id:thread,turn_id:turn});
-    if(stillHere())showCommandResult(result.message,true);
-  }catch(error){
-    if(stillHere()){
-      showCommandResult(error.message);
-      if(error.result?.retryable && selectedData?.control?.queue_and_open){
-        const open=document.createElement('button');
-        open.type='button';open.className='quiet-button';open.textContent='Open chat on Mac';
-        open.addEventListener('click',async()=>{
-          if(!stillHere()||open.disabled)return;
-          open.disabled=true;
-          try{
-            await post('/api/chat/connect',{thread_id:thread});
-            if(stillHere())showCommandResult('Opening this chat on your Mac. Use Stop there to end the reply.');
-          }catch(e){if(stillHere())showCommandResult(e.message);}
-        });
-        el('command-result').append(' ',open);
-      }
-    }
-  }
-  finally{stoppingReplies.delete(key);if(stillHere()){updateComposer();await refreshChat(true);}}
-});
 el('rename-form').addEventListener('submit',async event=>{event.preventDefault();if(renamingChat||!selected)return;const target=selected,title=el('rename-title').value.trim();if(!title)return;renamingChat=true;for(const id of ['rename-save','rename-cancel','rename-title','chat-actions-close'])el(id).disabled=true;el('chat-actions-result').textContent='Saving name…';try{const result=await post('/api/chat/rename',{command_id:crypto.randomUUID(),thread_id:target,title});catalogRevision='';await refreshAll(true);el('rename-form').hidden=true;el('chat-actions-title').textContent=result.title;el('chat-actions-result').textContent=result.message;}catch(error){el('chat-actions-result').textContent=error.message;}finally{renamingChat=false;for(const id of ['rename-save','rename-cancel','rename-title','chat-actions-close'])el(id).disabled=false;}});
 el("back").addEventListener("click",()=>{if(history.state?.view==="chat")history.back();else{showList();const url=new URL(location.href);url.searchParams.delete("chat");history.replaceState({companion:true,view:"list"},"",url.pathname+url.search);}});
 window.addEventListener("popstate",()=>{const id=new URLSearchParams(location.search).get("chat");if(id&&chats.some(chat=>chat.id===id))selectChat(id,false);else showList();});
@@ -1115,7 +1076,7 @@ async function connectChat(){
   }catch(error){if(isCurrent())showCommandResult(error.message);}
   finally{if(version===authVersion&&selection===selectionVersion){connectingChat=false;updateComposer();}}
 }
-if(window.CompanionUpdates)updater=CompanionUpdates.install({loadedBuild,hasDraft:hasUnsentDraft,isBusy:()=>photoStorageBusy||approvalUI?.busy()||sendingChats.size>0||deliveryReceipts.hasPending()||photoUploads.size>0||questionBusy.size>0||queueUI?.isBusy()||stoppingReplies.size>0||modelSaving||renamingChat||newChatFlow?.isBusy()||connectingChat,isInteracting:()=>Boolean(document.querySelector('dialog[open]'))||document.activeElement?.matches('input,textarea,select'),onBusy:()=>{const message='Wait for the current operation to finish before reloading.';if(el('account-dialog').open)el('reload-result').textContent=message;else if(document.body.classList.contains('home-open')||!selected)showNotice(message);else showCommandResult(message);}});
+if(window.CompanionUpdates)updater=CompanionUpdates.install({loadedBuild,hasDraft:hasUnsentDraft,isBusy:()=>photoStorageBusy||approvalUI?.busy()||sendingChats.size>0||deliveryReceipts.hasPending()||photoUploads.size>0||questionBusy.size>0||queueUI?.isBusy()||modelSaving||renamingChat||newChatFlow?.isBusy()||connectingChat,isInteracting:()=>Boolean(document.querySelector('dialog[open]'))||document.activeElement?.matches('input,textarea,select'),onBusy:()=>{const message='Wait for the current operation to finish before reloading.';if(el('account-dialog').open)el('reload-result').textContent=message;else if(document.body.classList.contains('home-open')||!selected)showNotice(message);else showCommandResult(message);}});
 el('app-reload').addEventListener('click',()=>updater?.reload());
 window.addEventListener('pageshow',event=>{if(event.persisted&&!document.body.classList.contains('signed-out'))refreshAll(true);});
 function wakeReads(){workspacePoll.wake();conversationPoll.wake();}
