@@ -33,7 +33,8 @@ class ServerHealthTests(unittest.TestCase):
             worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
             try:
                 for active,clock,status in [(None,0,200),(0,119,200),(0,120,503),(None,121,200)]:
-                    journal.active_since=active;now[0]=clock
+                    journal.active = {} if active is None else {'chat-a': active}
+                    now[0] = clock
                     connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=2)
                     connection.request('GET','/healthz');response=connection.getresponse()
                     value=json.loads(response.read());connection.close()

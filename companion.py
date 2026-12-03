@@ -28,7 +28,7 @@ from power import cached_power_state
 from inbox import Inbox
 from runtime import AccountMonitor, SharedRuntime, RuntimeUnavailable
 from questions import pending_questions, answer_envelope, answer_identity, queued_question_answers, replies as question_replies
-from desktop_runtime import DesktopRuntime,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
+from desktop_runtime import DesktopRuntime,EarlierWorkPending,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
 from approvals import ApprovalChanged, digest as approval_digest
 from computer_use import computer_use_snapshot
 from read_cache import ReadCache
@@ -651,18 +651,40 @@ class CommandJournal:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.clock = clock
-        self.active_since = None
+        self.tails = {}
+        self.active = {}
         with closing(sqlite3.connect(self.path)) as connection, connection:
             connection.execute("CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)")
         self.path.chmod(0o600)
 
     def healthy(self):
-        # Do not acquire the command lock: that is precisely what may be stuck.
-        active = self.active_since
-        return active is None or 0 <= self.clock() - active < 120
+        with self.lock:
+            now = self.clock()
+            return all(0 <= now - start < 120 for start in self.active.values())
+
+    @contextmanager
+    def in_order(self, scope):
+        # Each arrival waits for only its predecessor. The shared lock never
+        # spans a desktop call, a SQLite transaction, or another chat's wait.
+        done = threading.Event()
+        with self.lock:
+            previous = self.tails.get(scope)
+            self.tails[scope] = done
+        if previous is not None:
+            previous.wait()
+        with self.lock:
+            self.active[scope] = self.clock()
+        try:
+            yield
+        finally:
+            with self.lock:
+                del self.active[scope]
+                if self.tails[scope] is done:
+                    del self.tails[scope]
+                done.set()
 
     def lookup(self, identity, payload=None):
-        with self.lock, closing(sqlite3.connect(self.path)) as connection:
+        with closing(sqlite3.connect(self.path)) as connection:
             row=connection.execute('SELECT fingerprint,result FROM commands WHERE id=?',(identity,)).fetchone()
             if row and payload is not None and row[0]!=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest():
                 raise ValueError('This command ID was already used for a different instruction.')
@@ -707,8 +729,15 @@ class CommandJournal:
                                (json.dumps(result), queue_id))
 
     def execute(self, command_id, payload, action, *, reconcile_queue_id=None):
+        scope = ('chat', payload['thread_id']) if 'thread_id' in payload else ('command', command_id)
+        with self.in_order(scope):
+            return self.record(command_id, payload, action, reconcile_queue_id=reconcile_queue_id)
+
+    def record(self, command_id, payload, action, *, reconcile_queue_id=None):
+        """Claim the ID durably before dispatch. Caller already holds its chat's turn."""
         fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
-        with self.lock, closing(sqlite3.connect(self.path)) as connection, connection:
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute("SELECT fingerprint,result FROM commands WHERE id=?", (command_id,)).fetchone()
             if row:
                 if row[0] != fingerprint:
@@ -719,20 +748,16 @@ class CommandJournal:
             pending = {"state": "unknown", "message": "Delivery is unconfirmed. Check the desktop before resending."}
             connection.execute("INSERT OR REPLACE INTO commands VALUES (?,?,?)", (command_id, fingerprint, json.dumps(pending)))
             connection.commit()
-            self.active_since = self.clock()
             try:
-                try:
-                    result = action()
-                except ControlError as error:
-                    result = {"state": "unknown" if error.uncertain else "rejected", "message": str(error)}
-                    if error.retryable and not error.uncertain:result['retryable']=True
-                if reconcile_queue_id is not None:
-                    self.reconcile_queue_answer(connection, reconcile_queue_id, result)
-                connection.execute("UPDATE commands SET result=? WHERE id=?", (json.dumps(result), command_id))
-                connection.commit()
-                return result
-            finally:
-                self.active_since = None
+                result = action()
+            except ControlError as error:
+                result = {"state": "unknown" if error.uncertain else "rejected", "message": str(error)}
+                if error.retryable and not error.uncertain:result['retryable']=True
+            if reconcile_queue_id is not None:
+                self.reconcile_queue_answer(connection, reconcile_queue_id, result)
+            connection.execute("UPDATE commands SET result=? WHERE id=?", (json.dumps(result), command_id))
+            connection.commit()
+            return result
 
 
 class CompanionServer(ThreadingHTTPServer):
@@ -805,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
         if result.get('state')!='created' or 'message' not in payload:return result
         result=dict(result);thread_id=result['thread_id'];photos=payload.get('photos',[])
         prior=self.server.journal.lookup('initial-'+payload['command_id'])
-        if prior:
+        if prior and not (prior.get('state') == 'rejected' and prior.get('retryable') is True):
             if prior.get('state') in ('sent','queued'):
                 result['project_verified']=True
                 if not result.get('desktop_opened'):
@@ -839,7 +864,11 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if photos:self.server.photos.submit(photos)
                 if direct:
-                    return self.server.runtime.send_now(thread_id,message,photos=paths) if paths else self.server.runtime.send_now(thread_id,message)
+                    try:
+                        return self.server.runtime.send_now(thread_id,message,photos=paths) if paths else self.server.runtime.send_now(thread_id,message)
+                    except EarlierWorkPending as error:
+                        if not payload.get('queue_if_offline'):
+                            raise ControlError(str(error), retryable=True) from error
                 receipt=self.server.bridge.send(thread_id,message,photos=paths) if paths else self.server.bridge.send(thread_id,message)
                 receipt['message']='First message queued on your Mac.' if result.get('desktop_opened') else 'First message queued. Open this chat on your Mac to start it.'
                 return receipt
@@ -1417,75 +1446,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "Not found."})
             payload = self.read_payload()
             thread_id = payload["thread_id"]
-            message = payload["message"]
-            command_id = payload["command_id"]
             if not isinstance(thread_id, str) or not THREAD_ID.fullmatch(thread_id):
                 raise ValueError("Invalid chat ID.")
-            if not isinstance(command_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", command_id):
-                raise ValueError("Invalid command ID.")
-            photo_ids=payload.get('photos',[])
-            if not isinstance(message, str) or len(message.strip())>8000 or not message.strip() and not photo_ids:
-                raise ValueError("Add a message or a photo before sending.")
-            if photo_ids and not self.server.photos:raise ValueError('Photo attachments are unavailable.')
-            # Recover an exact durable acknowledgement before checking mutable turn/photo state.
-            # A lost HTTP response must not turn a previously accepted send into a fresh send.
-            previous=self.server.journal.lookup(command_id,payload)
-            if self.path == '/api/command/receipt':
-                self._invalidate_reads = False
-                return self.reply(200, previous or {'state': 'missing', 'message': 'No receipt yet. Send again to submit the same request.'})
-            if previous and not (previous.get('state')=='rejected' and previous.get('retryable') is True):
-                return self.reply(200 if previous['state'] in ('queued','steered','sent') else 409,previous)
-            photo_paths=self.server.photos.resolve(photo_ids,thread_id,session['id'] if session else 'local') if photo_ids else []
-            message=message.strip() or 'Photo attached.'
-            mode=payload.get('mode','queue')
-            if mode not in ('queue','steer','send','queue_and_open'):raise ValueError('Invalid instruction mode.')
-            if mode in ('queue','queue_and_open'):
-                archived=self.server.history.is_archived(thread_id)
-            else:
-                thread=self.server.history.read_thread(thread_id)
-                archived=thread['archived']
-            if archived:
-                return self.reply(409,{"state":"rejected","message":"Restore this archived chat in the desktop app before queueing instructions."})
-            if mode=='steer':
-                if not self.server.runtime or not self.server.bridge.availability()['available']:
-                    return self.reply(409,{'error':SharedRuntime.REASON})
-                expected=payload.get('expected_turn_id')
-                if not isinstance(expected,str) or not THREAD_ID.fullmatch(expected):
-                    return self.reply(409,{'error':'The active turn changed. Refresh before steering.'})
-                execution=self.execution_state(thread)
-                if execution['status']!='working' or execution['turn_id']!=expected:
-                    return self.reply(409,{'error':'The desktop turn changed or ended. Refresh to use its current controls. Your draft has not been sent.'})
-                def action():
-                    try:return self.server.runtime.steer(thread_id,message,expected,photos=photo_paths) if photo_paths else self.server.runtime.steer(thread_id,message,expected)
-                    except QueueNotClaimed as error:raise ControlError(str(error),retryable=True) from error
-                    except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
-            elif mode=='send':
-                if not self.server.runtime or not self.server.bridge.availability()['available']:
-                    return self.reply(409,{'error':DesktopRuntime.REASON})
-                if self.execution_state(thread)['status']!='idle':return self.reply(409,{'error':'This chat is now working. Refresh and choose Queue or Steer.'})
-                def action():
-                    try:return self.server.runtime.send_now(thread_id,message,photos=photo_paths) if photo_paths else self.server.runtime.send_now(thread_id,message)
-                    except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
-            else:
-                if mode=='queue_and_open' and not self.server.new_chat:
-                    return self.reply(409,{'error':'Opening this chat on your Mac is unavailable.'})
-                def action():
-                    receipt=self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
-                    if mode=='queue_and_open':
-                        receipt['desktop_opened']=False
-                        try:self.server.new_chat.opener(thread_id)
-                        except (OSError,subprocess.SubprocessError):
-                            receipt['message']='Queued on your Mac. Open this chat there to start the message.'
-                        else:receipt.update(desktop_opened=True,message='Queued on your Mac. This chat will pick it up when ready.')
-                    return receipt
-            if photo_ids:
-                original_action=action
-                def action():
-                    # Retain images even after an ambiguous submission; deleting them could break an accepted turn.
-                    self.server.photos.submit(photo_ids)
-                    return original_action()
-            result = self.server.journal.execute(command_id, payload, action)
-            return self.reply(200 if result["state"] in ("queued","steered","sent") else 409, result)
+            with self.server.journal.in_order(('chat', thread_id)):
+                return self.submit_instruction(thread_id, payload, session)
         except PhotoError as error:
             return self.reply(400,{'error':str(error)})
         except KeyError:
@@ -1496,6 +1460,85 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, {"error": "The local command service is unavailable. Check the desktop before resending."})
         finally:
             self.invalidate_reads()
+
+
+    def submit_instruction(self, thread_id, payload, session):
+        message = payload["message"]
+        command_id = payload["command_id"]
+        if not isinstance(command_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", command_id):
+            raise ValueError("Invalid command ID.")
+        photo_ids=payload.get('photos',[])
+        if not isinstance(message, str) or len(message.strip())>8000 or not message.strip() and not photo_ids:
+            raise ValueError("Add a message or a photo before sending.")
+        if photo_ids and not self.server.photos:raise ValueError('Photo attachments are unavailable.')
+        # Recover an exact durable acknowledgement before checking mutable turn/photo state.
+        # A lost HTTP response must not turn a previously accepted send into a fresh send.
+        previous=self.server.journal.lookup(command_id,payload)
+        if self.path == '/api/command/receipt':
+            self._invalidate_reads = False
+            return self.reply(200, previous or {'state': 'missing', 'message': 'No receipt yet. Send again to submit the same request.'})
+        if previous and not (previous.get('state')=='rejected' and previous.get('retryable') is True):
+            return self.reply(200 if previous['state'] in ('queued','steered','sent') else 409,previous)
+        photo_paths=self.server.photos.resolve(photo_ids,thread_id,session['id'] if session else 'local') if photo_ids else []
+        message=message.strip() or 'Photo attached.'
+        mode=payload.get('mode','queue')
+        if mode not in ('queue','steer','send','queue_and_open'):raise ValueError('Invalid instruction mode.')
+        if mode in ('queue','queue_and_open'):
+            archived=self.server.history.is_archived(thread_id)
+        else:
+            thread=self.server.history.read_thread(thread_id)
+            archived=thread['archived']
+        if archived:
+            return self.reply(409,{"state":"rejected","message":"Restore this archived chat in the desktop app before queueing instructions."})
+        if mode=='steer':
+            if not self.server.runtime or not self.server.bridge.availability()['available']:
+                return self.reply(409,{'error':SharedRuntime.REASON})
+            expected=payload.get('expected_turn_id')
+            if not isinstance(expected,str) or not THREAD_ID.fullmatch(expected):
+                return self.reply(409,{'error':'The active turn changed. Refresh before steering.'})
+            execution=self.execution_state(thread)
+            if execution['status']!='working' or execution['turn_id']!=expected:
+                return self.reply(409,{'error':'The desktop turn changed or ended. Refresh to use its current controls. Your draft has not been sent.'})
+            def action():
+                try:return self.server.runtime.steer(thread_id,message,expected,photos=photo_paths) if photo_paths else self.server.runtime.steer(thread_id,message,expected)
+                except QueueNotClaimed as error:raise ControlError(str(error),retryable=True) from error
+                except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
+        elif mode=='send':
+            if not self.server.runtime or not self.server.bridge.availability()['available']:
+                return self.reply(409,{'error':DesktopRuntime.REASON})
+            execution = self.execution_state(thread)
+            if execution['status'] not in ('working', 'idle'):
+                return self.reply(409, {'error': 'Refresh this chat to check its desktop connection before sending.'})
+            use_queue = execution['status'] == 'working' or bool(thread['pending_instructions'])
+            def action():
+                if not use_queue:
+                    try:
+                        return self.server.runtime.send_now(thread_id,message,photos=photo_paths) if photo_paths else self.server.runtime.send_now(thread_id,message)
+                    except EarlierWorkPending:
+                        pass  # The owner confirmed that no start request was sent.
+                    except RuntimeUnavailable as error:
+                        raise ControlError(str(error), uncertain=True) from error
+                return self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
+        else:
+            if mode=='queue_and_open' and not self.server.new_chat:
+                return self.reply(409,{'error':'Opening this chat on your Mac is unavailable.'})
+            def action():
+                receipt=self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
+                if mode=='queue_and_open':
+                    receipt['desktop_opened']=False
+                    try:self.server.new_chat.opener(thread_id)
+                    except (OSError,subprocess.SubprocessError):
+                        receipt['message']='Queued on your Mac. Open this chat there to start the message.'
+                    else:receipt.update(desktop_opened=True,message='Queued on your Mac. This chat will pick it up when ready.')
+                return receipt
+        if photo_ids:
+            original_action=action
+            def action():
+                # Retain images even after an ambiguous submission; deleting them could break an accepted turn.
+                self.server.photos.submit(photo_ids)
+                return original_action()
+        result = self.server.journal.record(command_id, payload, action)
+        return self.reply(200 if result["state"] in ("queued","steered","sent") else 409, result)
 
 
 def main():
