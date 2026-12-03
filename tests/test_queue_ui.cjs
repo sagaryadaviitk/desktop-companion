@@ -56,7 +56,7 @@ test('finishing a queue edit rebuilds both row presentations even if a poll saw 
 });
 function composerFixture(result){
  const doc=document(),drafts=new Map([['chat-1','My photo message']]),photos=new Map([['chat-1',[{id:'one'},{id:'two'}]]]);doc.getElementById('instruction').value='My photo message';const calls=[];
- const context={el:id=>doc.getElementById(id),selected:'chat-1',selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sending:false,connected:true,csrf:'test',chatRequestVersion:2,CompanionConversation:{pickupAnchor:()=>'',queueKey:()=>'[]'},document:doc,conversationPoll:{wake(){}},photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{calls.push(JSON.parse(options.body));return result(context,doc);}};
+ const context={el:id=>doc.getElementById(id),selected:'chat-1',selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sendingChats:new Set(),connected:true,csrf:'test',chatRequestVersion:2,CompanionConversation:{pickupAnchor:()=>'',queueKey:()=>'[]'},document:doc,conversationPoll:{wake(){}},photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{calls.push(JSON.parse(options.body));return result(context,doc);}};
  vm.runInNewContext(app.slice(app.indexOf('el("composer").addEventListener("submit"'),app.indexOf("el('connect-chat').addEventListener")),context);
  return {doc,context,calls,drafts,photos,submit:()=>doc.getElementById('composer').emit('submit')};
 }
@@ -187,4 +187,32 @@ test('queued question replies use the same reconnect action and stay tied to the
  chat.last_recorded_turn.turn_id='next-turn';await button.emit('click');assert.equal(calls.length,0);
  chat.last_recorded_turn.turn_id='turn-1';await Promise.all([button.emit('click'),button.emit('click')]);
  assert.equal(calls.length,1);assert.deepEqual(calls[0],[item,chat,'turn-1']);
+});
+
+test('a chat waiting for acknowledgement leaves another chat able to send',async()=>{
+ let acknowledge;
+ const f=composerFixture(async ctx=>ctx.selected==='chat-1'?new Promise(resolve=>acknowledge=resolve):{state:'queued'});
+ const a=f.submit();
+ await f.submit();
+ assert.equal(f.calls.length,1);
+ f.context.selected='chat-2';f.doc.getElementById('instruction').value='Independent';
+ await f.submit();
+ assert.deepEqual(f.calls.map(c=>c.thread_id),['chat-1','chat-2']);
+ assert.deepEqual([...f.context.sendingChats],['chat-1']);
+ acknowledge({state:'queued'});await a;
+ assert.equal(f.context.sendingChats.size,0);
+});
+test('a changed draft reconciles the original uncertain send before sending itself',async()=>{
+ let n=0;
+ const f=composerFixture(async()=>{if(!n++)throw Error('Lost acknowledgement');return {state:'queued'};});
+ const paths=[],api=f.context.api;f.context.api=(url,opts)=>{paths.push(url);return api(url,opts);};
+ await f.submit();
+ const input=f.doc.getElementById('instruction');
+ input.value='Second message';f.drafts.set('chat-1',input.value);
+ await f.submit();
+ assert.equal(input.value,'Second message');assert.equal(f.drafts.get('chat-1'),input.value);
+ await f.submit();
+ assert.deepEqual(paths,['/api/command','/api/command/receipt','/api/command']);
+ assert.deepEqual(f.calls.map(c=>c.message),['My photo message','My photo message','Second message']);
+ assert.deepEqual(f.calls[0],f.calls[1]);
 });

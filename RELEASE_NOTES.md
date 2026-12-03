@@ -1,3 +1,9 @@
+# Independent sends in each chat
+
+- Companion accepts mobile messages in the order they reach each chat. A slow desktop acknowledgement in one chat leaves other chats available to send. If a new Send finds earlier work in its chat, it joins that chat’s native queue.
+- After a lost acknowledgement, checking the original request preserves a newer draft. The Mac reuses the original receipt on retry.
+- This update requires a Companion web-service restart. Existing paired browsers keep their pairing.
+
 # Mobile timestamps, form choices and portable assets
 
 - Chat messages and progress updates display the recorded seconds in the browser’s local time. Queued messages identify their queue time.

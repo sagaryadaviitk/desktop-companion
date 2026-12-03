@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import http.client
@@ -15,6 +16,7 @@ from unittest.mock import Mock, patch
 
 from companion import Bridge, CommandJournal, CompanionServer, ControlError, History, redact, visible_user_text, is_scheduled_input, initialize_remote_origin
 from access import RemoteSettings
+from desktop_runtime import EarlierWorkPending
 from runtime import RuntimeUnavailable
 
 
@@ -255,6 +257,24 @@ class OriginContinuityTests(unittest.TestCase):
 
 
 class JournalTests(unittest.TestCase):
+    def test_a_slow_chat_does_not_block_another_chat_or_its_receipt(self):
+        with tempfile.TemporaryDirectory() as temp, ThreadPoolExecutor(3) as workers:
+            journal = CommandJournal(Path(temp) / 'journal.sqlite')
+            started, release = threading.Event(), threading.Event()
+            def slow():
+                started.set()
+                release.wait(5)
+                return {'state': 'sent'}
+            first = workers.submit(journal.execute, 'first', {'thread_id': 'A'}, slow)
+            try:
+                self.assertTrue(started.wait(2))
+                other = workers.submit(journal.execute, 'other', {'thread_id': 'B'}, lambda: {'state': 'sent'})
+                self.assertEqual(other.result(timeout=1), {'state': 'sent'})
+                self.assertEqual(journal.lookup('other'), {'state': 'sent'})
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=1), {'state': 'sent'})
+
     def test_replay_does_not_send_again_and_conflicts_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             journal=CommandJournal(Path(temp)/"journal.sqlite");calls=[]
@@ -444,6 +464,36 @@ class HttpTests(unittest.TestCase):
             response.assert_called_once()
             code,_,body=self.request('/api/chat?id='+CHAT);self.assertEqual(code,200)
             self.assertEqual(json.loads(body)['control']['live']['execution']['approvals'][0]['response_state'],'unknown')
+
+    def test_send_order_survives_slow_preflight_and_a_repeated_request(self):
+        entered, release = threading.Event(), threading.Event()
+        received = []
+        def archived(thread):
+            if thread == CHAT and not entered.is_set():
+                entered.set()
+                release.wait(4)
+            return False
+        def send(thread, message):
+            received.append((thread, message))
+            return {'state': 'queued', 'queue_item_id': message}
+        def post(thread, message):
+            payload = {'command_id': 'ordering-command-' + message, 'thread_id': thread, 'message': message}
+            status, _, body = self.request('/api/command', 'POST', {'X-Companion-CSRF': self.server.csrf}, json.dumps(payload))
+            self.assertEqual(status, 200)
+            return json.loads(body)
+        with patch.object(self.server.history, 'is_archived', side_effect=archived), patch.object(self.server.bridge, 'send', side_effect=send), ThreadPoolExecutor(4) as workers:
+            first = workers.submit(post, CHAT, 'first')
+            try:
+                self.assertTrue(entered.wait(1))
+                second = workers.submit(post, CHAT, 'second')
+                retry = workers.submit(post, CHAT, 'first')
+                self.assertEqual(workers.submit(post, 'other-chat', 'independent').result(timeout=1)['state'], 'queued')
+                self.assertEqual(received, [('other-chat', 'independent')])
+            finally:
+                release.set()
+            self.assertEqual(first.result(), retry.result())
+            self.assertEqual(second.result()['queue_item_id'], 'second')
+            self.assertEqual(received, [('other-chat', 'independent'), (CHAT, 'first'), (CHAT, 'second')])
 
     def test_confirmed_retry_recovers_receipt_even_after_turn_or_archive_state_changes(self):
         payload={'thread_id':CHAT,'message':'Accepted earlier','mode':'send','command_id':'recover-confirmed-12345'}
@@ -658,13 +708,31 @@ class HttpTests(unittest.TestCase):
                 send.assert_called_once_with(CHAT,'Next task')
             queue.assert_not_called()
 
-    def test_idle_send_rejects_a_chat_that_started_working(self):
-        payload={'thread_id':CHAT,'message':'Next task','command_id':'racing-send-request-1234','mode':'send'}
-        thread=self.server.history.read_thread(CHAT);thread['last_recorded_turn']={'turn_id':'turn-1','status':'inProgress'}
-        runtime=SimpleNamespace(send_now=lambda *_:None)
-        with patch.object(self.server,'runtime',runtime),patch.object(self.server.bridge,'availability',return_value={'available':True}),patch.object(self.server.history,'read_thread',return_value=thread),patch.object(runtime,'send_now') as send:
-            self.assertEqual(self.request('/api/command','POST',headers={'X-Companion-CSRF':self.server.csrf},body=json.dumps(payload))[0],409)
-            send.assert_not_called()
+    def test_send_joins_earlier_work_in_the_same_chat(self):
+        runtime = SimpleNamespace(send_now=Mock())
+        for status, pending in [('inProgress', []), ('completed', [{'id': 'older'}])]:
+            with self.subTest(status=status):
+                thread = self.server.history.read_thread(CHAT)
+                thread.update(last_recorded_turn={'turn_id': 'turn-1', 'status': status}, pending_instructions=pending)
+                payload = {'thread_id': CHAT, 'message': 'Next task', 'command_id': 'racing-send-request-' + status, 'mode': 'send'}
+                with patch.object(self.server, 'runtime', runtime), patch.object(self.server.bridge, 'availability', return_value={'available': True}), patch.object(self.server.history, 'read_thread', return_value=thread), patch.object(self.server.bridge, 'send', return_value={'state': 'queued'}) as queue:
+                    for _ in range(2):
+                        code, _, body = self.request('/api/command', 'POST', {'X-Companion-CSRF': self.server.csrf}, json.dumps(payload))
+                        self.assertEqual((code, json.loads(body)['state']), (200, 'queued'))
+                    queue.assert_called_once_with(CHAT, 'Next task')
+                    runtime.send_now.assert_not_called()
+
+    def test_only_a_confirmed_pre_dispatch_race_can_fall_back_to_queue(self):
+        for error, state in [(EarlierWorkPending('working'), 'queued'), (RuntimeUnavailable('lost ack'), 'unknown')]:
+            with self.subTest(state=state):
+                runtime = SimpleNamespace(send_now=Mock(side_effect=error))
+                payload = {'thread_id': CHAT, 'message': 'Next', 'command_id': 'late-start-race-' + state, 'mode': 'send'}
+                with patch.object(self.server, 'runtime', runtime), patch.object(self.server.bridge, 'availability', return_value={'available': True}), patch.object(self.server.bridge, 'send', return_value={'state': 'queued'}) as queue:
+                    for _ in range(2):
+                        code, _, body = self.request('/api/command', 'POST', {'X-Companion-CSRF': self.server.csrf}, json.dumps(payload))
+                        self.assertEqual(json.loads(body)['state'], state)
+                    runtime.send_now.assert_called_once_with(CHAT, 'Next')
+                    self.assertEqual(queue.call_count, int(state == 'queued'))
 
     def test_queued_steer_requires_csrf_exact_revision_and_deduplicates(self):
         payload={'thread_id':CHAT,'queue_id':'queue-message-1','revision':'a'*64,'expected_turn_id':'turn-1'}

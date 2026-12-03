@@ -87,6 +87,10 @@ def queue_photo_message(thread_id,message,photos,executable=None,client_factory=
     return {'state':'queued','queue_item_id':queued_id,'message':'Message and photos queued for this desktop chat. They will wait until its active turn finishes.'}
 
 
+class EarlierWorkPending(RuntimeUnavailable):
+    """The owner was checked before any start request was sent."""
+
+
 class QueueNotClaimed(RuntimeUnavailable):
     """No removal or steering request was made; an explicit retry is safe."""
 
@@ -473,8 +477,13 @@ class DesktopRuntime:
     def send_now(self, thread_id, message,photos=None):
         with self.channel(thread_id) as (client, owner, _):
             thread = self.thread_reader(thread_id)
-            if thread.get('archived') or self.current_execution(client,owner,thread_id)['status']!='idle':
-                raise RuntimeUnavailable('This chat is now working. Refresh and choose Queue or Steer.')
+            if thread.get('archived'):
+                raise RuntimeUnavailable('Restore this archived chat before sending.')
+            status = self.current_execution(client, owner, thread_id)['status']
+            if status == 'working' or thread.get('pending_instructions'):
+                raise EarlierWorkPending('Earlier work is pending in this chat.')
+            if status != 'idle':
+                raise RuntimeUnavailable('The desktop could not confirm that this chat is idle.')
             if owner is None:
                 return self.shared.submit(client, thread_id, message, photos, str(uuid.uuid4()))
             return self._start(client, owner, thread_id, thread, message, photos, str(uuid.uuid4()))
