@@ -59,19 +59,22 @@ def preflight(local_port, settings):
     if health.get("authentication_required") is not True or health.get("gateway_version") != 1:
         raise RuntimeError("Refusing to expose a service without the authentication gateway.")
     previous = settings.origin()
-    candidate = "https://preflight.invalid"
-    settings.set_origin(candidate)
+    candidate = previous or "https://preflight.invalid"
+    if previous is None:
+        settings.set_origin(candidate)
     try:
         for method, path in [("GET", "/api/chats"), ("POST", "/api/command"), ("POST", "/api/pairing")]:
-            request = Request(f"http://127.0.0.1:{port}{path}", method=method, headers={"Host":"preflight.invalid", "Origin":candidate, "X-Forwarded-Proto":"https"})
+            request = Request(f"http://127.0.0.1:{port}{path}", method=method, headers={"Host":candidate.removeprefix("https://"), "Origin":candidate, "X-Forwarded-Proto":"https"})
             try:
                 with urlopen(request, timeout=4):
                     raise RuntimeError("Unauthenticated access was allowed. Tunnel activation refused.")
             except HTTPError as error:
-                if error.code != 401:
-                    raise RuntimeError("Authentication preflight failed. Tunnel activation refused.") from error
+                with error:
+                    if error.code != 401:
+                        raise RuntimeError("Authentication preflight failed. Tunnel activation refused.") from error
     finally:
-        settings.set_origin(previous)
+        if previous is None and settings.origin() == candidate:
+            settings.set_origin(None)
     return port
 
 
@@ -113,7 +116,8 @@ def public_status(origin, address=None):
     return int(result.stdout)
 
 
-def monitor_tunnel(process, origin, address=None, interval=20, wait=time.sleep,reporter=None, recovery_grace=300, now=time.monotonic):
+def monitor_tunnel(process, origin, address=None, interval=20, wait=time.sleep,
+                   reporter=None, recovery_grace=300, now=time.monotonic, *, settings=None):
     failures = 0
     failure_since = None
     while process.poll() is None:
@@ -126,6 +130,10 @@ def monitor_tunnel(process, origin, address=None, interval=20, wait=time.sleep,r
             if status == 200:
                 if reporter:record_event(reporter.state,'authentication_bypass',status=200)
                 raise RuntimeError("Public access bypassed authentication; stopping the tunnel.")
+            if status == 403 and settings is not None and settings.origin() is None:
+                # A web restart can clear the origin while all edges remain registered.
+                # Re-enter the normal startup checks before enabling this hostname again.
+                raise RuntimeError("The gateway cleared the phone origin. Reconnecting through authentication preflight.")
             failures = 0 if status == 401 else failures + 1
         except (URLError,TimeoutError):
             if reporter:reporter.checked(None)
@@ -251,7 +259,8 @@ def main():
                 print(("Phone address: " if args.hostname else "Temporary phone address: ") + origin, flush=True)
                 print("Unauthenticated conversation access is blocked. Pair your phone from the Mac dashboard.", flush=True)
                 print(("Keep the Mac awake. Control-C stops access." if args.hostname else "This address changes on restart. Keep the Mac awake. Control-C stops access."), flush=True)
-                monitor_tunnel(process,origin,args.verify_address,reporter=reporter)
+                monitor_tunnel(process, origin, args.verify_address, reporter=reporter,
+                               settings=settings if args.hostname else None)
             except KeyboardInterrupt:
                 reporter.update('stopped')
             except (OSError,ValueError,RuntimeError):

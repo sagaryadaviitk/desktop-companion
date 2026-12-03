@@ -1,14 +1,88 @@
 "use strict";
 // Transient delivery receipts, independent reads, and deliberate scroll following.
-// This module never sends or retries a command and never persists conversation text.
+// Command delivery is handled by the composer.
 window.CompanionConversation={
+ // Tab-scoped drafts survive a reload. Restore only after the paired session is known.
+ draftMap(name){
+  let scope=null;
+  return new class extends Map {
+   bind(identity){
+    if(!identity||identity===scope)return;
+    super.clear();scope=identity;
+    try{
+     const saved=JSON.parse(sessionStorage.getItem('companion.draft.'+name)||'null');
+     if(saved?.scope===scope&&Array.isArray(saved.rows)){
+      for(const [key,value] of saved.rows)super.set(key,name==='attempts'?{...value,retrying:true}:value);
+     }else sessionStorage.removeItem('companion.draft.'+name);
+    }catch(_){}
+   }
+   save(){if(scope)try{sessionStorage.setItem('companion.draft.'+name,JSON.stringify({scope,rows:[...this]}));}catch(_){}}
+   set(key,value){super.set(key,value);this.save();return this;}
+   delete(key){const result=super.delete(key);this.save();return result;}
+   clear(){super.clear();scope=null;try{sessionStorage.removeItem('companion.draft.'+name);}catch(_){}}
+  };
+ },
+ replaceWindow(map,data,keepOlder){
+  const boundary=data.next_before;
+  for(const [id,message] of map){
+   if(!keepOlder||message.unindexed||boundary==null||message.ordinal>=boundary)map.delete(id);
+  }
+  const clients=new Map();
+  for(const message of map.values())if(message.role==='user'&&message.client_id)clients.set(message.client_id,message.id);
+  for(const message of data.messages){
+   if(message.role==='user'&&message.client_id){
+    const prior=clients.get(message.client_id);if(prior&&prior!==message.id)map.delete(prior);
+    clients.set(message.client_id,message.id);
+   }
+   map.set(message.id,message);
+  }
+ },
+ queueKey(data){
+  return JSON.stringify((data?.pending_instructions||[]).map(item=>item.id));
+ },
+ pickupAnchor(data){
+  return data?.messages?.findLast(message=>message.role==='user')?.id||'';
+ },
+ queueView(data,working,pickups=[]){
+  const waiting=[],queued=[];
+  const recorded=new Set(data.messages.filter(message=>message.role==='user'&&message.client_id).map(message=>message.client_id));
+  for(const item of data.pending_instructions||[]){
+   if(item.client_id&&recorded.has(item.client_id))continue;
+   if(item.answer||item.controls_reason||(working&&!pickups.some(receipt=>receipt.queue_id===item.id)))queued.push(item);
+   else waiting.push(item);
+  }
+  return {waiting,queued};
+ },
  receipts(){
   const entries=new Map();
   return {
-   begin(thread,id,text,photos=[]){entries.set(id,{thread,id,text,photos:[...photos],state:'sending',timestamp:Date.now()});},
-   settle(thread,id,result){const item=entries.get(id);if(!item||item.thread!==thread)return;
+   begin(thread,id,text,photos=[],priorQueue=null,anchor=''){entries.set(id,{thread,id,text,photos:[...photos],priorQueue,anchor,state:'sending',timestamp:Date.now()});},
+   settle(thread,id,result,readSequence=0){const item=entries.get(id);if(!item||item.thread!==thread)return;
     if(['sent','steered'].includes(result.state)&&typeof result.client_id==='string'&&result.client_id){Object.assign(item,{state:'accepted',client_id:result.client_id});}
-    else entries.delete(id);
+    else if(item.priorQueue!==null&&result.state==='queued'&&result.queue_item_id){
+     Object.assign(item,{state:'waiting',queue_id:result.queue_item_id,readSequence});
+    }else entries.delete(id);
+   },
+   observed(thread,sequence,data,now=Date.now()){
+    const anchor=window.CompanionConversation.pickupAnchor(data);
+    for(const [id,item] of entries){
+     if(item.thread!==thread||!item.queue_id||sequence<=item.readSequence)continue;
+     const queued=data.pending_instructions?.find(row=>row.id===item.queue_id);
+     if(queued){
+      Object.assign(item,{state:'waiting',text:queued.text,photos:queued.photos||[],client_id:queued.client_id,missingSince:null});
+      continue;
+     }
+     // The native queue can drain before the history index publishes the message.
+     // A remote deletion looks the same during this window. Never report it as sent.
+     item.missingSince??=now;
+     const newUser=anchor!==item.anchor;
+     const ambiguous=newUser&&(!item.client_id||data.messages.some(m=>m.id===anchor&&!m.client_id));
+     if(ambiguous||now-item.missingSince>=15000)entries.delete(id);
+     else item.state='syncing';
+    }
+   },
+   withdrawn(thread,queueId){
+    for(const [id,item] of entries)if(item.thread===thread&&item.queue_id===queueId)entries.delete(id);
    },
    remove(id){entries.delete(id);},
    list(thread,messages=[]){const recorded=new Set(messages.filter(m=>m.role==='user'&&m.client_id).map(m=>m.client_id));
@@ -18,6 +92,18 @@ window.CompanionConversation={
    hasPending(){return [...entries.values()].some(item=>item.state==='sending');},
    reset(){entries.clear();}
   };
+ },
+ status(recorded,live,connected,now=Date.now()){
+  const age=now-live?.checked_at;
+  if(connected&&age>=-1000&&age<=30000&&['working','idle'].includes(live?.status))return live.status;
+  return ({inProgress:'recordedWorking',completed:'completed',interrupted:'paused',failed:'failed'})[recorded?.status]||'ready';
+ },
+ stopTarget(chat,connected,now=Date.now()){
+  if(!chat || !chat.control?.available || chat.archived)return null;
+  const live=chat.control.live?.execution,recorded=chat.last_recorded_turn;
+  const state=this.status(recorded,live,connected,now);
+  if(state==='working')return live.turn_id || null;
+  return state==='recordedWorking' ? recorded.turn_id || null : null;
  },
  working(execution,connected=true,now=Date.now()){
   const age=now-execution?.checked_at;

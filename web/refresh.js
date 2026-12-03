@@ -37,7 +37,7 @@ document.addEventListener('touchstart',event=>{
   cancelPull();
   if(!isMobile()||manualRefreshing||event.touches.length!==1||document.querySelector('dialog[open]')||document.body.classList.contains('keyboard-open')||!document.body.classList.contains('ready'))return;
   const target=event.target;if(!(target instanceof Element)||target.closest('input,textarea,select,a,[contenteditable],.code-block,.table-scroll'))return;
-  const panel=target.closest('#chats,#messages,#home-screen,#activity-panel,#changes-panel,#details-panel');
+  const panel=target.closest('#chats,#messages,#home-screen,#changes-panel,#details-panel');
   const header=isStandalone()&&target.closest('.topbar,.conversation-heading,.conversation-tabs,.inbox-tabs,.browse-toolbar');
   if((!panel&&!header)||(panel&&panel.scrollTop>1))return;
   const touch=event.touches[0];pullGesture={panel,reload:Boolean(header),x:touch.clientX,y:touch.clientY,distance:0,active:false,armed:false};

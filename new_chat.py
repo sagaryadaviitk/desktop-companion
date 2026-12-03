@@ -9,10 +9,12 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
 
 from runtime import RpcClient, RuntimeUnavailable
+from configuration import load
 
 
 CHAT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -50,10 +52,9 @@ class NewChat:
     def targets(self):
         return [{key:value for key,value in target.items() if key not in ('path','project_id')} for target in self._targets()]
 
-    @staticmethod
-    def open_desktop(thread_id):
-        # A supported desktop deep link. No UI scripting, prompt injection, or shell.
-        subprocess.run(['/usr/bin/open', 'codex://threads/'+thread_id], stdin=subprocess.DEVNULL,
+    def open_desktop(self, thread_id):
+        command = ['/usr/bin/open', '-a', str(load().app_path()), 'codex://threads/'+thread_id]
+        subprocess.run(command, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
 
     def metadata(self,thread_id):
@@ -95,24 +96,32 @@ class NewChat:
             thread_id = thread.get('id')
             if not isinstance(thread_id,str) or not CHAT_ID.fullmatch(thread_id):
                 raise RuntimeUnavailable('Chat creation could not be confirmed. Check Recent before creating another.')
-            # Verify the durable native assignment rather than inferring it from cwd.
-            verified=False
-            try:
-                metadata=self.metadata(thread_id)
-                if metadata['project_id']!=target['project_id']:
-                    client.call('thread/metadata/update',{'threadId':thread_id,'projectId':target['project_id'] or ''})
-                    metadata=self.metadata(thread_id)
-                verified=metadata['project_id']==target['project_id'] and Path(metadata['cwd']).resolve()==target['path']
-            except (OSError,ValueError,TypeError,sqlite3.Error,RuntimeUnavailable):pass
             if title.strip():
                 try:
                     client.call('thread/name/set', {'threadId':thread_id,'name':title.strip()})
                     named = True
                 except (OSError,RuntimeUnavailable):pass  # Creation already succeeded; never create a duplicate.
+            # Naming may be the first durable write. Wait briefly for the index before verifying the binding.
+            verified = False
+            deadline = time.monotonic() + 2
+            metadata = None
+            while metadata is None:
+                try:metadata = self.metadata(thread_id)
+                except RuntimeUnavailable:
+                    if time.monotonic() >= deadline:break
+                    time.sleep(.08)
+            if metadata:
+                try:
+                    if metadata['project_id'] != target['project_id']:
+                        client.call('thread/metadata/update', {'threadId':thread_id,'projectId':target['project_id'] or ''})
+                        metadata = self.metadata(thread_id)
+                    verified = metadata['project_id']==target['project_id'] and Path(metadata['cwd']).resolve()==target['path']
+                except (OSError,ValueError,TypeError,sqlite3.Error,RuntimeUnavailable):pass
         opened = False
         try:
-            self.opener(thread_id)
-            opened = True
+            if verified:
+                self.opener(thread_id)
+                opened = True
         except (OSError,subprocess.SubprocessError):pass
         return {'state':'created', 'thread_id':thread_id, 'desktop_opened':opened, 'named':named,'project_verified':verified,'project_id':target['project_id'],'target_name':target['name'],
                 'message':'Chat created. Write your first message below.' if opened else

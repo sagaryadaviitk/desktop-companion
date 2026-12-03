@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Desktop chat bridge and isolated opt-in local assistant; native history stays read-only."""
+"""Desktop chat bridge with read-only native history."""
 
 import argparse
 from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import hashlib
 import ipaddress
 import json
@@ -31,26 +32,38 @@ from desktop_runtime import DesktopRuntime,queue_photo_message,photo_queue_suppo
 from approvals import ApprovalChanged, digest as approval_digest
 from computer_use import computer_use_snapshot
 from read_cache import ReadCache
+from response_assets import ResponseAssets, attached_raster_path
+from transcript import SessionTail, merge_tail, owner_tail, public_item
 from promotions import QueuePromotions
 from photos import PhotoStore, PhotoError
 from new_chat import NewChat,PERSONAL_WORKSPACE,prompt_title
 from configuration import load as load_configuration
 from system_status import read_record
 from media import MediaStore, byte_range
-from local_assistant import LocalAssistant, LocalError
-from local_settings import LocalSettings
 
 
 ROOT = Path(__file__).resolve().parent
 STATIC_FILES={'/':('index.html','text/html'),'/style.css':('style.css','text/css'),'/theme.css':('theme.css','text/css'),
-              '/local':('local.html','text/html'),'/local/':('local.html','text/html'),'/local.css':('local.css','text/css'),'/local.js':('local.js','text/javascript'),
               '/media':('media.html','text/html'),'/media/':('media.html','text/html'),'/media.css':('media.css','text/css'),
-              **{f'/{name}.js':(f'{name}.js','text/javascript') for name in ('app','markdown','refresh','attachments','updates','new_chat','appearance','status','queue','conversation','shell','approvals','media','local_entry')}}
-def web_build():
+              **{f'/{name}.js':(f'{name}.js','text/javascript') for name in ('app','markdown','refresh','attachments','updates','new_chat','appearance','status','queue','conversation','shell','approvals','media')}}
+WEB_NAMES=sorted({name for name,_ in STATIC_FILES.values()})
+
+
+@lru_cache(maxsize=1)
+def _web_digest(files):
     digest=hashlib.sha256()
-    for path in sorted((ROOT/'web').glob('*')):
-        if path.suffix in ('.js','.css','.html'):digest.update(path.name.encode()+path.read_bytes())
+    for path, _, _ in files:
+        digest.update(path.name.encode()+path.read_bytes())
     return digest.hexdigest()[:16]
+
+
+def web_build():
+    files=[]
+    for name in WEB_NAMES:
+        path=ROOT/'web'/name
+        info=path.stat()
+        files.append((path,info.st_mtime_ns,info.st_size))
+    return _web_digest(tuple(files))
 
 
 THREAD_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
@@ -149,13 +162,18 @@ class History:
         self.state = self.home / "state_5.sqlite"
         self.history = self.home / "thread_history_1.sqlite"
         self.photos = photos
+        self.session_tail = SessionTail(self.home)
+        self.summary_cache=ReadCache(capacity=1200)
         self.personal_workspaces=[Path(p).resolve() for p in (personal_workspaces if personal_workspaces is not None else [PERSONAL_WORKSPACE,ROOT/'.state/chat-workspace'])]
 
-    def catalog_revision(self,inbox):
+    def catalog_revision(self,inbox,journal=None):
         # SQLite commits touch either the DB or its WAL/journal. Include receipts
         # so another paired browser's Seen action invalidates the catalog too.
         values=[]
-        for path in (self.state,self.history,self.home/'queue_1.sqlite',inbox.path):
+        paths = [self.state, self.history, self.home/'queue_1.sqlite', inbox.path]
+        if journal is not None:
+            paths.append(journal.path)
+        for path in paths:
             for candidate in (path,Path(str(path)+'-wal'),Path(str(path)+'-journal')):
                 try:
                     info=candidate.stat();values.append((info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns))
@@ -214,6 +232,8 @@ class History:
                     matched_depth=len(path.parts)
                     project_keys.append("project:"+identifier)
             project_keys=list(dict.fromkeys(project_keys))
+            if len(project_keys)>1:
+                project_keys=[]  # The folder is known, but it cannot identify one of several projects.
         workspace_key = "folder:"+hashlib.sha256((row["cwd"] or "").encode()).hexdigest()[:24]
         project_keys=project_keys or (['personal'] if personal else [workspace_key])
         return {
@@ -227,7 +247,7 @@ class History:
             "project_key": project_keys[0],"project_keys":project_keys,
         }
 
-    def list_threads(self, include_archived=False, include_children=False):
+    def list_threads(self, include_archived=False, include_children=False, journal=None, limit=None):
         with readonly_db(self.state) as connection:
             roots=self._project_roots(connection)
             metadata=self._thread_metadata_columns(connection)
@@ -238,20 +258,35 @@ class History:
                 + "ORDER BY COALESCE(recency_at_ms,updated_at_ms,updated_at*1000) DESC,id DESC"
             ).fetchall()
             rows=[row for row in rows if self._thread_kind(row)!='internal' and (include_children or self._thread_kind(row)=='main')]
+            if limit is not None:
+                rows=rows[:limit]
             receipts={}
             if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_read_receipts'").fetchone():
                 published='last_published_turn' if any(column['name']=='last_published_turn' for column in connection.execute('PRAGMA table_info(thread_read_receipts)')) else 'NULL AS last_published_turn'
                 receipts={row['thread_id']:(row['first_unread_turn'] is not None,row['last_published_turn']) for row in connection.execute('SELECT thread_id,first_unread_turn,'+published+' FROM thread_read_receipts')}
         with readonly_db(self.history) as connection:
+            connection.execute('BEGIN')
             statuses = {row["thread_id"]: {"turn_id":row['turn_id'],"status":row["status"],"started_at":row["started_at"],"completed_at":row["completed_at"]} for row in connection.execute(
                 "SELECT t.thread_id,t.turn_id,t.status,t.started_at,t.completed_at FROM thread_turns t "
                 "JOIN (SELECT thread_id,MAX(rollout_ordinal) AS latest FROM thread_turns GROUP BY thread_id) l "
                 "ON l.thread_id=t.thread_id AND l.latest=t.rollout_ordinal")}
-            summaries=self.message_summaries(connection,[row['id'] for row in rows])
+            identifiers=[row['id'] for row in rows]
+            if any(c[1]=='updated_at_ordinal' for c in connection.execute('PRAGMA table_info(thread_items)')):
+                summaries={}
+                for ident in identifiers:
+                    version=connection.execute('SELECT MAX(updated_at_ordinal) FROM thread_items WHERE thread_id=?',(ident,)).fetchone()[0]
+                    summaries[ident]=self.summary_cache.get((ident,version),lambda:self.message_summaries(connection,[ident])[ident],ttl=60)
+            else:
+                summaries=self.message_summaries(connection,identifiers)
             questions=self.questions_by_thread(connection,[row['id'] for row in rows])
+            scope=''
+            ids=()
+            if limit is not None:
+                ids=tuple(identifiers)
+                scope=' AND thread_id IN ('+','.join('?' for _ in ids)+')'
             activity={row['thread_id']:row['latest'] for row in connection.execute(
                 "SELECT thread_id,MAX(MAX(COALESCE(created_at_ms,0),COALESCE(started_at_ms,0),COALESCE(completed_at_ms,0))) AS latest "
-                "FROM thread_items WHERE item_type IN ('userMessage','agentMessage','steeringUserMessage','commandExecution','mcpToolCall','fileChange','webSearch','plan','collabAgentToolCall','subAgentActivity') GROUP BY thread_id")}
+                "FROM thread_items WHERE item_type IN ('userMessage','agentMessage','steeringUserMessage','commandExecution','mcpToolCall','fileChange','webSearch','plan','collabAgentToolCall','subAgentActivity')"+scope+" GROUP BY thread_id",ids)}
         queued={}
         if (self.home/'queue_1.sqlite').exists():
             with readonly_db(self.home/'queue_1.sqlite') as connection:
@@ -266,7 +301,15 @@ class History:
             # A desktop read receipt for an older published turn cannot clear a new reply.
             value['desktop_unread']=True if receipt and receipt[0] else False if receipt and receipt[1] and receipt[1]==(value['last_recorded_turn'] or {}).get('turn_id') else None
             value['model']=redact(row['model'] or '')
-            value['question_count']=len(questions[row['id']])
+            pending = questions[row['id']]
+            if journal is not None and pending:
+                pending = journal.question_status(row['id'], pending)
+            unanswered = [q['id'] for q in pending if q['delivery'] == 'unanswered']
+            if unanswered and row['id'] in queued:
+                desktop_queue = queued_question_answers(self.pending_instructions(row['id']))
+                unanswered = [qid for qid in unanswered if qid not in desktop_queue]
+            value['unanswered_question_ids'] = unanswered
+            value['question_count'] = len(value['unanswered_question_ids'])
             turn=value['last_recorded_turn'] or {}
             value['last_activity_at']=max(row['recency_at_ms'] or 0,value['updated_at'],activity.get(row['id']) or 0,queued.get(row['id']) or 0,(turn.get('started_at') or 0)*1000,(turn.get('completed_at') or 0)*1000)
             result.append(value)
@@ -275,11 +318,18 @@ class History:
     @staticmethod
     def public_text(kind, value):
         if not isinstance(value,dict):return ''
+        if kind=='steeringUserMessage':
+            if value.get('status') != 'accepted':return ''
+            kind='userMessage';value={**value,'content':value.get('input') or []}
         if kind=='userMessage':
-            if is_scheduled_input(value):return ''
+            if not isinstance(value.get('content'),list) or is_scheduled_input(value):return ''
             text='\n'.join(part.get('text','') for part in value.get('content',[]) if isinstance(part,dict) and part.get('type')=='text' and isinstance(part.get('text'),str))
             text=visible_user_text(text)
-        else:text=value.get('text','')
+        else:
+            text=value.get('text','')
+            if isinstance(text,str) and value.get('phase')=='commentary' and re.fullmatch(
+                    r'\s*::browser-complete\{title="(?:[^"\\]|\\.)*"\}\s*',text):
+                return ''
         if not isinstance(text,str) or text.strip().startswith(('<external_codex_apps_open_page>','# AGENTS.md instructions')):return ''
         return redact(text)
 
@@ -288,7 +338,7 @@ class History:
         for identifier in identifiers:
             summary={'preview':'','preview_role':None,'message_revision':None,'last_message_at':None}
             # Match the existing paginated reader's indexed thread/ordinal access path.
-            for kind,where in [('latest',"item_type IN ('agentMessage','userMessage')"),('assistant',"item_type='agentMessage'")]:
+            for kind,where in [('latest',"item_type IN ('agentMessage','userMessage','steeringUserMessage')"),('assistant',"item_type='agentMessage'")]:
                 # Skip hidden triggers rather than blanking the last real preview.
                 with closing(connection.execute('SELECT item_id,item_type,item_json,rollout_ordinal,created_at_ms FROM thread_items WHERE thread_id=? AND '+where+' ORDER BY rollout_ordinal DESC',(identifier,))) as cursor:
                     for row in cursor:
@@ -334,6 +384,13 @@ class History:
             result[identifier]=pending_questions(rows,redact)
         return result
 
+    def is_archived(self, thread_id):
+        with readonly_db(self.state) as db:
+            row = db.execute("SELECT archived FROM threads WHERE id=?", (thread_id,)).fetchone()
+        if row is None:
+            raise KeyError(thread_id)
+        return bool(row["archived"])
+
     def read_thread(self, thread_id, before=None):
         if not THREAD_ID.fullmatch(thread_id):
             raise KeyError(thread_id)
@@ -342,9 +399,11 @@ class History:
         with readonly_db(self.state) as connection:
             roots=self._project_roots(connection)
             metadata=self._thread_metadata_columns(connection)
-            effort='reasoning_effort' if any(column['name']=='reasoning_effort' for column in connection.execute('PRAGMA table_info(threads)')) else 'NULL AS reasoning_effort'
+            columns={column['name'] for column in connection.execute('PRAGMA table_info(threads)')}
+            effort='reasoning_effort' if 'reasoning_effort' in columns else 'NULL AS reasoning_effort'
+            rollout='rollout_path' if 'rollout_path' in columns else 'NULL AS rollout_path'
             row = connection.execute(
-                "SELECT id,name,title,cwd,updated_at,updated_at_ms,is_pinned,archived,agent_path,project_id,model,git_branch,"+effort+","+metadata+" FROM threads "
+                "SELECT id,name,title,cwd,updated_at,updated_at_ms,is_pinned,archived,agent_path,project_id,model,git_branch,"+effort+","+rollout+","+metadata+" FROM threads "
                 "WHERE id=?", (thread_id,)
             ).fetchone()
         if row is None:
@@ -358,16 +417,19 @@ class History:
             ).fetchone()
             # Only public conversation messages. Never expose reasoning, tools or raw logs.
             rows = connection.execute(
-                "SELECT item_id,item_type,item_json,created_at_ms,started_at_ms,completed_at_ms,rollout_ordinal "
-                "FROM thread_items WHERE thread_id=? AND item_type IN ('userMessage','agentMessage') "
+                "SELECT item_id,item_type,CASE WHEN item_type='imageGeneration' THEN '{}' ELSE item_json END AS item_json,created_at_ms,started_at_ms,completed_at_ms,rollout_ordinal "
+                "FROM thread_items WHERE thread_id=? AND (item_type IN ('userMessage','agentMessage') OR (item_type='imageGeneration' AND json_valid(item_json) AND json_extract(item_json,'$.status')='completed') "
+                "OR (item_type='steeringUserMessage' AND CASE WHEN json_valid(item_json) THEN json_extract(item_json,'$.status') END='accepted')) "
                 + ("AND rollout_ordinal<? " if before is not None else "") +
                 "ORDER BY rollout_ordinal DESC LIMIT 121", (thread_id,before) if before is not None else (thread_id,)
             ).fetchall()
-            activity_rows = connection.execute(
-                "SELECT item_id,item_type,item_json,created_at_ms,started_at_ms,completed_at_ms,rollout_ordinal "
-                "FROM thread_items WHERE thread_id=? AND item_type IN ('commandExecution','mcpToolCall','fileChange','webSearch','plan','collabAgentToolCall','subAgentActivity') "
-                "ORDER BY rollout_ordinal DESC LIMIT 100",(thread_id,)
-            ).fetchall()
+            # Patches and plans have independent windows. Routine commands cannot evict them.
+            activity_rows = []
+            if before is None:
+                for item_type, window in (('fileChange',100),('plan',1)):
+                    activity_rows.extend(connection.execute(
+                        'SELECT item_type,item_json,created_at_ms FROM thread_items WHERE thread_id=? AND item_type=? '
+                        'ORDER BY rollout_ordinal DESC LIMIT ?', (thread_id,item_type,window)))
             summary=self.message_summaries(connection,[thread_id])[thread_id]
             questions=self.questions_by_thread(connection,[thread_id])[thread_id]
         has_older = len(rows) > 120
@@ -379,29 +441,39 @@ class History:
             except (ValueError, TypeError):
                 continue
             if not isinstance(value,dict):continue
-            if item["item_type"] == "userMessage":
-                if is_scheduled_input(value):continue
-                content = value.get("content", [])
-                photos=[photo for part in content if isinstance(part,dict) and self.photos for photo in [self.photos.for_input(part,thread_id)] if photo]
-                text = "\n".join(part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") == "text")
-                text = visible_user_text(text)
-                role = "user"
-            else:
-                text = value.get("text", "")
-                role = "assistant"
-                photos=[]
-            if not text.strip() and not photos:
-                continue
-            # Do not present injected app context as a person's instruction.
-            if text.strip().startswith(("<external_codex_apps_open_page>", "# AGENTS.md instructions")):
-                continue
-            messages.append({
-                "id": item["item_id"], "role": role, "phase": value.get("phase", ""),
-                "text": redact(text), "ordinal": item["rollout_ordinal"],
-                "photos":photos,
-                "client_id":value.get("clientId") if role=="user" and isinstance(value.get("clientId"),str) else None,
-                "timestamp": item["created_at_ms"] or item["started_at_ms"] or item["completed_at_ms"],
-            })
+            kind=item['item_type']
+            stamp=item['created_at_ms'] or item['started_at_ms'] or item['completed_at_ms']
+            message=public_item({**value,'type':kind,'id':item['item_id']},stamp,self.public_text)
+            if kind=='imageGeneration' and THREAD_ID.fullmatch(item['item_id']):
+                target='/api/response/'+thread_id+'/generated/'+item['item_id']
+                message={'id':item['item_id'],'role':'assistant','phase':'','timestamp':stamp,'client_id':None,
+                         'text':'![Generated image]('+target+')'}
+            photos=[]
+            content=value.get('content')
+            if kind=='userMessage' and isinstance(content,list) and not is_scheduled_input(value):
+                # A hidden context record must not reappear as a photo-only chat message.
+                if message is None and any(isinstance(part,dict) and part.get('type')=='text' and str(part.get('text') or '').strip()
+                                           for part in content):
+                    continue
+                for index,part in enumerate(content):
+                    if not isinstance(part,dict):continue
+                    photo=self.photos.for_input(part,thread_id) if self.photos else None
+                    if not photo and part.get('type')=='image' and index<128 and THREAD_ID.fullmatch(item['item_id']):
+                        data=part.get('image_url') or part.get('url')
+                        if isinstance(data,str) and data.startswith('data:image/'):
+                            photo={'name':'Attached image','url':f"/api/response/{thread_id}/input/{item['item_id']}/{index}"}
+                    if not photo and part.get('type')=='localImage' and index<128 and THREAD_ID.fullmatch(item['item_id']) and attached_raster_path(part.get('path')):
+                        photo={'name':'Attached image','url':f"/api/response/{thread_id}/input/{item['item_id']}/{index}"}
+                    if photo:photos.append(photo)
+            if message is None:
+                if not photos:continue
+                message={'id':item['item_id'],'role':'user','phase':'','text':'','timestamp':stamp,
+                         'client_id':value.get('clientId'),'photos':[]}
+            message.update(photos=photos,ordinal=item['rollout_ordinal'])
+            messages.append(message)
+        messages=sorted({m['id']:m for m in messages}.values(),key=lambda m:m['ordinal'])
+        if before is None:
+            merge_tail(messages,self.session_tail.messages(row['rollout_path'],thread_id,self.public_text))
         thread["messages"] = messages
         thread.update(summary)
         thread["next_before"] = rows[-1]["rollout_ordinal"] if has_older and rows else None
@@ -419,76 +491,10 @@ class History:
         thread["activity"],thread["plans"],thread["changes"]=self.public_activity(activity_rows)
         return thread
 
-    def local_fork_snapshot(self, thread_id):
-        """Read completed public text for an independent local copy.
-
-        Each item belongs to its nearest preceding native turn ordinal. Turn
-        state and selected items are read in one transaction, so an active or
-        failed turn cannot enter the copy through a separate status check.
-        No photo resolver, activity reader, native control, or provider is used.
-        """
-        if not isinstance(thread_id, str) or not THREAD_ID.fullmatch(thread_id):
-            raise KeyError(thread_id)
-        with readonly_db(self.state) as connection:
-            row = connection.execute('SELECT name,title FROM threads WHERE id=?', (thread_id,)).fetchone()
-        if row is None:
-            raise KeyError(thread_id)
-        title = redact(row['name'] or row['title'] or 'Untitled chat')[:300]
-        with readonly_db(self.history) as connection:
-            connection.execute('BEGIN')
-            turn = connection.execute('SELECT turn_id,status,started_at,completed_at,rollout_ordinal FROM thread_turns '
-                                      'WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1', (thread_id,)).fetchone()
-            omitted_incomplete = connection.execute('SELECT 1 FROM thread_turns WHERE thread_id=? '
-                                                     "AND (status IS NULL OR status<>'completed') LIMIT 1", (thread_id,)).fetchone() is not None
-            rows = connection.execute('''
-                SELECT i.item_type,i.item_json,i.rollout_ordinal
-                FROM thread_items i
-                WHERE i.thread_id=? AND i.item_type IN ('userMessage','agentMessage')
-                  AND (SELECT t.status FROM thread_turns t
-                       WHERE t.thread_id=i.thread_id AND t.rollout_ordinal<=i.rollout_ordinal
-                       ORDER BY t.rollout_ordinal DESC LIMIT 1)='completed'
-                ORDER BY i.rollout_ordinal DESC LIMIT 121
-            ''', (thread_id,)).fetchall()
-        older = len(rows) > 120
-        rows = rows[:120]
-        messages = []
-        for item in reversed(rows):
-            try:
-                value = json.loads(item['item_json'])
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(value, dict):
-                continue
-            if item['item_type'] == 'userMessage':
-                if is_scheduled_input(value):
-                    continue
-                parts = value.get('content', [])
-                if not isinstance(parts, list):
-                    continue
-                text = '\n'.join(part['text'] for part in parts if isinstance(part, dict)
-                                 and part.get('type') == 'text' and isinstance(part.get('text'), str))
-                text = visible_user_text(text)
-                role = 'user'
-            else:
-                text = value.get('text')
-                role = 'assistant'
-            if not isinstance(text, str) or not text.strip():
-                continue
-            if text.lstrip().startswith(('<external_codex_apps_open_page>', '# AGENTS.md instructions')):
-                continue
-            messages.append({'role': role, 'phase': value.get('phase', ''),
-                             'text': redact(text), 'ordinal': item['rollout_ordinal'], 'status': 'completed'})
-        return {'id': thread_id, 'title': title, 'messages': messages,
-                'last_recorded_turn': dict(turn) if turn else None,
-                'fork_completed_only': True,
-                'fork_omitted_incomplete': omitted_incomplete,
-                'next_before': rows[-1]['rollout_ordinal'] if older and rows else None}
-
     @staticmethod
     def public_activity(rows):
         """Allowlist recorded activity metadata; never return commands, arguments, logs or reasoning."""
-        labels={"commandExecution":"Command","mcpToolCall":"Connected tool","fileChange":"File edit","webSearch":"Web search","plan":"Plan","collabAgentToolCall":"Agent collaboration","subAgentActivity":"Subagent activity"}
-        activity=[];plans=[];changes=[];seen_paths=set();patch_budget=300000
+        plans=[];changes=[];seen_paths=set();patch_budget=300000
         for row in rows:
             try:value=json.loads(row["item_json"])
             except (ValueError,TypeError):continue
@@ -496,7 +502,6 @@ class History:
             kind=row["item_type"]
             status=value.get("status","")
             if status not in ("completed","failed","inProgress","declined","interrupted","pending"):status="recorded"
-            activity.append({"id":row["item_id"],"kind":kind,"label":labels[kind],"status":status,"timestamp":row["completed_at_ms"] or row["started_at_ms"] or row["created_at_ms"]})
             if kind=="plan" and isinstance(value.get("text"),str):
                 plans.append({"text":redact(value["text"]),"timestamp":row["created_at_ms"]})
             if kind=="fileChange" and isinstance(value.get("changes"),list):
@@ -508,7 +513,13 @@ class History:
                     diff=redact(change.get("diff") if isinstance(change.get("diff"),str) else "")
                     limit=min(24000,patch_budget);patch_budget-=min(len(diff),limit)
                     changes.append({"path":redact(path),"diff":diff[:limit],"truncated":len(diff)>limit,"status":status})
-        return activity,plans,changes
+        return [],plans,changes  # Retain the activity field for older clients.
+
+    def queue_contains(self, thread_id, queue_id):
+        path=self.home/'queue_1.sqlite'
+        if not path.exists():return None
+        with readonly_db(path) as db:
+            return db.execute('SELECT 1 FROM queued_items WHERE thread_id=? AND id=?',(thread_id,queue_id)).fetchone() is not None
 
     def pending_instructions(self, thread_id):
         path = self.home / "queue_1.sqlite"
@@ -531,7 +542,7 @@ class History:
             text,photos,supported=self.queued_content(content,thread_id)
             plain=isinstance(client,str) and bool(THREAD_ID.fullmatch(client)) and supported and bool(text.strip() or photos) and len(text)<=8000
             answers=question_replies(text)
-            pending.append({"id": row["id"], "text": redact(text)[:8000], "timestamp": row["created_at_ms"],
+            pending.append({"id": row["id"], "client_id": client if isinstance(client,str) and THREAD_ID.fullmatch(client) else None, "text": redact(text)[:8000], "timestamp": row["created_at_ms"],
                             'photos':photos,'attachment_count':sum(1 for part in content if isinstance(part,dict) and part.get('type') in ('image','localImage')),'revision':hashlib.sha256(row['payload_json'].encode()).hexdigest(),'can_steer':plain,
                             'can_edit':plain and len(answers)<=1 and redact(text)==text,'can_delete':plain,'controls_reason':'' if plain else 'This message includes content that needs the Mac app.',
                             'editable_text':redact(answers[0]['answer'] if len(answers)==1 else text)[:8000],
@@ -657,15 +668,45 @@ class CommandJournal:
                 raise ValueError('This command ID was already used for a different instruction.')
             return json.loads(row[1]) if row else None
 
-    def forget_deleted_answer(self, queue_id):
-        # Only a confirmed deletion of its exact queue entry permits a new reply.
-        with self.lock, closing(sqlite3.connect(self.path)) as connection, connection:
-            for identity,raw in connection.execute("SELECT id,result FROM commands WHERE id LIKE 'answer-%'").fetchall():
-                result=json.loads(raw)
-                if result.get('state')=='queued' and result.get('queue_item_id')==queue_id:
-                    connection.execute('DELETE FROM commands WHERE id=?',(identity,))
+    def question_status(self, thread_id, questions, queue_contains=None):
+        """Project exact, durable answer receipts onto the current desktop questions."""
+        if not questions:
+            return []
+        visible = []
+        # One read snapshot per chat. The committed unknown receipt remains visible
+        # while desktop delivery is in flight, without waiting on the writer lock.
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute('BEGIN')
+            for question in questions:
+                key = answer_identity(thread_id, question)
+                row = db.execute('SELECT result FROM commands WHERE id=?', (key,)).fetchone()
+                result = json.loads(row[0]) if row else {}
+                state = result.get('state')
+                if state in ('sent', 'steered'):
+                    continue
+                delivery = question['delivery']
+                if state=='queued' and delivery!='queued' and queue_contains and result.get('queue_item_id'):
+                    if queue_contains(thread_id,result['queue_item_id']) is False:
+                        state='unknown'
+                if state and delivery != 'queued':
+                    delivery = state
+                visible.append({**question, 'delivery': delivery})
+        return visible
 
-    def execute(self, command_id, payload, action):
+    @staticmethod
+    def reconcile_queue_answer(connection, queue_id, result):
+        state = result.get('state')
+        if state not in ('deleted', 'steered','sent'):
+            return
+        match = """id LIKE 'answer-%' AND json_extract(result, '$.state')='queued'
+                   AND json_extract(result, '$.queue_item_id')=?"""
+        if state == 'deleted':
+            connection.execute('DELETE FROM commands WHERE ' + match, (queue_id,))
+        else:
+            connection.execute('UPDATE commands SET result=? WHERE ' + match,
+                               (json.dumps(result), queue_id))
+
+    def execute(self, command_id, payload, action, *, reconcile_queue_id=None):
         fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         with self.lock, closing(sqlite3.connect(self.path)) as connection, connection:
             row = connection.execute("SELECT fingerprint,result FROM commands WHERE id=?", (command_id,)).fetchone()
@@ -685,6 +726,8 @@ class CommandJournal:
                 except ControlError as error:
                     result = {"state": "unknown" if error.uncertain else "rejected", "message": str(error)}
                     if error.retryable and not error.uncertain:result['retryable']=True
+                if reconcile_queue_id is not None:
+                    self.reconcile_queue_answer(connection, reconcile_queue_id, result)
                 connection.execute("UPDATE commands SET result=? WHERE id=?", (json.dumps(result), command_id))
                 connection.commit()
                 return result
@@ -708,7 +751,7 @@ class CompanionServer(ThreadingHTTPServer):
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
-    def __init__(self, address, history, bridge, journal, access=None, remote=False, settings=None, gateway_port=None, inbox=None, account=None, runtime=None,photos=None,new_chat=None,media=None,read_cache=None,local_assistant=None,local_error=None):
+    def __init__(self, address, history, bridge, journal, access=None, remote=False, settings=None, gateway_port=None, inbox=None, account=None, runtime=None,photos=None,new_chat=None,media=None,read_cache=None):
         if remote and (access is None or settings is None):
             raise ValueError("The remote gateway requires authentication and explicit origin settings.")
         self.history = history
@@ -726,9 +769,8 @@ class CompanionServer(ThreadingHTTPServer):
         self.read_executor = ThreadPoolExecutor(max_workers=4,thread_name_prefix='companion-read')
         self.photos=photos
         self.new_chat=new_chat
+        self.responses=ResponseAssets(journal.path.resolve().with_name('response-assets.sqlite'),history)
         self.media=media or MediaStore(journal.path.parent/'media')
-        self.local_assistant=local_assistant
-        self.local_error=local_error or 'Local chats are unavailable in this read-only viewer.'
         self.slots = threading.BoundedSemaphore(32)
         super().__init__(address, Handler)
 
@@ -763,25 +805,44 @@ class Handler(BaseHTTPRequestHandler):
         if result.get('state')!='created' or 'message' not in payload:return result
         result=dict(result);thread_id=result['thread_id'];photos=payload.get('photos',[])
         prior=self.server.journal.lookup('initial-'+payload['command_id'])
-        if prior:return {**result,'delivery':prior}
+        if prior:
+            if prior.get('state') in ('sent','queued'):
+                result['project_verified']=True
+                if not result.get('desktop_opened'):
+                    opened=self.server.journal.lookup('open-created-'+payload['command_id'])
+                    if opened:result['desktop_opened']=opened['state']=='opened'
+            return {**result,'delivery':prior}
         try:verified=self.server.new_chat.verify_target(thread_id,payload['target_id'])
         except (OSError,sqlite3.Error,RuntimeUnavailable):
             return {**result,'delivery':{'state':'pending','message':'Chat created. Waiting to verify its saved project; your question has not been sent.'}}
         if not verified:
             return {**result,'delivery':{'state':'blocked','message':'The selected project could not be verified. Open this chat and check its project before sending.'}}
+        if result.get('project_verified') is False and not result.get('desktop_opened'):
+            def open_verified():
+                try:self.server.new_chat.opener(thread_id)
+                except (OSError,subprocess.SubprocessError) as error:
+                    raise ControlError('Open this chat on your Mac to start its queued question.',uncertain=True) from error
+                return {'state':'opened'}
+            opened=self.server.journal.execute('open-created-'+payload['command_id'],{'thread_id':thread_id},open_verified)
+            result['desktop_opened']=opened['state']=='opened'
         result['project_verified']=True
         try:paths=self.server.photos.bind_draft(photos,'draft:'+payload['draft_id'],thread_id,owner) if photos else []
         except (PhotoError,OSError,sqlite3.Error):
             return {**result,'delivery':{'state':'blocked','message':'Chat created, but a draft photo is no longer available. Open this chat and attach the photo again; your question has not been sent.'}}
         live=self.server.runtime.capabilities(thread_id) if self.server.runtime else {}
-        if not live.get('send_now'):
+        direct=bool(live.get('send_now'))
+        if not direct and not payload.get('queue_if_offline'):
             return {**result,'delivery':{'state':'pending','message':'Chat created. Waiting for its desktop connection; your question and photos are kept.'}}
         message=payload['message'].strip() or 'Photo attached.'
         canonical={'thread_id':thread_id,'message':message,'photos':photos}
         def start():
             try:
                 if photos:self.server.photos.submit(photos)
-                return self.server.runtime.send_now(thread_id,message,photos=paths) if paths else self.server.runtime.send_now(thread_id,message)
+                if direct:
+                    return self.server.runtime.send_now(thread_id,message,photos=paths) if paths else self.server.runtime.send_now(thread_id,message)
+                receipt=self.server.bridge.send(thread_id,message,photos=paths) if paths else self.server.bridge.send(thread_id,message)
+                receipt['message']='First message queued on your Mac.' if result.get('desktop_opened') else 'First message queued. Open this chat on your Mac to start it.'
+                return receipt
             except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
         delivery=self.server.journal.execute('initial-'+payload['command_id'],canonical,start)
         return {**result,'delivery':delivery}
@@ -815,7 +876,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        if not any(key.lower()=="content-security-policy" for key,_ in extra_headers or []):self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if self.server.remote:
             self.send_header("Strict-Transport-Security", "max-age=86400")
         if not any(key.lower() == 'set-cookie' for key, _ in extra_headers or []):
@@ -941,30 +1002,36 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path in static:
                 filename, mime = static[parsed.path]
                 data=(ROOT/'web'/filename).read_bytes()
-                if filename in ('index.html','media.html','local.html'):data=data.replace(b'__BUILD__',web_build().encode())
+                if filename in ('index.html','media.html'):data=data.replace(b'__BUILD__',web_build().encode())
                 return self.reply(200,data,mime)
             session = self.session()
             if parsed.path == "/api/auth/status":
-                return self.reply(200, {"remote": self.server.remote, "authenticated": bool(session) if self.server.remote else True})
+                ready=bool(session) if self.server.remote else True
+                auth={'remote':self.server.remote,'authenticated':ready}
+                if ready:
+                    auth.update(csrf=session['csrf'] if session else self.server.csrf,draft_scope=session['id'] if session else 'mac')
+                return self.reply(200,auth)
             if self.server.remote and not session:
                 return self.reply(401, {"error": "Pair this browser before viewing conversations.", "auth_required": True})
-            if parsed.path.startswith('/api/local/'):
-                assistant=self.server.local_assistant
-                if parsed.path=='/api/local/status':
-                    return self.reply(200,assistant.status() if assistant else {'enabled':False,'ready':False,'models':[],'skills':[],'api_profiles':[],'workspaces':[],'busy':False,'error':self.server.local_error})
-                if not assistant:
-                    if parsed.path=='/api/local/chats':return self.reply(200,{'chats':[]})
-                    return self.reply(409,{'error':self.server.local_error})
-                if parsed.path=='/api/local/chats':return self.reply(200,assistant.chats())
-                if parsed.path=='/api/local/fork-preview':
-                    identities=parse_qs(parsed.query).get('source_chat_id',[])
-                    if len(identities)!=1:raise LocalError('Choose one desktop chat to preview.')
-                    return self.reply(200,assistant.fork_preview(self.server.history.local_fork_snapshot(identities[0])))
-                if parsed.path=='/api/local/chat':
-                    identities=parse_qs(parsed.query).get('id',[])
-                    if len(identities)!=1:raise LocalError('Choose one local chat.')
-                    return self.reply(200,assistant.detail(identities[0]))
-                return self.reply(404,{'error':'Unknown local route.'})
+            if parsed.path.startswith('/api/response/'):
+                match=re.fullmatch(r'/api/response/([A-Za-z0-9_-]{1,100})/(shared|input|generated|output)/([A-Za-z0-9_-]{1,1000})(?:/([0-9]{1,3}))?',parsed.path)
+                if not match:return self.reply(404,{'error':'Response unavailable.'})
+                try:body,mime=self.server.responses.read(*match.groups()[:3],int(match[4] or 0))
+                except (KeyError,ValueError,OSError,sqlite3.Error):return self.reply(404,{'error':'Response unavailable.'})
+                headers=[]
+                if mime=='image/svg+xml':
+                    headers.append(('Content-Security-Policy',"sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"))
+                if mime=='text/html':
+                    headers.append(('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
+                if mime.startswith(('audio/','video/')):
+                    headers.append(('Accept-Ranges','bytes'))
+                    requested=self.headers.get('Range')
+                    if requested:
+                        try:first,last=byte_range(requested,len(body))
+                        except ValueError:return self.reply(416,b'',mime,extra_headers=[('Content-Range',f'bytes */{len(body)}')])
+                        headers.append(('Content-Range',f'bytes {first}-{last}/{len(body)}'))
+                        return self.reply(206,body[first:last+1],mime,extra_headers=headers)
+                return self.reply(200,body,mime,extra_headers=headers)
             if parsed.path == '/api/media':
                 return self.reply(200, {'items': self.server.media.catalog()})
             if parsed.path.startswith('/api/media/'):
@@ -995,7 +1062,7 @@ class Handler(BaseHTTPRequestHandler):
                     def read_execution(identifier):
                         return self.server.reads.get(('execution',identifier),lambda:self.server.runtime.execution_state(identifier),ttl=.75)
                     execution=dict(zip(candidates,self.server.read_executor.map(read_execution,candidates)))
-                return self.reply(200, {"build":web_build(),"execution":execution,"mode": "remote" if self.server.remote else "local_preview", "remote_access": self.server.remote, "public_origin": origin, "phone_setup_available": bool(self.server.access) and not self.server.remote, "control": self.server.bridge.availability(), "csrf": session["csrf"] if session else self.server.csrf, "power":cached_power_state(), "computer_use":computer_use_snapshot(ROOT/'.state'/'computer-use-check.json'), **account, "snapshot_at": int(time.time() * 1000)})
+                return self.reply(200, {"build":web_build(),"execution":execution,"mode": "remote" if self.server.remote else "local_preview", "remote_access": self.server.remote, "public_origin": origin, "phone_setup_available": bool(self.server.access) and not self.server.remote, "control": self.server.bridge.availability(), "draft_scope": session["id"] if session else "mac", "csrf": session["csrf"] if session else self.server.csrf, "power":cached_power_state(), "computer_use":computer_use_snapshot(ROOT/'.state'/'computer-use-check.json'), **account, "snapshot_at": int(time.time() * 1000)})
             if parsed.path=='/api/components':
                 from control import read_snapshot
                 snapshot=self.server.reads.get('control',lambda:read_snapshot(ROOT),ttl=1)
@@ -1005,16 +1072,29 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/remote/status" and not self.server.remote:
                 return self.reply(200, {"gateway_port": self.server.gateway_port, "gateway_version": 1, "authentication_required": True, "public_origin": self.server.settings.origin() if self.server.settings else None})
             if parsed.path == "/api/chats":
-                before=self.server.history.catalog_revision(self.server.inbox)
-                if self.headers.get('If-None-Match')=='"'+before+'"':
+                limit_arg=parse_qs(parsed.query).get('limit')
+                limit=None
+                if limit_arg:
+                    if len(limit_arg)!=1 or not re.fullmatch(r'[1-9][0-9]{0,2}',limit_arg[0]):raise ValueError('Invalid catalog limit.')
+                    limit=int(limit_arg[0])
+                before=self.server.history.catalog_revision(self.server.inbox,self.server.journal)
+                tag=self.headers.get('If-None-Match')
+                if limit is None and tag=='"'+before+'"':
                     return self.reply(304,b'',"text/plain",extra_headers=[('ETag','"'+before+'"')])
-                chats=self.server.history.list_threads(include_archived=True,include_children=True)
-                chats=self.server.inbox.decorate(chats)
+                options={'include_archived':limit is None,'include_children':limit is None,'journal':self.server.journal}
+                if limit is not None:options['limit']=limit+1
+                chats=self.server.history.list_threads(**options)
+                more=limit is not None and len(chats)>limit
+                chats=self.server.inbox.decorate(chats[:limit])
                 projects=self.server.history.list_projects(chats)
-                after=self.server.history.catalog_revision(self.server.inbox)
-                # If a write raced the snapshot, don't tag it as the newer data.
-                revision=after if before==after else None
-                return self.reply(200, {"chats":chats,"projects":projects,"revision":revision,"scope":"Local desktop history; cloud-only chats and other hosts are not included."},extra_headers=[('ETag','"'+revision+'"')] if revision else [])
+                if limit is None:
+                    after=self.server.history.catalog_revision(self.server.inbox,self.server.journal)
+                    revision=after if before==after else None
+                else:
+                    # Fingerprint the visible page. Unrelated WAL writes do not force a full download.
+                    revision=hashlib.sha256(json.dumps([limit,chats,projects,more],sort_keys=True).encode()).hexdigest()
+                    if tag=='"'+revision+'"':return self.reply(304,b'',"text/plain",extra_headers=[('ETag','"'+revision+'"')])
+                return self.reply(200,{"chats":chats,"projects":projects,"revision":revision,"has_more":more,"scope":"Local desktop history; cloud-only chats and other hosts are not included."},extra_headers=[('ETag','"'+revision+'"')] if revision else [])
             if parsed.path == '/api/chat-targets':
                 available=bool(self.server.new_chat and self.server.bridge.availability()['available'])
                 targets=self.server.new_chat.targets() if available else []
@@ -1026,6 +1106,14 @@ class Handler(BaseHTTPRequestHandler):
                 result=self.server.journal.lookup(identity)
                 if not result or result.get('state')!='created':return self.reply(200,{'state':'unknown','message':'Check Recent for the previous chat before starting another.'})
                 return self.reply(200,{**result,'delivery':self.server.journal.lookup('initial-'+identity)})
+            if parsed.path == '/api/chat/connection':
+                identifier = parse_qs(parsed.query).get('id', [''])[0]
+                if not THREAD_ID.fullmatch(identifier):
+                    raise ValueError('Invalid chat ID.')
+                runtime = self.server.runtime
+                if not runtime or not self.server.bridge.availability()['available']:
+                    return self.reply(200, {'connected': False, 'stage': 'unavailable'})
+                return self.reply(200, runtime.connection(identifier))
             if parsed.path == "/api/chat":
                 query = parse_qs(parsed.query)
                 thread_id = query.get("id", [""])[0]
@@ -1033,13 +1121,22 @@ class Handler(BaseHTTPRequestHandler):
                 if cursor is not None and not re.fullmatch(r"[1-9][0-9]{0,18}",cursor):
                     raise ValueError("Invalid history cursor.")
                 value = self.server.history.read_thread(thread_id,before=int(cursor) if cursor is not None else None)
+                value['responses']=self.server.responses.listing(thread_id) if cursor is None else []
                 value['queue_recovery']=self.server.runtime.queue_recovery(thread_id,redact) if self.server.runtime and hasattr(self.server.runtime,'queue_recovery') else []
-                for question in value['questions']:
-                    attempt=self.server.journal.lookup(answer_identity(thread_id,question))
-                    if attempt and question['delivery']!='queued':
-                        question['delivery']=attempt['state']
+                value['questions'] = self.server.journal.question_status(thread_id, value['questions'], self.server.history.queue_contains)
                 value["control"] = self.server.bridge.describe(thread_id)
-                value['control']['live']=self.server.runtime.capabilities(thread_id) if self.server.runtime and value['control']['available'] and not value['archived'] else {'steer':False,'model_selection':False,'reason':SharedRuntime.REASON}
+                value['control']['queue_and_open']=bool(self.server.new_chat and value['control']['available'])
+                runtime=self.server.runtime
+                if runtime and value['control']['available'] and not value['archived']:
+                    if cursor is None and isinstance(runtime, DesktopRuntime):
+                        def read_messages(turns):
+                            merge_tail(value['messages'],owner_tail(turns,self.server.history.public_text))
+                        live=runtime.capabilities(thread_id,on_transcript=read_messages)
+                    else:
+                        live=runtime.capabilities(thread_id)
+                else:
+                    live={'steer':False,'model_selection':False,'reason':SharedRuntime.REASON}
+                value['control']['live']=live
                 active_questions=value['control']['live'].get('execution',{}).get('async_question_ids')
                 if isinstance(active_questions,list):value['questions']=[q for q in value['questions'] if q['id'] in active_questions]
                 for approval in value['control']['live'].get('execution',{}).get('approvals',[]):
@@ -1047,6 +1144,7 @@ class Handler(BaseHTTPRequestHandler):
                     if attempt:approval['response_state']=attempt['state'];approval['response_message']=attempt['message']
                 if value["archived"]:
                     value["control"]={"available":False,"reason":"Archived conversation. Restore it in the desktop app before queueing a follow-up."}
+                value['responses']+=self.server.responses.output_links(thread_id,value['messages'])
                 # Revalidate live controls on every read, but avoid re-sending an unchanged transcript.
                 witness={**value};witness.pop('snapshot_at',None)
                 control={**value['control']};live={**control.get('live',{})};execution={**live.get('execution',{})}
@@ -1056,8 +1154,6 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get('If-None-Match')==revision:return self.reply(304,b'',"text/plain",extra_headers=headers)
                 return self.reply(200, value,extra_headers=headers)
             return self.reply(404, {"error": "Not found."})
-        except LocalError as error:
-            return self.reply(400,{'error':str(error)})
         except KeyError:
             return self.reply(404, {"error": "Chat not found."})
         except (ValueError,TypeError):
@@ -1089,15 +1185,20 @@ class Handler(BaseHTTPRequestHandler):
             client_build=self.headers.get('X-Companion-UI')
             if client_build and client_build!=web_build():
                 return self.reply(409,{'error':'Companion was updated. Reload this tab before sending. Your instruction has not been submitted.','update_required':True})
-            if self.path.startswith('/api/local/'):
-                if not self.server.local_assistant:return self.reply(409,{'error':'Local chats are unavailable in this viewer.'})
-                payload=self.read_payload()
-                if self.path=='/api/local/chats':return self.reply(200,self.server.local_assistant.create(payload))
-                if self.path=='/api/local/fork':
-                    return self.reply(200,self.server.local_assistant.fork(payload,lambda:self.server.history.local_fork_snapshot(payload.get('source_chat_id'))))
-                if self.path=='/api/local/message':return self.reply(202,self.server.local_assistant.send(payload))
-                if self.path=='/api/local/archive':return self.reply(200,self.server.local_assistant.archive(payload))
-                return self.reply(404,{'error':'Unknown local route.'})
+            if self.path == '/api/chat/stop':
+                payload = self.read_payload()
+                if set(payload) != {'thread_id', 'turn_id'} or any(
+                    not isinstance(value, str) or not THREAD_ID.fullmatch(value) for value in payload.values()
+                ):
+                    raise ValueError('Choose a specific chat and reply to stop.')
+                thread_id, turn_id = payload['thread_id'], payload['turn_id']
+                if (not self.server.runtime or not self.server.bridge.availability()['available']
+                        or self.server.history.is_archived(thread_id)):
+                    return self.reply(409, {'error': 'Stop is unavailable in this viewer.'})
+                receipt = 'stop-' + hashlib.sha256(f'{thread_id}/{turn_id}'.encode()).hexdigest()
+                result = self.server.journal.execute(receipt, {'operation': 'stop', **payload},
+                                                     lambda: self.server.runtime.stop_turn(thread_id, turn_id))
+                return self.reply(200 if result['state'] in ('stopped', 'requested', 'changed') else 409, result)
             if self.path=='/api/chat/connect':
                 payload=self.read_payload();thread=self.server.history.read_thread(payload['thread_id'])
                 if thread['archived'] or not self.server.new_chat or not self.server.bridge.availability()['available']:
@@ -1114,7 +1215,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.server.new_chat or not self.server.bridge.availability()['available']:
                     return self.reply(409,{'error':'New chat is unavailable in this viewer.'})
                 payload=self.read_payload()
-                if set(payload)-{'command_id','target_id','title','message','photos','draft_id'}:raise ValueError('Unexpected creation fields.')
+                if set(payload)-{'command_id','target_id','title','message','photos','draft_id','queue_if_offline'}:raise ValueError('Unexpected creation fields.')
+                if 'queue_if_offline' in payload and ('message' not in payload or not isinstance(payload['queue_if_offline'],bool)):raise ValueError('Invalid first message delivery option.')
                 identity=payload.get('command_id');target_id=payload.get('target_id');title=payload.get('title','')
                 if not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',identity) or not isinstance(target_id,str):
                     raise ValueError('Invalid creation request.')
@@ -1130,6 +1232,7 @@ class Handler(BaseHTTPRequestHandler):
                         if previous is None:self.server.photos.resolve(photos,'draft:'+draft_id,owner)
                     title=prompt_title(redact(message),bool(photos))
                     canonical.update(title=title,message=message,photos=photos,draft_id=draft_id,owner=owner)
+                    if payload.get('queue_if_offline'):canonical['queue_if_offline']=True
                 def create_chat():
                     try:return self.server.new_chat.create(target_id,title)
                     except ValueError as error:raise ControlError(str(error)) from error
@@ -1262,16 +1365,18 @@ class Handler(BaseHTTPRequestHandler):
                     except KeyError:raise ControlError('This message is no longer queued. Refresh the chat.')
                     except QueueNotClaimed as error:raise ControlError(str(error),retryable=True) from error
                     except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
-                result=self.server.journal.execute(request_id,{'operation':self.path,**payload},change_queue)
-                if result['state']=='deleted':self.server.journal.forget_deleted_answer(identity)
+                result=self.server.journal.execute(request_id,{'operation':self.path,**payload},change_queue,reconcile_queue_id=identity)
                 return self.reply(200 if result['state'] in ('updated','deleted') else 409,result)
-            if self.path == '/api/queue/steer':
+            if self.path in ('/api/queue/steer','/api/queue/send'):
                 payload=self.read_payload();thread=self.server.history.read_thread(payload['thread_id']);identity=payload.get('queue_id');revision=payload.get('revision');expected=payload.get('expected_turn_id')
                 if not isinstance(identity,str) or not THREAD_ID.fullmatch(identity) or not isinstance(revision,str) or not re.fullmatch(r'[a-f0-9]{64}',revision):raise ValueError('Invalid queued message.')
                 if not self.server.runtime or not hasattr(self.server.runtime,'promote_queued') or thread['archived'] or not self.server.bridge.availability()['available']:
                     return self.reply(409,{'error':'Live queue promotion is unavailable for this chat.'})
                 turn=thread.get('last_recorded_turn') or {}
-                if not isinstance(expected,str) or not THREAD_ID.fullmatch(expected):raise ValueError('Refresh to obtain the live active turn.')
+                if self.path.endswith('/send'):
+                    expected=None
+                elif not isinstance(expected,str) or not THREAD_ID.fullmatch(expected):
+                    raise ValueError('Refresh to obtain the live active turn.')
                 request_id='promote-'+hashlib.sha256((thread['id']+identity+revision).encode()).hexdigest()
                 canonical={'thread_id':thread['id'],'queue_id':identity,'revision':revision}
                 def promote():
@@ -1282,8 +1387,8 @@ class Handler(BaseHTTPRequestHandler):
                     except KeyError:raise ControlError('This message is no longer queued. Check the conversation.')
                     except QueueNotClaimed as error:raise ControlError(str(error),retryable=True) from error
                     except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
-                result=self.server.journal.execute(request_id,canonical,promote)
-                return self.reply(200 if result['state']=='steered' else 409,result)
+                result=self.server.journal.execute(request_id,canonical,promote,reconcile_queue_id=identity)
+                return self.reply(200 if result['state'] in ('sent','steered') else 409,result)
             if self.path == '/api/queue/recovery/dismiss':
                 payload=self.read_payload();thread=self.server.history.read_thread(payload['thread_id']);identity=payload.get('queue_id')
                 if not isinstance(identity,str) or not THREAD_ID.fullmatch(identity):raise ValueError('Invalid recovery item.')
@@ -1305,7 +1410,7 @@ class Handler(BaseHTTPRequestHandler):
                     except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
                 result=self.server.journal.execute(identity,payload,update_model)
                 return self.reply(200 if result['state']=='updated' else 409,result)
-            if self.path != "/api/command":
+            if self.path not in ("/api/command", "/api/command/receipt"):
                 return self.reply(404, {"error": "Not found."})
             payload = self.read_payload()
             thread_id = payload["thread_id"]
@@ -1322,17 +1427,23 @@ class Handler(BaseHTTPRequestHandler):
             # Recover an exact durable acknowledgement before checking mutable turn/photo state.
             # A lost HTTP response must not turn a previously accepted send into a fresh send.
             previous=self.server.journal.lookup(command_id,payload)
+            if self.path == '/api/command/receipt':
+                self._invalidate_reads = False
+                return self.reply(200, previous or {'state': 'missing', 'message': 'No receipt yet. Send again to submit the same request.'})
             if previous and not (previous.get('state')=='rejected' and previous.get('retryable') is True):
                 return self.reply(200 if previous['state'] in ('queued','steered','sent') else 409,previous)
             photo_paths=self.server.photos.resolve(photo_ids,thread_id,session['id'] if session else 'local') if photo_ids else []
             message=message.strip() or 'Photo attached.'
-            thread=self.server.history.read_thread(thread_id)
-            if thread["archived"]:
-                return self.reply(409,{"state":"rejected","message":"Restore this archived chat in the desktop app before queueing instructions."})
             mode=payload.get('mode','queue')
-            if mode not in ('queue','steer','send'):raise ValueError('Invalid instruction mode.')
+            if mode not in ('queue','steer','send','queue_and_open'):raise ValueError('Invalid instruction mode.')
+            if mode in ('queue','queue_and_open'):
+                archived=self.server.history.is_archived(thread_id)
+            else:
+                thread=self.server.history.read_thread(thread_id)
+                archived=thread['archived']
+            if archived:
+                return self.reply(409,{"state":"rejected","message":"Restore this archived chat in the desktop app before queueing instructions."})
             if mode=='steer':
-                turn=thread.get('last_recorded_turn') or {}
                 if not self.server.runtime or not self.server.bridge.availability()['available']:
                     return self.reply(409,{'error':SharedRuntime.REASON})
                 expected=payload.get('expected_turn_id')
@@ -1352,7 +1463,18 @@ class Handler(BaseHTTPRequestHandler):
                 def action():
                     try:return self.server.runtime.send_now(thread_id,message,photos=photo_paths) if photo_paths else self.server.runtime.send_now(thread_id,message)
                     except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
-            else:action=lambda:self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
+            else:
+                if mode=='queue_and_open' and not self.server.new_chat:
+                    return self.reply(409,{'error':'Opening this chat on your Mac is unavailable.'})
+                def action():
+                    receipt=self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
+                    if mode=='queue_and_open':
+                        receipt['desktop_opened']=False
+                        try:self.server.new_chat.opener(thread_id)
+                        except (OSError,subprocess.SubprocessError):
+                            receipt['message']='Queued on your Mac. Open this chat there to start the message.'
+                        else:receipt.update(desktop_opened=True,message='Queued on your Mac. This chat will pick it up when ready.')
+                    return receipt
             if photo_ids:
                 original_action=action
                 def action():
@@ -1361,8 +1483,6 @@ class Handler(BaseHTTPRequestHandler):
                     return original_action()
             result = self.server.journal.execute(command_id, payload, action)
             return self.reply(200 if result["state"] in ("queued","steered","sent") else 409, result)
-        except LocalError as error:
-            return self.reply(400,{'error':str(error)})
         except PhotoError as error:
             return self.reply(400,{'error':str(error)})
         except KeyError:
@@ -1396,15 +1516,8 @@ def main():
     new_chat=NewChat(args.codex_home,PERSONAL_WORKSPACE)
     account.snapshot()
     reads = ReadCache()
-    local=None;local_error='Local chats are unavailable in this read-only viewer.'
-    if not args.read_only and bridge.home==bridge.active_home:
-        try:
-            if LocalSettings(ROOT).load()['enabled']:local=LocalAssistant(ROOT,redact=redact)
-            else:local_error='Local assistant is disabled. Follow LOCAL_ASSISTANT.md to enable it on this Mac.'
-        except (ValueError,TypeError,AttributeError,OSError,sqlite3.Error):
-            local_error='Local assistant settings or storage need repair on this Mac. Existing desktop chats remain available.'
-    gateway = CompanionServer(("127.0.0.1", args.remote_port), history, bridge, journal, access=access, remote=True, settings=settings, inbox=inbox, account=account, runtime=runtime,photos=photos,new_chat=new_chat,read_cache=reads,local_assistant=local,local_error=local_error)
-    server = CompanionServer(("127.0.0.1", args.port), history, bridge, journal, access=access, settings=settings, gateway_port=gateway.server_port, inbox=inbox, account=account, runtime=runtime,photos=photos,new_chat=new_chat,read_cache=reads,local_assistant=local,local_error=local_error)
+    gateway = CompanionServer(("127.0.0.1", args.remote_port), history, bridge, journal, access=access, remote=True, settings=settings, inbox=inbox, account=account, runtime=runtime,photos=photos,new_chat=new_chat,read_cache=reads)
+    server = CompanionServer(("127.0.0.1", args.port), history, bridge, journal, access=access, settings=settings, gateway_port=gateway.server_port, inbox=inbox, account=account, runtime=runtime,photos=photos,new_chat=new_chat,read_cache=reads)
     worker = threading.Thread(target=gateway.serve_forever, daemon=True)
     worker.start()
     print(f"Desktop Companion: http://127.0.0.1:{server.server_port}", flush=True)
@@ -1414,7 +1527,6 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        if local:local.close()
         server.server_close()
         gateway.shutdown()
         gateway.server_close()

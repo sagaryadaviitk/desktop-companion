@@ -1,6 +1,6 @@
 # Desktop Companion
 
-Browse the desktop app’s local projects, chats, history, and recorded progress from a paired phone browser. Send text/photos, answer questions and live approvals, and choose a model through the running Mac. Steer uses the existing desktop owner, matching the Mac composer’s active-chat behavior. No Slack or Telegram integration is required.
+Browse the desktop app’s local projects, chats, history, and recorded progress from a paired phone browser. Send text/photos, answer questions and live approvals, and choose a model through the running Mac. Steer is available when the Mac exposes a writable owner for the active turn. On the standard desktop build tested December 3, mobile Send uses the queue. A follow-up can take several seconds to start. Stop and Steer require a writable connection to the running reply.
 
 For a new installation, start with [SETUP.md](SETUP.md) and the [compatibility and acceptance checklist](COMPATIBILITY.md). Each Mac has independent settings, history, pairing, and tunnel access. A clean source copy starts locally only.
 
@@ -8,7 +8,7 @@ For an existing installation, follow [After pulling an update](#after-pulling-an
 
 ## Responsive updates and recovery
 
-An open conversation checks for changes every 750 ms while working or awaiting delivery, and every 3 seconds while idle. These are polling intervals after a completed read, not a delivery-latency guarantee. The workspace checks every 5 seconds, or every 15 seconds inside a conversation. Hidden/offline views pause and resume with a fresh check. Failed reads use capped exponential backoff with equal jitter (up to 30 seconds), honoring bounded server `Retry-After` guidance. Sends, approvals and uncertain commands are never automatically replayed.
+An open conversation checks for changes every 750 ms while working or awaiting delivery, and every second while idle on the shared desktop server (3 seconds on the legacy connection). These are polling intervals after a completed read, not a delivery-latency guarantee. The workspace checks every 5 seconds, or every 15 seconds inside a conversation. Hidden/offline views pause and resume with a fresh check. Failed reads use capped exponential backoff with equal jitter (up to 30 seconds), honoring bounded server `Retry-After` guidance. Sends, approvals and uncertain commands are never automatically replayed.
 
 Connection interruptions preserve the last conversation and unsent draft. Sending remains disabled until fresh controls are available. GET requests time out after 8 seconds; media-library refreshes are bounded and coalesced without interrupting the playing cut.
 
@@ -18,7 +18,7 @@ Use the [changed-file update table](#after-pulling-an-update) to apply a release
 
 ### Chat connection and large activity snapshots
 
-**Connect this chat to desktop** opens the selected chat once and waits up to 15 seconds for fresh owner confirmation, showing **Connecting…** while waiting. Opening the desktop window alone is not a connection acknowledgement. Switching chats or signing out cancels the confirmation; a failed or uncertain open is never automatically replayed.
+**Sync with Mac** opens the selected chat once and waits up to 15 seconds for fresh owner confirmation, showing **Syncing with Mac…** while waiting. After one confirmed connection, explicitly selecting another chat in the same phone tab opens that chat on the Mac once if needed. Reloading the page or signing out clears this preference. Background polling never opens chats. Switching chats or signing out cancels the confirmation; a failed or uncertain open is never automatically replayed.
 
 A verified, resumed desktop owner is connected even if its activity snapshot is too large or temporarily unreadable. The button disappears in that case, while activity is explicitly unknown. Queue and verified model controls remain available; Send, Steer and live approvals still require their existing fresh state checks. Oversized activity observations retain the 32 MiB frame limit and use a bounded, per-owner 30-second cooldown to avoid repeatedly serializing a huge history. This cooldown never substitutes for action preflight. This fix needs a web-service restart and a browser update; no native rebuild or tunnel restart is needed.
 
@@ -30,16 +30,15 @@ This Python adapter update requires `python3 service.py restart-web`; no native 
 
 ## Install on a second Mac
 
-The source is in the **private** repository [sagaryadaviitk/desktop-companion](https://github.com/sagaryadaviitk/desktop-companion). The owner must grant your GitHub account access before cloning. Each Mac runs independently; Git shares code, not chats, sign-ins, settings, pairing, or credentials.
+Download a tagged build from [GitHub Releases](https://github.com/sagaryadaviitk/desktop-companion/releases). The repository is public. Each Mac keeps its own chats, sign-in, settings, pairing and tunnel credentials.
 
-1. Follow [prerequisites and interpreter selection](SETUP.md#prerequisites) first. You need a compatible, signed-in desktop app with local history, Python **3.11+**, Git/GitHub CLI and Apple command-line tools for the native app. Raycast is optional; Finder can open `~/Applications/Desktop Companion.app`. There are no pip dependencies or separate OpenAI API keys for the desktop bridge. Node **24** is only for JavaScript tests.
-2. In the terminal where you selected `COMPANION_PYTHON`, authenticate with the account granted repository access and choose a permanent source location:
+1. Follow [prerequisites and interpreter selection](SETUP.md#prerequisites) first. You need a compatible, signed-in desktop app with local history, Python **3.11+**, Git/GitHub CLI and Apple command-line tools for the native app. Raycast is optional; Finder can open `~/Applications/Desktop Companion.app`. The default desktop bridge uses the Python standard library. The optional shared-server connection uses a pinned WebSocket client. Node **24** is only for JavaScript tests.
+2. In the terminal where you selected `COMPANION_PYTHON`, choose a permanent source location.
 
 ```sh
-gh auth login
-mkdir -p ~/Developer
-cd ~/Developer
-gh repo clone sagaryadaviitk/desktop-companion
+mkdir -p ~/Projects
+cd ~/Projects
+git clone --branch v2026.12.03-rc.4 https://github.com/sagaryadaviitk/desktop-companion.git
 cd desktop-companion
 "$COMPANION_PYTHON" manage.py doctor
 "$COMPANION_PYTHON" manage.py setup
@@ -63,20 +62,19 @@ The installation flag records operator intent, not an IT exception. Keep the sou
 
 ### Feature scope of a default clone
 
-`main` contains the desktop-chat companion, private media review and the optional Exo local assistant. Exo needs its own [installation and model/API configuration](LOCAL_ASSISTANT.md); it is disabled by default. Desktop-browser viewing/control is currently in **draft [PR #15](https://github.com/sagaryadaviitk/desktop-companion/pull/15)**, outside `main`. It requires a separate, coordinated desktop-app relaunch and real compatibility checks before release. Do not enable a debugger, switch the installed checkout to that branch, or treat passing CI as browser delivery proof just to finish basic setup.
+The project includes desktop chats and private media review. Desktop-browser viewing/control is currently in **draft [PR #15](https://github.com/sagaryadaviitk/desktop-companion/pull/15)**, outside `main`. It requires a separate, coordinated desktop-app relaunch and real compatibility checks before release. Do not enable a debugger, switch the installed checkout to that branch, or treat passing CI as browser delivery proof just to finish basic setup.
 
 ## After pulling an update
 
 These Git commands apply to cloned repositories. For a source ZIP, follow [the bundle upgrade guidance](SETUP.md#update-validate-and-export). Use the permanent source folder already installed on **that Mac**. First run `git status --short`; if it reports changes, preserve that work before switching branches or pulling. Select the same supported `COMPANION_PYTHON` as in [SETUP.md](SETUP.md#prerequisites) in each new terminal. Append `--without-app` to doctor when the native app was skipped. Then:
 
 ```sh
-git fetch origin
-git switch main
-git pull --ff-only
+git fetch origin tag v2026.12.03-rc.4
+git merge --ff-only v2026.12.03-rc.4
 git log -1 --oneline
 "$COMPANION_PYTHON" manage.py doctor
-"$COMPANION_PYTHON" -m unittest discover -p 'test_*.py' -q
-node --test test_*.cjs
+"$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py' -q
+node --test tests/test_*.cjs
 ```
 
 Apply only the action required by the changed files or the release note below. Avoid a full-system restart for every pull: it closes established phone-tunnel connections.
@@ -132,7 +130,19 @@ Then open `https://YOUR-PHONE-HOSTNAME/media?item=episode-pilot-v2`. The command
 
 Media responses are streamed with byte ranges for seeking, carry private/no-store headers, and are reauthenticated on every request. Signing out or revoking a browser prevents subsequent media reads. It cannot erase bytes already downloaded to that browser. Keep browser pairing, TLS, and origin checks enabled when extending these routes.
 
-Assistant tool images are not conversation attachments in this viewer. To share a selected image in chat, publish a private snapshot with `media.py /absolute/path/image.jpg --image-only --id review-image-a --title "Review image A"`, then include the returned `/api/media/.../poster?v=...` URL in a Markdown image in the assistant's visible reply. Only same-origin registered media posters and submitted Companion photos render inline; remote URLs and raw local paths never auto-load. Image-only snapshots stay outside the video library. They use the existing pairing and revocation checks, not public hosting.
+### Images, reports and desktop previews
+
+Open a chat on a paired phone to see its generated images, attached photos, and linked files. Shared reports open as interactive HTML. A saved browser screenshot is omitted. A desktop browser attachment with an actual HTTPS destination can open the original site on your phone.
+
+To attach a self-contained local HTML report or another supported file, run this in the installed Companion folder. The optional preview URL connects an existing laptop link in the chat to the same snapshot on mobile. For a touch-friendly report, include a device-width viewport and controls sized for a finger. Companion serves the authored HTML and preserves its layout.
+
+```sh
+"$COMPANION_PYTHON" manage.py share-response --chat "$CHAT_ID" \
+  --file "/absolute/path/to/report.html" \
+  --preview-url "http://127.0.0.1:8000/report.html"
+```
+
+The returned link opens through the configured phone gateway. The Mac keeps the selected file in its private response store, up to 32 MiB per file. HTML can use inline styles, scripts, and embedded images. Package its local dependencies inside the report for portable interaction. PDFs, office files, images, audio and video are also supported. Use Media review for larger videos. External images in Markdown have a tap-to-open link.
 
 Open **Raycast → Desktop Companion** for the native control app. It shows the web server, desktop connection, tunnel, battery/lid state, unattended settings, pairing-code history, and browser sessions. It can start/restart the service even if the dashboard is unavailable. Closing the control app leaves the background service running.
 
@@ -146,36 +156,36 @@ On the phone:
 
 - **Recent** sorts by the latest recorded action in each chat. Unread badges never reorder the list. Search and project/folder filters include all available local chats; archived and subagent chats have separate filters.
 - Home cards use consistent neutral surfaces. A blue dot/edge means **unread**, a green badge means **Working**, and gray means **Idle**. Project/folder chips keep their own muted colors. A remembered selection never colors a Home card.
-- Open a chat for Conversation, Activity, Changes, and Details. Earlier messages load with explicit pagination. Recorded activity is allowlisted metadata; arbitrary tool output and reasoning are excluded.
+- Conversation shows messages and their files. Changes appears when the Mac recorded a file patch. Details contains the saved plan and any previous queue versions. Earlier messages load on request.
 - **New chat** at the bottom right starts with your question and optional pasted/chosen photos. Pick a saved project/folder or Personal chat, then press **Start chat**. The initial name comes from the question; a photo-only chat starts as “Photo question.” The desktop’s model and permission defaults apply.
-- The project picker uses the current project when opening a new draft. It cannot silently fall back to Personal if that project is unavailable. Existing drafts keep their selected destination. Native project and folder assignment are verified before the first question can run.
+- The project picker uses the current project when opening a new draft. It cannot silently fall back to Personal if that project is unavailable. Existing drafts keep their selected destination. The Mac project and folder are verified before delivery. Start chat opens that conversation and delivers its first question through live controls or its native queue. Acknowledged questions do not reappear as drafts.
 - **Chat options → Rename chat** updates the saved desktop name. The same menu offers **New chat in this project** and **Copy chat link**; copied phone links still require a paired browser.
 - Paste a photo directly into the message box, or use **+ → Paste photo / Choose photos**. Preview/remove attachments before sending. Up to three photos are supported.
-- An idle connected chat offers **Send**; a working connected chat offers **Queue** and **Steer**. Steer submits once through the existing desktop owner. A fresh preflight rejects an already-changed turn. If the native owner resolves a rollover during delivery, Companion records its actual successful turn acknowledgement instead of treating delivery as failure or retrying. An existing shared channel with an atomic expected-turn API remains preferred when available. No second daemon or automatic queue fallback is created.
-- Queued messages show photo counts/previews with **Steer now**, **Edit**, and **Delete** for supported text and Companion photos. Editing keeps the same entry/client identity, position and photos. Deletion has a review step. Requests check the displayed revision and re-read native contents before mutation; lost acknowledgements are never automatically replayed. Edit/delete preserve the last observed version under collapsed **Previous queue versions**, where **Copy to draft** restores text/photos without sending. Replacing an existing draft asks first. Confirmed backups older than seven days are removed during a later queue change; uncertain recovery stays until reviewed. Unsupported attachments still require the Mac.
+- An idle connected chat offers **Send**; a working connected chat offers **Queue** and **Steer**. Steer submits once through the existing desktop owner. A fresh preflight rejects an already-changed turn. If the native owner resolves a rollover during delivery, Companion records its actual successful turn acknowledgement instead of treating delivery as failure or retrying. An existing shared channel with an atomic expected-turn API remains preferred when available. The mobile composer offers Send via Mac queue when direct control is offline. It queues once and opens the selected chat. Steer requires a connected active turn.
+- Queued messages show photo counts/previews with **Send now** on idle chats or **Steer now** on active chats, plus **Edit** and **Delete** for supported text and Companion photos. Editing keeps the same entry/client identity, position and photos. Deletion has a review step. Requests check the displayed revision and re-read native contents before mutation; lost acknowledgements are never automatically replayed. Edit/delete preserve the last observed version under **Details → Previous queue versions**, where **Copy to draft** restores text/photos without sending. Replacing an existing draft asks first. Confirmed backups older than seven days are removed during a later queue change; uncertain recovery stays until reviewed. Unsupported attachments still require the Mac.
 - Native concurrency limit: queue update/delete have no atomic content precondition spanning the preflight and mutation. Two simultaneous Mac/phone edits can still race; avoid editing the same entry on both devices at once. Saved versions preserve what Companion observed, not an unseen intervening Mac edit. This is an optimistic native-API integration, not a transaction or CAS guarantee. Queue promotion first verifies and removes its original entry, then rechecks active state and steers the original client identity. If the turn ends after removal or delivery becomes uncertain, the saved recovery item remains for manual review and is never resent automatically.
 - A submitted message appears immediately with **Sending to your Mac**, then **Accepted by Mac · Syncing conversation** after verified Send/Steer acknowledgement. It merges into saved history only by the exact desktop client message ID. Queue entries stay in the queue panel; rejected or uncertain requests keep the draft. This feedback is local to the current browser tab and never sends another command. Only in-flight sends block Reload app; accepted receipts waiting for history in another chat do not.
-- **Working on your Mac…** appears at the end only for a recently confirmed active desktop turn. The open conversation refreshes independently (750 ms while working or syncing, 3 seconds when idle), with no overlapping polls and no reads while hidden. Conditional reads recheck live controls but omit unchanged transcript bodies.
-- Reopening a chat starts at the latest message and follows late photo/layout changes. Deliberately scrolling into history or loading earlier messages pauses following; **Latest messages ↓** resumes it.
+- **Working on your Mac…** appears at the end only for a recently confirmed active desktop turn. The open conversation refreshes independently (750 ms while working or syncing, 1 second when idle on the shared server, 3 seconds on the legacy connection), with no overlapping polls and no reads while hidden. Conditional reads recheck live controls but omit unchanged transcript bodies.
+- Opening a chat also checks the selected local session and its available desktop owner for newer public messages while the saved history index catches up. Accepted steering messages appear in the conversation. Reopening a chat starts at the latest message and follows late photo/layout changes. Deliberately scrolling into history or loading earlier messages pauses following; **Latest messages ↓** resumes it.
 - A confirmed send clears only the submitted text and photos. New text typed during the request remains. Photo acknowledgements compare normalized image bytes; an uncertain result keeps the draft and never automatically resends it.
 - **Questions for you → View & reply** shows saved asynchronous questions, choices, and a typed-answer field. Answers use Steer when connected and active, or Send when idle; disconnected answers explicitly queue. Questions are scoped to the latest in-progress desktop turn: completed, interrupted and superseded turns no longer contribute prompts or home badges. A fresh owner check clears saved-history lag and rejects late answers to closed prompts. Ordinary progress within the same active turn keeps unanswered questions. The panel closes when its final answer is accepted. Queued replies remain visible with the supported queue controls.
 - **Requests from your Mac → Review** displays live command, network, file-change, extra-permission and app/tool approvals, plus native runtime questions. The home list marks these chats **Needs response** and includes them in **To reply**. Review the command, working folder, complete patch or exact requested permissions before choosing a response. Conversation and turn scopes are explicit; no approval is automatic or queued as a follow-up message.
 - Approval responses go through the running desktop owner's existing request handler, with a fresh owner/request/content check, exact typed request ID, a persistent cross-browser duplicate journal and a subsequent check that the request cleared. This confirms desktop handling, not successful completion of the approved action. A lost acknowledgement locks that request against automatic replay. Opening/reloading the page never approves anything. The final answered request closes its panel automatically.
 - Secure macOS dialogs, passwords, sign-ins, verification challenges, execution-bound confirmations, unsupported forms, permanent grants/policy amendments, and approvals with hidden/incomplete details still need the Mac. Pending requests exposed by the owner are listed with that limitation. A macOS system dialog outside the owner's request stream cannot be mirrored by this adapter. Browser pairing grants access to this approval surface; revoke a paired browser if it is no longer trusted.
 - Model/effort choices apply to subsequent turns and are verified by readback. Permissions and global defaults are not changed.
-- For an older unloaded chat, **Connect this chat to desktop** opens that existing chat in the Mac app. This connects controls without starting inference.
+- For an older unloaded chat, **Sync with Mac** opens that existing chat in the Mac app. The Mac must confirm a live connection before Send or Steer becomes available. If the Mac refuses live control, the composer shows Queue and **Chat options → Open chat on Mac** opens the conversation.
 - Weekly allowance remaining stays inline beside Mac status. Tap it for reset time and freshness details. Unknown or stale usage is labeled accordingly.
 - **… → Appearance** offers Light, Dark, and System. System follows the viewing device. The choice is remembered per browser and updates other open tabs on the same origin. System fonts and local assets require no external font or theme service.
 - Dark mode follows the desktop reference: charcoal canvas, gray navigation/controls, soft white text, blue user bubbles and primary actions. Project/activity colors stay restrained. Questions use blue; amber and red indicate attention or failure. Translucent web materials are limited to navigation and floating controls; messages and forms stay opaque. Reduced transparency and increased contrast preferences remove those blur effects where supported.
 - Mac percentage turns yellow when plugged in without active charging, green with a lightning icon while charging, and red below 20%. Low battery takes precedence over the charging color. Weekly remaining allowance is green above 25%, yellow from 11–25%, and red at 10% or less. Stale readings use neutral colors.
 - **… → System status** shows a live system map, component-ready count, linked connection path, and supporting services. Tap any node for its current check, or expand **All component details**. Checks refresh every 15 seconds only while visible; unchanged checks keep the same node elements and focus. Interrupted checks are marked as last known. Recovery controls remain in the Raycast app on the Mac; an unreachable service cannot be restarted through its own web page.
-- Sign out is under **… → This browser**, separated from refresh. Signing out clears this browser’s in-memory drafts and access, while desktop work continues.
+- Sign out is under **… → This browser**, separated from refresh. Signing out clears this tab’s saved drafts and the browser’s access, while desktop work continues.
 
 ## Refresh, updates, and seen state
 
 Scheduler trigger instructions are omitted from the conversation and last-message preview; human messages and assistant reminders/results remain. The reader uses `user.heartbeat` provenance when present. The current history projection omits that metadata, so the fallback requires the complete scheduler envelope, scheduler fields, and absence of a human client receipt. Quoted/fenced examples and ordinary text mentioning heartbeat remain visible. This does not change the scheduler or its execution.
 
-Pull down inside the chat list or reader **when it is at the top** for a soft refresh that keeps drafts and selected photos. The **↻** header button works from any scroll position. In a normal browser tab, pulling from the header leaves the browser’s own refresh gesture intact. In an app saved to the **Home Screen**, pulling from the app header reloads the **entire page**, even when the reader is scrolled. It uses the same draft/photo confirmation and active-operation guards as Reload app, and keeps the current chat URL. The gesture says **Release to reload app**, distinct from the panel’s soft refresh. HTML and assets use `Cache-Control: no-store`, and assets include a build version; there is no offline service worker to retain an old interface. Soft refresh shows a spinner and completion tick; a full reload restarts the page and its connection screen. **… → This browser → Reload app** reloads the interface; it waits for active operations and asks before discarding unsent drafts or photos.
+Pull down inside the chat list or reader **when it is at the top** for a soft refresh that keeps drafts and selected photos. The **↻** header button works from any scroll position. In a normal browser tab, pulling from the header leaves the browser’s own refresh gesture intact. In an app saved to the **Home Screen**, pulling from the app header reloads the **entire page**, even when the reader is scrolled. It uses the same draft/photo confirmation and active-operation guards as Reload app, and keeps the current chat URL. The gesture says **Release to reload app**, distinct from the panel’s soft refresh. HTML and assets use `Cache-Control: no-store`, and assets include a build version; there is no offline service worker to retain an old interface. Soft refresh shows a spinner and completion tick; a full reload restarts the page and its connection screen. **… → This browser → Reload app** reloads the interface; it waits for active operations and asks for confirmation if you have unsent work.
 
 Optional vibration is requested only where the browser supports the standard API. iPhone Safari/WebKit does not support it, so Home Screen mode cannot promise native refresh haptics; see [Vibration API support](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/vibrate#browser_compatibility). Mobile headers and composers use solid backgrounds with safe-area spacing. The DC button and Projects & filters have larger touch targets, and photo uploads re-anchor the current text selection without stealing focus. Physical iPhone keyboard/caret rendering still requires a device check.
 
@@ -185,11 +195,11 @@ HTML stamps a frontend build into every asset URL. Visible polling, foregroundin
 
 Seen receipts refer to the exact revision displayed at the visible reader’s end. Hidden readers, older history, and open dialogs do not mark newer replies seen. Stale catalog responses cannot undo a same-revision read acknowledgement. Validation/persistence is serialized across paired browsers in Companion’s own store. The desktop databases are never modified.
 
-Working status comes from a bounded snapshot of the running desktop owner. A saved `inProgress` row alone cannot establish Working. An unavailable live status is shown as **Status unavailable**. Send/Steer use fresh live state, including the current turn ID; the runtime checks again immediately before delivery.
+Working status comes from a bounded snapshot of the running desktop owner. A fresh owner observation shows Working. When only the saved turn is available, the Working list labels it Last seen working. An unavailable live status is shown as **Status unavailable**. Send/Steer use fresh live state, including the current turn ID; the runtime checks again immediately before delivery.
 
 ## Running and recovery
 
-The core remains Python standard library plus the native Swift app; it adds no Python packages, cloud service, or resident model. Recovery runs in the existing supervisor. Photo RPC capability is checked lazily on first use using the installed CLI's read-only schema generator; a successful result is reused.
+The core uses the Python standard library and the native Swift app. The optional shared-server transport loads its pinned WebSocket client only when used. Recovery runs in the existing supervisor. Photo RPC capability is checked lazily on first use using the installed CLI's read-only schema generator; a successful result is reused.
 
 The supervisor checks both loopback listeners every ten seconds, with a two-second limit per request. Three consecutive failures restart only the web process through its existing bounded backoff; the tunnel and awake guard keep running. Health checks verify the child PID and detect a command stuck for two minutes without waiting for its journal lock. Uncertain command records survive the restart and are never automatically replayed. Runtime RPC deadlines include both pipe writes and reply reads, including large Unicode inputs.
 
@@ -197,7 +207,7 @@ Missing or inaccessible tunnel executables and missing local credentials use a r
 
 When upgrading to this combined startup, expiry, battery and recovery release, update the complete source, rebuild/reopen the native app, and perform one coordinated `service.py restart` while no command is pending. `restart-web` alone cannot load the new supervisor. Preserve the Mac's own state and configuration. The battery helper is enabled separately through **Unattended mode → Apply settings…**, using the standard macOS administrator prompt; pulling or merging code does not install it or change power settings.
 
-Python 3.11+ is required; the desktop bridge has no pip dependencies or separate OpenAI API keys. Optional Exo API profiles have their own authentication. Select `COMPANION_PYTHON` using [SETUP](SETUP.md#prerequisites) in each terminal. From this folder:
+Python 3.11+ is required; the legacy bridge uses the standard library. Shared desktop control uses one optional pinned WebSocket client. Select `COMPANION_PYTHON` using [SETUP](SETUP.md#prerequisites) in each terminal. From this folder:
 
 ```sh
 "$COMPANION_PYTHON" manage.py doctor
@@ -237,10 +247,6 @@ The helper runs independently of the control app and user service, including aft
 
 The OpenAI Locked Use component can be current and enabled while an automatic unlock is refused. OpenAI scopes unlock to active trusted Computer Use turns and pauses it after local keyboard/pointer input until a manual unlock. The recovery procedure is to unlock manually once, confirm Locked use is enabled, lock again, and start a fresh native-app test from the phone. Companion cannot override that authorization or promise that it will never require manual recovery. A 2026-10-21 check reproduced the refusal, then successfully read native Chrome after a manual unlock and a new user-confirmed lock. This is a bounded test, not continuous certification. See the [official Locked Use guide](https://learn.chatgpt.com/docs/computer-use#locked-use). Mac status shows the component and last check. Physical lid-close/mobile-data continuity and native desktop access must be checked separately on each Mac. Setup on a second Mac does not apply power or security settings automatically.
 
-## Independent local assistant
-
-**Local chats** in Companion’s sidebar, home screen and Mac control app opens the same Exo-backed history on Mac and phone. Use **Chat options → Fork & continue locally** on a desktop conversation to review a bounded copy of its completed visible text. The branch stays separate and does not replay earlier actions or alter the source chat. Local chats support light work, selected saved skills, read-only workspace files and authenticated API diagnostics. Codex’s native project name does not enforce an Exo provider, and these Companion chats do not appear in the native Codex or Exo browser chat lists. Configure Exo, skill roots and private API profiles independently on each Mac; this feature defaults to disabled. See [local setup, office authentication and limits](LOCAL_ASSISTANT.md).
-
 ## Architecture and safety boundaries
 
 - `companion.py`: HTTP routes and a version-specific read-only history adapter.
@@ -258,19 +264,19 @@ The loopback phone gateway requires a configured HTTPS origin, session authentic
 
 An optional [independent outage page](cloudflare_fallback/README.md) can explain a tunnel failure even when the Mac is unreachable. It replaces only failed HTML homepage requests and preserves HTTP 503. API traffic keeps its original route and is never replayed. The source bundle includes its dependency-free builder and tests. The certificate diagnostic can identify TLS inspection on a failing connection; that observation alone does not prove the inspection caused an outage or explain its onset. Keep certificate validation and network security software enabled, and ask IT to verify the approved Cloudflare Tunnel policy on port 7844 when fresh connections fail.
 
-Photo uploads are normalized to bounded JPEGs in the browser and decoded/re-encoded by macOS `sips`. Files live outside the web root with private permissions, session-owned draft access, authenticated reads, three-photo/4 MB message bounds, and a 128 MB store cap. Clipboard HTML/remote image URLs are never fetched as attachments. Ordinary composer drafts stay in browser memory and clear on full reload/sign-out. **… → Photo storage** lists this browser’s recoverable unsent photos and protected storage usage; removing a draft never removes submitted attachments. Unsubmitted drafts expire after seven days during a subsequent upload, recovering abandoned quota. Sent, queued and uncertain photos never expire automatically. The 128 MB bound remains deliberate: if protected attachments fill it, Companion reports the limitation rather than deleting referenced photos to make room. Submission rechecks and protects files under the photo-store lock before delivering a command.
+Photo uploads are normalized to bounded JPEGs in the browser and decoded/re-encoded by macOS `sips`. Files live outside the web root with private permissions, session-owned draft access, authenticated reads, three-photo/4 MB message bounds, and a 128 MB store cap. Clipboard HTML/remote image URLs are never fetched as attachments. Text drafts, references to uploaded photos, and submission identities survive a reload in the same paired tab. Signing out clears these drafts. After an interrupted send, **Check previous send** looks up the existing receipt. Only an explicit submission can send a message. **… → Photo storage** lists this browser’s recoverable unsent photos and protected storage usage; removing a draft never removes submitted attachments. Unsubmitted drafts expire after seven days during a subsequent upload, recovering abandoned quota. Sent, queued and uncertain photos never expire automatically. The 128 MB bound remains deliberate: if protected attachments fill it, Companion reports the limitation rather than deleting referenced photos to make room. Submission rechecks and protects files under the photo-store lock before delivering a command.
 
-New-chat photos have a separate browser-owned draft scope. They bind only to the verified created chat. Personal chats use `~/Library/Application Support/Desktop Companion/Chats`, outside the Scripts project. Legacy Personal workspaces are recognized without rewriting desktop databases or moving their files. Creation and first delivery have separate durable checkpoints: a connection retry reuses the created chat, and an uncertain first delivery is never automatically repeated. Reload recovery stores only an opaque request ID in session storage, not the question or photo contents.
+New-chat photos have a separate browser-owned draft scope. They bind only to the verified created chat. Personal chats use `~/Library/Application Support/Desktop Companion/Chats`, outside the Scripts project. Legacy Personal workspaces are recognized without rewriting desktop databases or moving their files. Creation and first delivery have separate durable checkpoints: a connection retry reuses the created chat, and an uncertain first delivery is never automatically repeated. Reload recovery retains the first question, selected project, uploaded-photo references, and original request identity in the paired tab. Opening a recovered request first checks its receipt.
 
 Commands are durably journaled. Accepted or uncertain submissions are never automatically replayed or silently changed from Steer to Queue. Queue edit/delete retain the last observed version for explicit recovery; their revision checks are optimistic and cannot lock simultaneous Mac edits. Promotion removes its original entry before steering, and incomplete promotions retain a reviewable recovery item. Question answers use native question IDs and the desktop’s answer envelope; native live request replies use the original typed RPC request ID.
 
-`--read-only` disables mutations, and an alternate `--codex-home` cannot mutate another active home. Cloud-only/other-host chats, secure macOS dialogs and unsupported approval forms, Stop, worktree controls, and non-photo files still require the desktop app. App updates may change local schemas/protocols; unsupported integration states fail visibly.
+`--read-only` disables mutations, and an alternate `--codex-home` cannot mutate another active home. Cloud-only/other-host chats, secure macOS dialogs and unsupported approval forms, Stop, worktree controls, and sending non-photo files still require the desktop app. App updates may change local schemas/protocols; unsupported integration states fail visibly.
 
 ## Validation
 
 ```sh
-"$COMPANION_PYTHON" -m unittest discover -p 'test_*.py'
-node --test test_*.cjs
+"$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py'
+node --test tests/test_*.cjs
 "$COMPANION_PYTHON" manage.py bundle --output Desktop-Companion-source.zip
 ```
 

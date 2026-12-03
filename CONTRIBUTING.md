@@ -1,6 +1,6 @@
 # Work on Desktop Companion from multiple Macs
 
-The private repository is the shared source of truth:
+Contributors share source through this public repository.
 [sagaryadaviitk/desktop-companion](https://github.com/sagaryadaviitk/desktop-companion).
 It contains the native Mac control app, mobile web app, Python bridge, tests, and setup documentation.
 
@@ -8,11 +8,10 @@ Each Mac runs independently. Source changes can be shared; active chats, desktop
 
 ## Set up the second Mac
 
-First obtain access to this private repository and follow [SETUP prerequisites](SETUP.md#prerequisites), including selecting `COMPANION_PYTHON` in this terminal. Sign in with the GitHub account granted access, then clone:
+Select `COMPANION_PYTHON` as described in the [setup prerequisites](SETUP.md#prerequisites), then clone the public source into a permanent folder.
 
 ```sh
-gh auth login
-gh repo clone sagaryadaviitk/desktop-companion
+git clone https://github.com/sagaryadaviitk/desktop-companion.git
 cd desktop-companion
 "$COMPANION_PYTHON" manage.py doctor
 "$COMPANION_PYTHON" manage.py setup
@@ -39,7 +38,7 @@ cd ../desktop-companion-theme
 Edit and test the change. For example, for a theme change:
 
 ```sh
-node --test test_appearance.cjs
+node --test tests/test_appearance.cjs
 git add web/theme.css
 git commit -m "Refine the chat theme"
 git push -u origin HEAD
@@ -57,11 +56,11 @@ git fetch origin
 git switch main
 git pull --ff-only
 "$COMPANION_PYTHON" manage.py doctor
-"$COMPANION_PYTHON" -m unittest discover -p 'test_*.py' -q
-node --test test_*.cjs
+"$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py' -q
+node --test tests/test_*.cjs
 ```
 
-Append `--without-app` to doctor for installations that skip the native control app. Node 24 is used by CI; Python 3.11 or newer is required. There are no Python package dependencies. Read the [release-specific action in README](README.md#one-time-upgrade-from-999f022-or-an-older-recovery-service), then use the commands appropriate to the files changed:
+Append `--without-app` to doctor for installations that skip the native control app. Node 24 is used by CI; Python 3.11 or newer is required. The default bridge uses the standard library. The optional shared transport uses a pinned WebSocket client. Read the [release-specific action in README](README.md#one-time-upgrade-from-999f022-or-an-older-recovery-service), then use the commands appropriate to the files changed:
 
 | Changed source | Apply locally |
 | --- | --- |
@@ -84,3 +83,19 @@ The native app's Appearance setting is local to that Mac, and web appearance is 
 Pull requests and pushes to `main` run Python tests on macOS with Python 3.11 and 3.14, JavaScript tests with Node 24, and one native compilation. CI uses fake desktop protocols and temporary stores; it does not need your desktop account, pairing records, tunnel credential, or running Companion service. It does not install the compiled app or deploy anything.
 
 Do not add real chat contents, screenshots, photos, tokens, `.state/`, or local configuration to reproduce a test. Add synthetic fixtures instead. Review `git diff --cached` before pushing. The ignore rules prevent ordinary staging of private/runtime files; they do not override an explicit `git add -f`.
+
+## Build a release
+
+Keep runtime entry points in the permanent installation folder. Put regression tests under `tests/` and update `distribution/files.txt` whenever a distributable path changes. CI builds a ZIP from the tested commit, verifies every file checksum, runs both test suites from the unpacked folder and compiles the native app there.
+
+For a release, use the reviewed Git tag. The following commands write an installable ZIP and the checksum users verify beside it. Run them from the repository with an existing release tag and a separate output directory.
+
+```sh
+release_tag=v2026.12.03-rc.4
+archive="desktop-companion-${release_tag}.zip"
+mkdir -p .state/exports
+"$COMPANION_PYTHON" manage.py bundle --release-tag "$release_tag" --output ".state/exports/$archive"
+(cd .state/exports && shasum -a 256 "$archive" > "$archive.sha256")
+```
+
+Upload the ZIP and its checksum together. Check that the commit in the downloaded package's `RELEASE.json` matches the published tag.

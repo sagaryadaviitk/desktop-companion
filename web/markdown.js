@@ -15,10 +15,25 @@ window.ChatMarkdown = (() => {
     const path = url.pathname + url.search;
     if (target !== path && target !== url.origin + path) return null;
     return /^\/api\/media\/[a-z0-9][a-z0-9-]{0,79}\/poster(?:\?v=[a-f0-9]{64})?$/.test(path) ||
+      /^\/api\/response\/[\w-]+\/(?:generated|shared|output)\/[\w-]+$/.test(path) ||
       /^\/api\/photos\/[a-f0-9]{32}$/.test(path) ? path : null;
   }
 
-  function inline(parent, text, depth = 0) {
+  function portableAsset(target,responses){
+    const direct=responses.find(a=>a.url===target||a.aliases?.includes(target));
+    if(direct)return direct;
+    try{
+      const url=new URL(target);
+      if(url.protocol==='file:'&&(!url.hostname||url.hostname==='localhost')&&!url.search){
+        return responses.find(a=>a.aliases?.includes(decodeURIComponent(url.pathname)));
+      }
+      if(['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&!url.username&&!url.password&&!url.search){
+        return responses.find(a=>a.url===url.pathname);
+      }
+    }catch(_){}
+    return null;
+  }
+  function inline(parent, text, depth = 0, responses = []) {
     if (depth > 6) {parent.append(document.createTextNode(text));return;}
     const tokens = /\\[\\`*_[\]()#>|!-]|`[^`\n]+`|!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]+\]\((?:[^()\n]|\([^()\n]*\))*\)|\*\*[^*\n]+\*\*|(?<![\w])__[^_\n]+__(?![\w])|~~[^~\n]+~~|\*[^*\n]+\*|(?<![\w])_[^_\n]+_(?![\w])/g;
     let cursor = 0;
@@ -30,29 +45,51 @@ window.ChatMarkdown = (() => {
       else if (token[0] === "!") {
         const split = token.lastIndexOf("]("), label = token.slice(2, split);
         const target = token.slice(split + 2, -1).trim().replace(/^<|>$/g, "");
-        const source = privateImage(target);
-        if (source) {
+        const asset=portableAsset(target,responses);
+        const source = privateImage(asset?.url||target);
+        if(asset&&['video','audio'].includes(asset.kind)){
+          result=node(asset.kind);result.controls=true;result.preload='none';result.src=asset.url;result.setAttribute('aria-label',label||asset.name);
+        } else if(asset?.kind==='file'){
+          result=node('a',label||asset.name);result.href=asset.url;result.target='_blank';result.rel='noopener noreferrer';
+        } else if (source) {
           result = node("a", undefined, "chat-image-link");
           result.href = source; result.target = "_blank"; result.rel = "noopener noreferrer";
           const image = node("img", undefined, "chat-image");
           image.src = source; image.alt = label || "Shared image"; image.loading = "lazy";
           image.decoding = "async"; image.referrerPolicy = "no-referrer";
           result.append(image);
-        } else {result = node("span", (label || "Image") + " (image unavailable)");}
+        } else {
+          let remote;try {remote=new URL(target);}catch(_){}
+          if(remote?.protocol==='https:'&&!remote.username&&!remote.password){
+            const link=node('a',label||'Open image');link.href=remote.href;link.target='_blank';link.rel='noopener noreferrer';
+            const publicHost=/^[a-z][a-z0-9.-]*\.[a-z]{2,}$/i.test(remote.hostname)&&!/(?:^|\.)(?:localhost|local|internal)$/i.test(remote.hostname);
+            if(publicHost&&remote.origin!==window.location.origin&&(!remote.port||remote.port==='443')){
+              result=node('span');const show=node('button','Show image');show.type='button';show.className='quiet-button';
+              show.addEventListener('click',()=>{show.disabled=true;const image=node('img',undefined,'chat-image');image.alt=label||'Linked image';
+                image.crossOrigin='anonymous';image.referrerPolicy='no-referrer';image.addEventListener('error',()=>{image.remove();show.textContent='Open original image';show.hidden=true;});
+                image.addEventListener('load',()=>{show.hidden=true;});image.src=remote.href;result.append(image);});
+              result.append(show,document.createTextNode(' '),link);
+            }else result=link;
+          }else result=node('span',(label||'Image')+' (available on Mac)');
+        }
       }
       else if (token[0] === "[") {
         const split = token.lastIndexOf("]("), label = token.slice(1, split);
         const target = token.slice(split + 2, -1).trim().replace(/^<|>$/g, "");
+        const asset=portableAsset(target,responses);
         let url;
-        try {url = new URL(target);} catch (_) {}
-        if (url && ["http:", "https:"].includes(url.protocol)) {
+        try {url = asset?new URL(asset.url,window.location.origin):new URL(target);} catch (_) {}
+        if (!asset&&url&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&!['127.0.0.1','localhost','[::1]'].includes(new URL(window.location.origin).hostname)){
+          result=node('span',label+' (Mac preview)');parent.append(result);cursor=match.index+token.length;continue;
+        }
+        if (url && !url.username&&!url.password&&["http:", "https:"].includes(url.protocol)) {
           result = node("a"); result.href = url.href; result.target = "_blank"; result.rel = "noopener noreferrer";
         } else {result = node("span"); result.title = target;}
-        inline(result, label, depth + 1);
+        inline(result, label, depth + 1,responses);
       } else {
         const double = token.startsWith("**") || token.startsWith("__") || token.startsWith("~~");
         result = node(token.startsWith("~~") ? "del" : double ? "strong" : "em");
-        inline(result, token.slice(double ? 2 : 1, double ? -2 : -1), depth + 1);
+        inline(result, token.slice(double ? 2 : 1, double ? -2 : -1), depth + 1,responses);
       }
       parent.append(result); cursor = match.index + token.length;
     }
@@ -67,7 +104,8 @@ window.ChatMarkdown = (() => {
   const fence = line => /^ {0,3}(`{3,}|~{3,})\s*([\w+-]*)\s*$/.exec(line);
   const boundary = line => !line.trim() || fence(line) || /^ {0,3}#{1,6}\s+/.test(line) || /^\s*>/.test(line) || bullet(line) || /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line);
 
-  function render(parent, text, depth = 0) {
+  function render(parent, text, depth = 0, responses = []) {
+    const format=(parent,text)=>inline(parent,text,0,responses);
     if (depth > 6) {parent.append(node("p", text)); return;}
     const lines = text.replace(/\r\n?/g, "\n").split("\n"); let index = 0;
     while (index < lines.length) {
@@ -90,16 +128,16 @@ window.ChatMarkdown = (() => {
         block.append(header, pre); parent.append(block); continue;
       }
       const heading = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(lines[index]);
-      if (heading) {const result = node("h" + heading[1].length); inline(result, heading[2]); parent.append(result);index++;continue;}
+      if (heading) {const result = node("h" + heading[1].length); format(result, heading[2]); parent.append(result);index++;continue;}
       if (index + 1 < lines.length && lines[index].includes("|") && separator(lines[index + 1])) {
         const wrapper = node("div", undefined, "table-scroll"), table = node("table"), head = node("thead"), row = node("tr");
         const labels = cells(lines[index]);
-        for (const label of labels) {const cell = node("th");inline(cell, label);row.append(cell);}
+        for (const label of labels) {const cell = node("th");format(cell, label);row.append(cell);}
         head.append(row);table.append(head); index += 2;
         const body = node("tbody");
         while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
           const values = cells(lines[index++]), row = node("tr");
-          for (let i = 0; i < labels.length; i++) {const cell = node("td");inline(cell, values[i] || "");row.append(cell);}
+          for (let i = 0; i < labels.length; i++) {const cell = node("td");format(cell, values[i] || "");row.append(cell);}
           body.append(row);
         }
         table.append(body);wrapper.append(table);parent.append(wrapper);continue;
@@ -107,7 +145,7 @@ window.ChatMarkdown = (() => {
       if (/^\s*>/.test(lines[index])) {
         const content = [];
         while (index < lines.length && /^\s*>/.test(lines[index])) content.push(lines[index++].replace(/^\s*> ?/, ""));
-        const quote = node("blockquote");render(quote, content.join("\n"), depth + 1);parent.append(quote);continue;
+        const quote = node("blockquote");render(quote, content.join("\n"), depth + 1,responses);parent.append(quote);continue;
       }
       if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[index])) {parent.append(node("hr"));index++;continue;}
       const first = bullet(lines[index]);
@@ -119,17 +157,17 @@ window.ChatMarkdown = (() => {
           if (!match || /^\d/.test(match[2]) !== ordered) break;
           const item = node("li");item.className = "indent-" + Math.min(6, Math.floor(match[1].length / 2));
           const content = match[3];
-          inline(item, content.replace(/^\[([ xX])\]\s+/, (_, checked) => checked.toLowerCase() === "x" ? "☑ " : "☐ "));
+          format(item, content.replace(/^\[([ xX])\]\s+/, (_, checked) => checked.toLowerCase() === "x" ? "☑ " : "☐ "));
           list.append(item);index++;
           while (index < lines.length && /^ {2,}\S/.test(lines[index]) && !bullet(lines[index]) && !fence(lines[index])) {
-            item.append(document.createTextNode("\n"));inline(item, lines[index++].trim());
+            item.append(document.createTextNode("\n"));format(item, lines[index++].trim());
           }
         }
         parent.append(list);continue;
       }
       const paragraph = [lines[index++]];
       while (index < lines.length && !boundary(lines[index]) && !(index + 1 < lines.length && separator(lines[index + 1]))) paragraph.push(lines[index++]);
-      const result = node("p");inline(result, paragraph.join("\n"));parent.append(result);
+      const result = node("p");format(result, paragraph.join("\n"));parent.append(result);
     }
   }
   return {render};

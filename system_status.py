@@ -29,7 +29,7 @@ REASONS={
     'controller_repair_required':'Tunnel recovery paused after a permanent local failure. Review runtime files and security status before an explicit reconnect.',
 }
 
-EVENTS={'supervisor_started','connector_started','connector_exited','public_ready','public_degraded',
+EVENTS={'edge_dns_recovered','supervisor_started','connector_started','connector_exited','public_ready','public_degraded',
         'network_change_preserved','reconnect_requested','controller_exited','watchdog_recovery','authentication_bypass'}
 
 
@@ -63,6 +63,7 @@ def read_record(state):
         value=json.loads(path.read_text())
         if not isinstance(value,dict):return {}
         result={}
+        if type(value.get('edge_dns_ready')) is bool:result['edge_dns_ready']=value['edge_dns_ready']
         if value.get('phase') in PHASES:result['phase']=value['phase']
         if value.get('reason') in REASONS:result['reason']=value['reason']
         if value.get('transport') in ('http2','quic','auto'):result['transport']=value['transport']
@@ -124,7 +125,7 @@ def tunnel_snapshot(state,configured=True,now=None):
     now=time.time() if now is None else now
     if not configured:return {'state':'disabled','phase':'not_configured','detail':'Local-only setup. Phone access has not been configured.','public_ready':False,'stale':False}
     record=read_record(state);phase=record.get('phase','unknown');age=now-record.get('checked_at',0)
-    retrying=phase=='retrying' and 0<=record.get('retry_at',0)-now<=180
+    retrying=phase=='retrying' and 0<=record.get('retry_at',0)-now<=301
     stale=not record or age<0 or age>90 and not retrying
     ready=not stale and phase=='ready' and record.get('public_http_status')==401
     detail=REASONS.get(record.get('reason'),'Waiting for a verified Cloudflare connection.')
@@ -133,6 +134,8 @@ def tunnel_snapshot(state,configured=True,now=None):
     elif phase=='starting':detail='Starting the Cloudflare connector.'
     elif phase=='verifying':detail='Checking the public HTTPS connection and authentication gate.'
     remaining=max(0,int(record.get('retry_at',0)-now))
+    if retrying and 'edge_dns_ready' in record:
+        detail+=' Edge DNS is responding.' if record['edge_dns_ready'] else ' Waiting for edge DNS.'
     if retrying:detail+=' Retrying in '+str(remaining)+' seconds.'
-    return {**{key:record[key] for key in ('checked_at','last_ready_at','connections','transport','public_http_status') if key in record},
+    return {**{key:record[key] for key in ('checked_at','last_ready_at','connections','transport','public_http_status','edge_dns_ready') if key in record},
             'state':'ready' if ready else 'warning','phase':phase,'detail':detail,'public_ready':ready,'stale':stale,'retry_in_seconds':remaining if retrying else None}

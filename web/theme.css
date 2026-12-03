@@ -3,8 +3,8 @@
  color-scheme:light;
  --bg:#f5f5f7;--sidebar:#f5f5f7;--panel:#fff;--raised:#ebebed;--field:#fafafa;
  --text:#202020;--muted:#66666b;--border:#dedee1;--border-strong:#bdbdc2;
- --accent:#303030;--accent-soft:#ededee;--accent-border:#cbcbcf;--button:#2864c7;--button-hover:#2055ae;--button-text:#fff;--focus:#2864c7;
- --bubble:#2255a0;--bubble-text:#f5f8ff;--bubble-muted:#d1dff5;--bubble-code:#1b4686;--bubble-line:#6384b6;
+ --accent:#235b57;--accent-soft:#e6f1ed;--accent-border:#afcec2;--button:#23695e;--button-hover:#18544d;--button-text:#fff;--focus:#2864c7;
+ --bubble:#28547d;--bubble-text:#f5f8ff;--bubble-muted:#d1dff5;--bubble-code:#1b4686;--bubble-line:#6384b6;
  --link:#1665b5;--glass:#fafafae8;--glass-edge:#ffffffb3;--glass-shadow:inset 0 1px 0 #ffffffb3,0 4px 18px #00000008;
  --positive:#237451;--positive-bg:#e8f6ef;--warn:#91610c;--warning-bg:#fff4d9;--danger:#ba3746;--danger-bg:#fcecef;
  --blue:#426cc5;--blue-soft:#f0f5ff;--blue-border:#c5d5f3;--working-card:#f6fbf8;
@@ -18,8 +18,8 @@
  color-scheme:dark;
  --bg:#202020;--sidebar:#202020;--panel:#232323;--raised:#303030;--field:#363636;
  --text:#ededed;--muted:#b4b4b4;--border:#383838;--border-strong:#5b5b5b;
- --accent:#ededed;--accent-soft:#343434;--accent-border:#555;--button:#2d66c3;--button-hover:#3673d6;--button-text:#fff;--focus:#8ab4f8;
- --bubble:#223d72;--bubble-text:#f1f5ff;--bubble-muted:#c5d6f2;--bubble-code:#192f58;--bubble-line:#58739f;
+ --accent:#a9d8ca;--accent-soft:#273b35;--accent-border:#446659;--button:#276d61;--button-hover:#2c796c;--button-text:#fff;--focus:#8ab4f8;
+ --bubble:#254056;--bubble-text:#f1f5ff;--bubble-muted:#c5d6f2;--bubble-code:#192f58;--bubble-line:#58739f;
  --link:#8ab4f8;--glass:#282828eb;--glass-edge:#ffffff1c;--glass-shadow:inset 0 1px 0 #ffffff14,0 4px 18px #00000026;
  --positive:#81cfa7;--positive-bg:#263a30;--warn:#edc57e;--warning-bg:#3d3425;--danger:#f2999c;--danger-bg:#402a2c;
  --blue:#9cbff2;--blue-soft:#282e36;--blue-border:#485b73;--working-card:#252d28;
@@ -46,6 +46,7 @@ body {background:var(--bg);color:var(--text);letter-spacing:-.01em}
 .approval-required,.danger-action {color:var(--danger)!important}
 .approval-feedback:empty {display:none}
 .approval-tag {color:var(--warn);background:var(--warning-bg);padding:3px 7px;border-radius:7px}
+button {-webkit-appearance:none;appearance:none}
 button,input,textarea,select {font-family:inherit;letter-spacing:inherit}
 button,summary,a,input,textarea,select {-webkit-tap-highlight-color:var(--accent-soft)}
 button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible {outline-color:var(--focus)}
@@ -127,8 +128,8 @@ input[type=search]::placeholder {color:var(--muted)}
 .conversation-tabs button {font-size:13px}
 .quiet-button,.back-button,.earlier-button {background:var(--panel);border-color:var(--border);color:var(--text);font-size:13px}
 .quiet-button:hover,.back-button:hover,.earlier-button:hover {background:var(--raised);border-color:var(--border-strong)}
-.notice,.pending,.turn-status {background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
-.disconnected .notice,.turn-status.failed {background:var(--danger-bg);border-color:var(--danger);color:var(--danger)}
+.notice,.pending {background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
+.disconnected .notice {background:var(--danger-bg);border-color:var(--danger);color:var(--danger)}
 .messages {scrollbar-color:var(--border-strong) transparent}
 .message {background:var(--panel);box-shadow:none;border-radius:20px}
 .message.assistant {background:transparent;border-color:transparent}
@@ -166,7 +167,6 @@ textarea,.auth-box input,#new-chat-form select,#new-chat-form input,#new-chat-pr
 .queued-row,.pending-content .pending-text {border-color:var(--accent-border)}
 .queue-steer {background:var(--panel);border-color:var(--accent-border);color:var(--accent)}
 .queue-recovery {background:var(--warning-bg);border-color:var(--warn)}
-.connect-chat {background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
 .questions-banner {background:var(--blue-soft);border-color:var(--blue-border);color:var(--blue)}
 .questions-banner[data-state=warning] {background:var(--warning-bg);border-color:var(--warn);color:var(--warn)}
 .conversation-tabs button[aria-selected=true] {color:var(--focus);border-bottom-color:var(--focus)}
@@ -315,6 +315,9 @@ a.system-open {text-decoration:none}
 .conversation-live {max-width:900px;margin:0 auto;min-width:0}
 .delivery-receipt {margin:0 0 16px auto;padding:16px 18px;border-radius:20px;max-width:92%;background:var(--bubble);color:var(--bubble-text);overflow-wrap:anywhere}
 .delivery-receipt p {white-space:pre-wrap;font-size:15px;line-height:1.65;margin:0 0 8px}
+.waiting-options summary {color:var(--bubble-text);font-size:12px;cursor:pointer;min-height:32px;display:list-item;align-content:center}
+.waiting-options[open] .queue-actions {margin-top:3px}
+.control-status:empty {display:none}
 .delivery-receipt small {display:block;color:var(--bubble-muted);font-size:11px;line-height:1.5}
 .delivery-receipt .message-photos {margin-top:10px}
 .working-indicator {display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 18px;color:var(--muted);font-size:13px;line-height:1.5}
@@ -349,3 +352,11 @@ html {background:var(--bg)}
 /* Confirmed queue backups are quiet history, separate from delivery warnings. */
 .queue-versions,.queue-versions .queue-recovery {background:var(--panel);border-color:var(--border);padding:0}
 body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,260px)}
+
+.reading-area {flex-direction:column}
+#response-assets:not([hidden]) {display:flex;gap:8px;align-items:stretch;overflow-x:auto;flex:none;padding:6px 12px;border-bottom:1px solid var(--border);background:var(--panel)}
+#response-assets a {display:flex;align-items:center;gap:8px;max-width:210px;min-height:42px;flex:none;text-decoration:none;color:var(--link);font-size:.85rem}
+#response-assets a img {width:48px;height:36px;object-fit:cover;border-radius:6px;border:1px solid var(--border)}
+#response-assets a span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#response-assets a:focus-visible {outline:2px solid var(--focus);outline-offset:1px}
+.message-text video,.message-text audio {display:block;max-width:100%;margin:.65rem 0}

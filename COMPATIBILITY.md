@@ -4,7 +4,7 @@ Complete these checks on each destination Mac before relying on remote control. 
 
 ## Compatibility baseline
 
-- **Access:** this private repository requires an owner-granted GitHub invitation. Authentication alone does not grant access. Use your own signed-in desktop account and product entitlements.
+- **Access** is public for source downloads. Use your own signed-in desktop account and product entitlements on each Mac.
 - **macOS:** the native control app declares **13.0** as its installation floor. That does not certify older OS/SDK combinations, every architecture, or the desktop product's own requirements.
 - **Tools:** Python **3.11+**, Git/GitHub CLI for cloning, and Apple Swift/macOS SDK tools for the optional native build. No pip packages or separate model API key are needed for desktop chats. Node **24** is for tests; Raycast is optional.
 - **Desktop integration:** a compatible native ChatGPT/Codex app must supply local history, a compatible bundled/PATH Codex CLI and live owner protocols. The adapter requires matching columns in `state_5.sqlite` (`threads`, `projects`, `project_roots`) and `thread_history_1.sqlite` (`thread_items`, `thread_turns`), plus exact IPC method/snapshot versions in `desktop_runtime.py`. Cloud-only/other-host chats are outside this adapter. There is no established desktop-version support range.
@@ -22,7 +22,13 @@ Complete these checks on each destination Mac before relying on remote control. 
 
 No fresh-Mac installation was performed for this documentation revision.
 
-**Exo local chats** are optional, disabled by default, and require independent model, skills/workspaces and API configuration; follow [LOCAL_ASSISTANT.md](LOCAL_ASSISTANT.md) with the selected Python below. Desktop-browser controls in [PR #15](https://github.com/sagaryadaviitk/desktop-companion/pull/15) were an unmerged draft on 2026-10-27, outside `main`. Neither optional feature is implied by core acceptance.
+
+
+A December 2 check on macOS with ChatGPT 26.1120.50957 found that its local app server used stdio and Companion's desktop control endpoint refused connections after a full relaunch. The desktop accepted the request to open the exact chat. History, paired report access and the queue are separate from immediate Send and Steer. When this happens, **Chat options → Open chat on Mac** opens the conversation and **Queue** saves a follow-up. Immediate input can be sent from the Mac composer. A relaunch alone did not restore live control in this installation.
+
+### December 2 release check
+
+On ChatGPT 26.1123.92249 with its bundled CLI 0.173.0-alpha.4.1, the standard desktop launch supported queue delivery and kept the desktop tools available. A queue receipt confirms storage. An idle turn can start several seconds later. On this build the normal launch did not provide Companion with a writable live owner for same-turn steering. A shared-server trial failed the desktop app/browser tool check and was rolled back. Keep the desktop's normal launch settings for this release. Verify live controls separately on the build you install.
 
 ## Destination-Mac acceptance checklist
 
@@ -33,8 +39,8 @@ Select `COMPANION_PYTHON` in this terminal using [SETUP prerequisites](SETUP.md#
 2. **Run isolated tests** with Node 24 installed; record these separately from live checks:
 
    ```sh
-   "$COMPANION_PYTHON" -m unittest discover -p 'test_*.py' -q
-   node --test test_*.cjs
+   "$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py' -q
+   node --test tests/test_*.cjs
    ```
 
 3. **Check local operation** after explicit service installation and opening the desktop app yourself:
@@ -63,4 +69,4 @@ Select `COMPANION_PYTHON` in this terminal using [SETUP prerequisites](SETUP.md#
 
 8. **Verify recovery:** when no command is pending, follow the [update/restart table](README.md#after-pulling-an-update), then repeat health, public 401, paired access and a new delivery. Full restarts disconnect the tunnel. Verify normal login startup if required; a job definition alone does not prove startup recovery.
 
-9. **Verify unattended use separately:** test mobile-data access with the lid open, then explicitly configured power/Locked Use, a fresh locked native-app turn, and physical lid-close continuity. Check actual setting readback and final outcome. LaunchAgents cannot run before login/FileVault unlock; power, network and authorization can interrupt access. Record failures and untested scope, remove disposable artifacts, and revoke test sessions. Verify optional Exo/office APIs and each additional Mac independently.
+9. **Verify unattended use separately:** test mobile-data access with the lid open, then explicitly configured power/Locked Use, a fresh locked native-app turn, and physical lid-close continuity. Check actual setting readback and final outcome. LaunchAgents cannot run before login/FileVault unlock; power, network and authorization can interrupt access. Record failures and untested scope, remove disposable artifacts, and revoke test sessions. Verify each additional Mac independently.
