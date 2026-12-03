@@ -24,6 +24,7 @@ This repository contains the Python desktop bridge, static mobile web UI, Swift 
   - `node --test tests/test_*.cjs`
 - Keep tests independent of the host's app installation, history, remote configuration, network, and credentials. Use temporary fixtures and bounded fakes.
 - CI compiles the native app without installing it. Passing CI does not verify actual phone delivery, the physical keyboard, native haptics, lid-close connectivity, or interaction with a locked Mac. Report those separately from synthetic tests.
+- Keep user-facing guides in sync with changes to install commands, UI labels, supported actions, and deployment steps. Check relative links and anchors after documentation edits. Keep live acceptance results separate from CI, and distinguish the current source from the published tagged bundle. See [the documentation map](CONTRIBUTING.md#keep-the-guides-current).
 - Check relevant light/dark phone layouts after UI changes. Preserve accessible text contrast, touch targets, drafts, and selected photos.
 
 ### Visible Codex browser acceptance

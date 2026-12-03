@@ -1,6 +1,6 @@
 # Set up on another Mac
 
-This is a local companion for the desktop app’s own chats. It uses macOS APIs and version-specific local protocols. Each Mac runs its own desktop app, history, and Companion service.
+This is a local companion for the desktop app’s own chats. It uses macOS APIs and version-specific local protocols. Each Mac runs its own desktop app, history, and Companion service. Use `main` for the features documented here, or verify the source revision included in the bundle you were given. [Release notes](RELEASE_NOTES.md)
 
 ## Prerequisites
 
@@ -34,7 +34,7 @@ With an official Python installer or another environment, set `COMPANION_PYTHON`
 
 ## Install
 
-1. From your permanent source parent folder, run `git clone --branch v2026.12.03-rc.4 https://github.com/sagaryadaviitk/desktop-companion.git`, then `cd desktop-companion`. For a supplied source bundle, extract it and enter `desktop_companion`. Keep this folder in place: the control app and LaunchAgent refer to it. Never copy another Mac's `.state/`, `config.local.json`, sign-in or tunnel credentials.
+1. From your permanent source parent folder, run `git clone --branch main https://github.com/sagaryadaviitk/desktop-companion.git`, then `cd desktop-companion`. For a supplied source bundle, verify the checksum, extract it and enter `desktop_companion`. The control app and LaunchAgent refer to this folder, so keep it in place. Use this Mac’s own private data, settings, sign-in, and tunnel. [Verify an installation bundle](CODEX-INSTALL.md)
 2. If the desktop app is outside the usual Applications folders, or both ChatGPT and Codex are installed, choose the intended app **before doctor/setup**: `"$COMPANION_PYTHON" manage.py configure --desktop-app /absolute/path/ChatGPT.app`. Automatic detection prefers ChatGPT and does not verify that it is the app you intended. The default history home is `~/.codex`; a custom history home is not transferred from another Mac by setup.
 3. Check prerequisites and prepare the app:
 
@@ -55,7 +55,9 @@ A clean copy is configured **locally only**; after explicit service installation
 
 ## Shared desktop connection
 
-On compatible ChatGPT for Mac builds, the desktop and Companion can use the same local app server. From the permanent Companion runtime checkout, prepare the private client and start the daemon with the CLI bundled with the selected desktop app. These commands require Python 3.11 or later.
+Keep the normal desktop launch for everyday use. It supports saved history and queued delivery on the tested build. Live Send and Steer require a writable desktop owner. The shared app-server setup below is experimental. The trial restored same-turn steering but broke desktop and browser tools, so it was rolled back. [Compatibility evidence](COMPATIBILITY.md#december-3-standard-desktop-check)
+
+For a controlled test on a compatible ChatGPT build, prepare the private client and start the daemon using the CLI bundled with the selected desktop app. These commands run from the permanent Companion checkout and require Python 3.11 or later.
 
 ```sh
 "$COMPANION_PYTHON" -m pip download --require-hashes --no-deps -r requirements-shared.txt -d .state/shared-client
@@ -64,7 +66,7 @@ cli_path=$("$COMPANION_PYTHON" -c 'from configuration import load; print(load().
 "$cli_path" app-server daemon version
 ```
 
-Save active work and quit ChatGPT normally. On the next launch run `/usr/bin/open --env CODEX_APP_SERVER_USE_LOCAL_DAEMON=1 -a /Applications/ChatGPT.app` (adjust the app path if configured elsewhere). This setting applies to that launch. Companion also supplies it when you use **Sync with Mac** with the prepared client and running daemon. Open the intended chat on the Mac. Companion checks the exact chat identity and the server's direct-input capability before offering Send or Steer. Some desktop configurations keep the local chat server on private stdio even with this launch setting. A running daemon alone cannot confirm a chat connection. The daemon uses a private Unix socket. The phone continues to use the existing paired HTTPS gateway.
+Save active work and quit ChatGPT normally. On the next launch run `/usr/bin/open --env CODEX_APP_SERVER_USE_LOCAL_DAEMON=1 -a /Applications/ChatGPT.app` (adjust the app path if configured elsewhere). This setting applies to that launch. Companion also supplies it when you use **Sync with Mac** with the prepared client and running daemon. Open the intended chat on the Mac. Companion checks the exact chat identity and the server's direct-input capability before offering immediate Send or Steer. Some desktop configurations keep the local chat server on private stdio even with this launch setting. A running daemon alone cannot confirm a chat connection. The daemon uses a private Unix socket. The phone continues to use the existing paired HTTPS gateway. In a disposable chat, verify steering and both desktop and browser tools. If a check fails, quit ChatGPT and return to its normal launch.
 
 ## Background installation and security recovery
 
@@ -79,9 +81,9 @@ Once approved, opt in explicitly:
 
 Alternatively, `"$COMPANION_PYTHON" manage.py setup --install-service` performs preparation plus the explicit background install. The native **Start system** action starts an existing approved job; it never creates a missing one. The flag expresses operator intent and grants no system permission or security exception. No recurring SSO/session-refresh job is installed by Companion.
 
-The new job stops retrying when its entrypoint or Python executable is missing, a required import/configuration is unavailable, or authenticated gateway startup fails. Its shell guard passes file paths as positional arguments, preserving spaces without evaluating them. These conditions require operator repair. Unexpected supervisor failures remain throttled by launchd to 60 seconds. The web and awake guard have independent failure budgets. Tunnel network failures keep retrying with a five-minute maximum delay; permanent local errors pause instead. For all components, inspect private `~/Library/Logs/Desktop Companion/service.log` and `service-error.log` when a component pauses. These login logs live outside the source directory, so a removed source folder cannot prevent the missing-runtime guard from starting. Older installations retain their earlier `.state/` logs. A fixed tunnel repair notice also appears in component status. Companion never automatically opens or relaunches ChatGPT.
+The job stops retrying when its entrypoint or Python executable is missing, a required import/configuration is unavailable, or authenticated gateway startup fails. Its shell guard passes file paths as positional arguments, preserving spaces without evaluating them. These conditions require operator repair. Unexpected supervisor failures remain throttled by launchd to 60 seconds. The web and awake guard have independent failure budgets. Tunnel network failures keep retrying with a five-minute maximum delay; permanent local errors pause instead. For all components, inspect private `~/Library/Logs/Desktop Companion/service.log` and `service-error.log` when a component pauses. These login logs live outside the source directory, so a removed source folder cannot prevent the missing-runtime guard from starting. Older installations retain their earlier `.state/` logs. A fixed tunnel repair notice also appears in component status. Supervisor recovery does not launch ChatGPT. An explicit phone action such as **Open chat on Mac** can open the selected chat.
 
-Existing jobs retain their old definition until explicitly reinstalled. Applying this supervisor/LaunchAgent change requires one approved, coordinated installation/restart; `restart-web` alone cannot apply it. Keep source in a permanent location and do not edit a running checkout. Immutable release directories and rollback-safe runtime deployment are not implemented by this patch.
+Existing jobs retain their old definition until explicitly reinstalled. When an update changes that definition, use the one-time job update in the [update table](README.md#after-pulling-an-update). Keep source in a permanent location and make feature changes in a separate checkout.
 
 ## Phone access
 
@@ -110,7 +112,9 @@ curl --fail --max-time 10 http://127.0.0.1:8766/healthz
 curl --max-time 15 -s -o /dev/null -w '%{http_code}\n' "https://$COMPANION_HOSTNAME/api/chats"
 ```
 
-Both local endpoints should return healthy JSON; the gateway reports `authentication_required: true`. The public request, without browser cookies, must return **401**. A TLS failure, redirect, timeout or HTTP 200 is not a successful authentication check. Keep TLS verification enabled. Open `https://YOUR-ACTUAL-HOSTNAME` on your phone, then **Desktop Companion → Phone access** on the Mac to create a one-use code and pair that browser. Confirm a harmless message reaches the intended desktop chat exactly once. The bundle does not move sign-ins or pairing access.
+Both local endpoints should return healthy JSON; the gateway reports `authentication_required: true`. The public request, without browser cookies, must return **401**. A TLS failure, redirect, timeout or HTTP 200 is not a successful authentication check. Keep TLS verification enabled. Open `https://YOUR-ACTUAL-HOSTNAME` on your phone, then **Desktop Companion → Phone access → Create new code**. Enter the one-use code in the phone browser within five minutes. Confirm a harmless message reaches the intended desktop chat exactly once. The bundle does not move sign-ins or pairing access.
+
+Expand **Active codes**, **Recently used codes**, or **Recently revoked codes** as needed. **Expired codes** appears when there are expired codes. To revoke a paired browser or change its expiry, open **Active browsers**. Previous browser sessions are listed separately. [Phone access and duration settings](README.md#phone-access-and-pairing)
 
 ### Pair without the native control app
 
@@ -140,11 +144,11 @@ To return to local-only mode, run `"$COMPANION_PYTHON" manage.py configure --loc
 
 ## Update, validate, and export
 
-The combined startup/expiry/battery/recovery update includes supervisor code. Apply the complete source and native build together, then perform one coordinated `service.py restart` with no pending command. Enable the battery-aware lid policy separately in **Unattended mode → Apply settings…** and complete the normal macOS administrator prompt. Verify login/background-item approval on each Mac. No power helper, automatic login or wake schedule is installed by a source update alone.
+Use the [release notes](RELEASE_NOTES.md) to identify which components changed since your installed revision. The newer Send and Archive handlers require loading updated Python code, and the new Phone access layout requires a native rebuild. Use the table in [After pulling an update](README.md#after-pulling-an-update) for a Git install or the ZIP procedure below.
 
 For a Git clone, follow [After pulling an update](README.md#after-pulling-an-update), including its one-time action for installations upgrading from `999f022` or the old recovery service. Keep `config.local.json` and `.state/` on the destination Mac; they contain machine settings and private runtime data. A source pull does not require copying another Mac's configuration, rerunning setup or changing its hostname.
 
-For a ZIP upgrade, extract the new package to an unused staging folder and verify its outer checksum and `SHA256SUMS`. Run doctor and the regression suites there. Schedule the switch when the queue is empty and no command is pending. From the permanent installed folder, stop the service with `service.py stop` and quit the Companion control app. Keep a private backup of the complete installed folder, including hidden local state. Copy the verified release files into the permanent folder, preserving `.state/`, `config.local.json`, and all other local data. For this release, the old root-level test files can stay in place. The documented test commands discover the new `tests/` directory. Run doctor from the permanent folder, rebuild the native app there if the release changed native code, then use `service.py restart` and verify both health endpoints and a paired Send. For rollback, stop the service, preserve the failed installation and its current private state, restore the prior source at the same path, and repeat the applicable build and health checks. Keep the prior ZIP and backup until acceptance is complete.
+For a ZIP upgrade, extract the new package to an unused staging folder and verify its outer checksum and `SHA256SUMS`. Run doctor and the regression suites there. Schedule the switch when the queue is empty and no command is pending. From the permanent installed folder, stop the service with `service.py stop` and quit the Companion control app. Keep a private backup of the complete installed folder, including hidden local state. Copy the verified release files into the permanent folder, preserving `.state/`, `config.local.json`, and all other local data. Run doctor from the permanent folder, rebuild the native app there if the release changed native code, then use `service.py restart` and verify both health endpoints and a paired Send. For rollback, stop the service, preserve the failed installation and its current private state, restore the prior source at the same path, and repeat the applicable build and health checks. Keep the prior ZIP and backup until acceptance is complete.
 
 Rebuild the control app only after native changes. Python/web-server updates use `"$COMPANION_PYTHON" service.py restart-web` (or the native component's **Restart service** action), preserving the tunnel and awake guard. Static web assets and documentation need no service restart. Supervisor behavior or intentional machine-configuration changes require one full `"$COMPANION_PYTHON" service.py restart`. Changes to the installed LaunchAgent definition, startup guard, Python path or login-log location instead require `"$COMPANION_PYTHON" service.py install --background-install-approved`; it replaces the approved job and already restarts once. `restart` alone cannot update a job definition, and an additional restart after installation is unnecessary. Both full operations disconnect this Mac's tunnel briefly. Open tabs detect web updates; an older tab without update detection needs one full browser reload.
 
@@ -154,7 +158,7 @@ node --test tests/test_*.cjs
 "$COMPANION_PYTHON" manage.py bundle --output Desktop-Companion-source.zip
 ```
 
-Node is needed only for JavaScript tests, not for running Companion. The allowlisted export includes source, documentation, example configuration, and tests. It excludes `.state`, local configuration, conversations, photos, browser sessions, pairing codes, tunnel credentials, logs, compiled apps, and old Slack setup artifacts. Build and pair independently on every new Mac.
+The bundle command above exports the current checkout. Record its source commit separately and ship the ZIP with its checksum. For a published release with a commit manifest, use the [tagged build procedure](CONTRIBUTING.md#build-a-release). The allowlisted export includes source, documentation, example configuration, and tests. It excludes `.state`, local configuration, conversations, photos, browser sessions, pairing codes, tunnel credentials, logs, compiled apps, and old Slack setup artifacts. Build and pair independently on every new Mac.
 
 ## Layout
 
@@ -169,6 +173,6 @@ Node is needed only for JavaScript tests, not for running Companion. The allowli
 - `tests/` contains the Python and JavaScript regression suites.
 - `distribution/` contains the reviewed file list and ZIP builder.
 
-App updates can change the local history schema or coordination protocol. Run the setup check and tests after an update; passing installation checks does not prove native app access while the Mac is locked. Live approvals require an owner snapshot and the supported follower reply methods. Secure macOS dialogs, sign-ins, verification, permanent grants/policy changes and unsupported forms still require the desktop. See README for exact approval behavior and duplicate protection. Use the desktop app to stop a running reply. Mobile Send uses the queue when the live connection is unavailable. Model controls require a verified live desktop connection. Steer uses the existing desktop owner and records the actual accepting turn if it advances during delivery. Queue edit/delete use optimistic content checks with saved versions for recovery; avoid editing the same entry on both devices simultaneously because the native API has no cross-device CAS. Queue promotion removes the original before steering; uncertain outcomes remain reviewable and are never automatically replayed. Saved history alone does not enable live Steer.
+Desktop app updates can change the local history schema and coordination protocol. Run doctor and the tests after an update, then exercise the affected flow with a disposable chat. See [desktop capability limits and acceptance tests](COMPATIBILITY.md) and [day-to-day Send, queue and Archive](README.md#send-queue-and-archive).
 
 Personal chats use this Mac’s own `~/Library/Application Support/Desktop Companion/Chats` folder. Saved project targets are discovered from this Mac’s desktop history and verified before the first question runs. Browser appearance preferences are local to each browser; chats, photo drafts, pairing, request journals, and private configuration are not carried in the source export.

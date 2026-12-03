@@ -25,7 +25,7 @@ The existing Mac can keep running from its current source folder. Do not move th
 
 Before switching branches or pulling, check for unfinished work with `git status --short`. If files are modified, finish/commit that work or choose a separate checkout before updating. Do not discard changes to make a pull succeed.
 
-Keep the installed checkout on `main`. Use a separate feature worktree so editing or switching branches does not change files used by the running Companion service. Do not run `manage.py setup` from a temporary feature worktree: each Mac has one installed service and one set of ports.
+Keep the installed checkout at a reviewed revision of `main` or a verified release tag. Use a separate feature worktree so editing or switching branches does not change files used by the running Companion service. Do not run `manage.py setup` from a temporary feature worktree: each Mac has one installed service and one set of ports.
 
 Create the feature worktree from your clean installed checkout:
 
@@ -49,12 +49,11 @@ Use a distinct branch for each agent's work. Review the diff and CI checks, merg
 
 ## Apply an update on a Mac
 
-The Git update workflow requires a clone; source-ZIP users should follow [bundle upgrade guidance](SETUP.md#update-validate-and-export). From a clean checkout, after selecting `COMPANION_PYTHON` as described in [SETUP](SETUP.md#prerequisites):
+For an installed Git clone, use its clean installation branch. For a detached tag, create a local branch at the installed revision first. Leave a diverged checkout in place for review if fast-forward fails. Source-ZIP users should follow the [bundle upgrade guidance](SETUP.md#update-validate-and-export). After selecting `COMPANION_PYTHON` as described in [SETUP](SETUP.md#prerequisites):
 
 ```sh
-git fetch origin
-git switch main
-git pull --ff-only
+git fetch origin main
+git merge --ff-only origin/main
 "$COMPANION_PYTHON" manage.py doctor
 "$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py' -q
 node --test tests/test_*.cjs
@@ -67,7 +66,7 @@ Append `--without-app` to doctor for installations that skip the native control 
 | Documentation or tests only | No runtime action. |
 | Static files in `web/` | No service restart. Open tabs detect the update; refresh when a draft is safe. |
 | Python HTTP/bridge code | `"$COMPANION_PYTHON" service.py restart-web` preserves the tunnel and awake guard. |
-| Native Swift code or `build_app.py` | `"$COMPANION_PYTHON" build_app.py`, then reopen Desktop Companion from Raycast. |
+| Native Swift code or `build_app.py` | `"$COMPANION_PYTHON" build_app.py`, then reopen Desktop Companion from Applications or Raycast. |
 | `service.py` supervisor logic or machine configuration | Schedule one `"$COMPANION_PYTHON" service.py restart`; this recreates the whole group and disconnects the existing tunnel. |
 | LaunchAgent definition, startup guard, Python path or login-log location | Update the existing approved job with `"$COMPANION_PYTHON" service.py install --background-install-approved`. This restarts once; an extra `restart` is unnecessary. |
 | Optional outage page | Follow [cloudflare_fallback/README.md](cloudflare_fallback/README.md) for that Mac's hostname. |
@@ -77,6 +76,10 @@ Check `"$COMPANION_PYTHON" service.py status` and `"$COMPANION_PYTHON" manage.py
 The recovery-hardening release in `21499f3` requires that one-time job update when upgrading from `999f022` or another installation with the old LaunchAgent definition. Pulling source or restarting the old job does not rewrite its definition. Preserve each Mac's own local configuration and runtime stores. Network-specific diagnostics or managed-proxy changes stay local to that Mac; a documentation update does not authorize or deploy them elsewhere.
 
 The native app's Appearance setting is local to that Mac, and web appearance is local to each browser. Pulling source updates the available design without sharing these preferences.
+
+## Keep the guides current
+
+Put user-facing behavior in the [README](README.md), prerequisites and rollout steps in [SETUP](SETUP.md), and tested versions, observed limits, and acceptance steps in [COMPATIBILITY](COMPATIBILITY.md). Update the [Codex install handoff](CODEX-INSTALL.md) when installation or acceptance changes. Record feature changes in [RELEASE_NOTES.md](RELEASE_NOTES.md), distinguishing source on `main` from features in an existing tagged ZIP. For a documentation change, verify the affected links, commands, and UI labels against the source.
 
 ## Tests and CI
 
@@ -91,11 +94,12 @@ Keep runtime entry points in the permanent installation folder. Put regression t
 For a release, use the reviewed Git tag. The following commands write an installable ZIP and the checksum users verify beside it. Run them from the repository with an existing release tag and a separate output directory.
 
 ```sh
-release_tag=v2026.12.03-rc.4
+# Replace with the reviewed, existing tag for the release you intend to package.
+release_tag=REPLACE_WITH_RELEASE_TAG
 archive="desktop-companion-${release_tag}.zip"
 mkdir -p .state/exports
 "$COMPANION_PYTHON" manage.py bundle --release-tag "$release_tag" --output ".state/exports/$archive"
 (cd .state/exports && shasum -a 256 "$archive" > "$archive.sha256")
 ```
 
-Upload the ZIP and its checksum together. Check that the commit in the downloaded package's `RELEASE.json` matches the published tag.
+Upload the ZIP and its checksum together. Check that the commit in the downloaded package's `RELEASE.json` matches the published tag. The automatically generated GitHub source archive has no Companion checksum manifest.
