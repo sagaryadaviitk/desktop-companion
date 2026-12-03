@@ -8,6 +8,34 @@ class Element{
  emit(name){return this.handlers[name]?.({preventDefault(){}});}
 }
 function walk(root){return [root,...root.children.flatMap(walk)];}
+test('a left swipe reveals only Archive and does not open the chat or confirmation',async()=>{
+ const rowSource=app.slice(app.indexOf('function chatRow('),app.indexOf('function openArchive('));
+ const card=new Element('button'),opened=[];
+ card.setPointerCapture=()=>{};
+ const doc=document();
+ doc.createElement=tag=>{
+  const node=new Element(tag),classes=new Set();
+  node.style={setProperty(){},removeProperty(){}};
+  node.classList={add:name=>classes.add(name),remove:name=>classes.delete(name),contains:name=>classes.has(name),toggle(name,on){if(on)classes.add(name);else classes.delete(name);}};
+  node.offsetWidth=96;
+  return node;
+ };
+ doc.addEventListener=()=>{};
+ const context={document:doc,canArchive:()=>true,chatCard:()=>card,closeArchiveRow:null,openArchive:id=>opened.push(id)};
+ vm.runInNewContext(rowSource,context);
+ const row=context.chatRow({id:'chat',title:'Idle chat'}),[archive]=row.children;
+ assert.equal(archive.textContent,'Archive');assert.equal(archive.inert,true);
+ const event=(x,y)=>({pointerId:1,isPrimary:true,button:0,clientX:x,clientY:y,type:'pointerup'});
+ card.handlers.pointerdown(event(200,100));card.handlers.pointermove(event(195,151));card.handlers.pointerup(event(195,151));
+ assert.equal(archive.inert,true);
+ card.handlers.pointerdown(event(200,100));card.handlers.pointermove(event(130,103));card.handlers.pointerup(event(130,103));
+ assert.equal(archive.inert,false);assert.ok(row.classList.contains('archive-revealed'));assert.deepEqual(opened,[]);
+ let intercepted=false;card.handlers.click({detail:1,stopImmediatePropagation(){intercepted=true;}});
+ assert.equal(intercepted,true);
+ await archive.emit('click');assert.deepEqual(opened,['chat']);
+ card.handlers.pointerdown(event(130,100));card.handlers.pointermove(event(200,105));card.handlers.pointerup(event(200,105));
+ assert.equal(archive.inert,true);
+});
 function document(){const nodes=new Map();return {nodes,body:new Element(),createElement:tag=>new Element(tag),getElementById(id){if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);}};}
 function queueFixture(){
  let latest,steered;

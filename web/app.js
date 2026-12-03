@@ -11,7 +11,7 @@ const sendingChats=new Set();
 const commandAttempts=CompanionConversation.draftMap('attempts');
 const messageSignatures=new WeakMap();
 let inboxView="recent",homeSignature="",deliveryMode="queue",markingAll=false,modelSaving=false;
-let archiveRequest=null,archiving=false;
+let archiveRequest=null,archiving=false,closeArchiveRow=null;
 const readAcknowledgements=new Map(),modelAttempts=new Map();
 const readRequests=new Set();
 let displayedRevision=null,readFrame=0,refreshPromise=null,chatRequestVersion=0;
@@ -198,19 +198,66 @@ function chatRow(chat,home=false){
   if(!canArchive(chat))return card;
   const row=document.createElement('div'),option=document.createElement('button');
   row.className='chat-row';option.className='quiet-button chat-row-action';option.type='button';
-  option.textContent='⋯';option.setAttribute('aria-label','Archive '+chat.title);
-  const open=()=>openArchive(chat.id);
-  option.addEventListener('click',open);row.append(card,option);
-  let start=null;
-  row.addEventListener('touchstart',event=>{start=event.touches.length===1?event.touches[0]:null;},{passive:true});
-  row.addEventListener('touchcancel',()=>{start=null;});
-  row.addEventListener('touchend',event=>{
-    if(!start)return;
-    const end=event.changedTouches[0],x=start.clientX-end.clientX,y=Math.abs(start.clientY-end.clientY);start=null;
-    if(event.cancelable&&x>64&&x>2*y){event.preventDefault();open();}
+  option.textContent='Archive';option.setAttribute('aria-label','Archive '+chat.title);
+  option.inert=true;
+  option.addEventListener('click',()=>openArchive(chat.id));row.append(option,card);
+  let gesture=null,revealed=false,suppressClick=false;
+  const close=()=>reveal(false);
+  function reveal(open){
+    if(open&&closeArchiveRow!==close)closeArchiveRow?.();
+    if(open)closeArchiveRow=close;
+    else if(closeArchiveRow===close)closeArchiveRow=null;
+    revealed=open;row.classList.toggle('archive-revealed',open);option.inert=!open;
+    card.setAttribute('aria-expanded',String(open));
+  }
+  card.setAttribute('aria-expanded','false');
+  card.setAttribute('aria-keyshortcuts','ArrowLeft');
+  card.addEventListener('pointerdown',event=>{
+    if(!event.isPrimary||event.button!==0)return;
+    suppressClick=false;
+    gesture={id:event.pointerId,x:event.clientX,y:event.clientY,dragging:false};
+  });
+  card.addEventListener('pointermove',event=>{
+    if(gesture?.id!==event.pointerId)return;
+    const dx=event.clientX-gesture.x,dy=event.clientY-gesture.y;
+    if(!gesture.dragging){
+      if(Math.abs(dy)>12&&Math.abs(dy)>Math.abs(dx)){suppressClick=true;gesture=null;return;}
+      if(Math.abs(dx)<12||Math.abs(dx)<2*Math.abs(dy))return;
+      if(dx>0&&!revealed){suppressClick=true;gesture=null;return;}
+      gesture.dragging=true;card.setPointerCapture(event.pointerId);row.classList.add('archive-dragging');
+    }
+    const width=option.offsetWidth;
+    const shift=Math.min(width,Math.max(0,(revealed?width:0)-dx));
+    row.style.setProperty('--archive-drag',String(-shift)+'px');
+  });
+  function finishSwipe(event){
+    if(gesture?.id!==event.pointerId)return;
+    if(gesture.dragging){
+      const dx=event.clientX-gesture.x;
+      suppressClick=true;
+      if(event.type==='pointerup'&&Math.abs(dx)>=36)reveal(dx<0);
+      row.classList.remove('archive-dragging');
+      row.style.removeProperty('--archive-drag');
+    }
+    gesture=null;
+  }
+  card.addEventListener('pointerup',finishSwipe);
+  card.addEventListener('pointercancel',finishSwipe);
+  card.addEventListener('click',event=>{
+    if(event.detail&&(suppressClick||revealed)){
+      event.stopImmediatePropagation();
+      if(!suppressClick)close();
+    }
+  },true);
+  row.addEventListener('keydown',event=>{
+    if(event.key==='ArrowLeft'&&event.target===card){event.preventDefault();reveal(true);option.focus();}
+    if(revealed&&(event.key==='Escape'||event.key==='ArrowRight')){event.preventDefault();close();card.focus();}
   });
   return row;
 }
+document.addEventListener('pointerdown',event=>{
+  if(!event.target.closest('.archive-revealed')&&!el('archive-dialog').open)closeArchiveRow?.();
+});
 function openArchive(id){
   const chat=chats.find(item=>item.id===id);
   if(!chat||!canArchive(chat)||el('archive-dialog').open)return;

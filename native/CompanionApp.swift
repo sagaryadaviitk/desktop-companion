@@ -417,6 +417,7 @@ struct StatusPill: View {
 
 struct ControlView: View {
     @StateObject private var model = ControlModel()
+    @ViewState private var expandedAccessSections: Set<String> = []
     @AppStorage("companion-appearance") private var appearance = "system"
     private var colorScheme: ColorScheme? { appearance == "dark" ? .dark : appearance == "light" ? .light : nil }
     @AppStorage("unattended-battery-minutes") private var batteryMinutes = UnattendedSettings.defaultBattery
@@ -671,102 +672,179 @@ struct ControlView: View {
     }
 
     private var phoneAccess: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            if let issue = model.snapshot?.access_error { Text(issue).font(.system(size: 12)).foregroundStyle(.red) }
-            VStack(alignment: .leading, spacing: 18) {
+        let events = model.snapshot?.pairing_history ?? []
+        let pending = events.filter { $0.status == "pending" }
+        let used = events.filter { $0.status == "used" }
+        let revoked = events.filter { $0.status == "cancelled" || $0.status == "replaced" }
+        let expired = events.filter { $0.status == "expired" }
+        let devices = model.snapshot?.devices ?? []
+        let activeBrowsers = devices.filter { $0.status == "active" }
+        let previousBrowsers = devices.filter { $0.status != "active" }
+        let generated = model.code
+        let pendingCount = Set(pending.map(\.id) + [generated?.id].compactMap { $0 }).count
+        return VStack(alignment: .leading, spacing: 18) {
+            if let issue = model.snapshot?.access_error {
+                Text(issue).font(.system(size: 12)).foregroundStyle(.red)
+            }
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(model.snapshot?.phone_url.isEmpty == false ? "1  Open this address on your phone" : "Phone access is not configured").font(.system(size: 13, weight: .semibold))
-                        Text(model.snapshot?.phone_url ?? "").font(.system(size: 16, weight: .medium, design: .monospaced)).foregroundStyle(green).textSelection(.enabled)
+                        Text(model.snapshot?.phone_url.isEmpty == false ? "Open this address on your phone" : "Phone access is not configured")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(model.snapshot?.phone_url ?? "")
+                            .font(.system(size: 15, weight: .medium, design: .monospaced)).foregroundStyle(green).textSelection(.enabled)
                     }
                     Spacer()
-                    Button("Copy address") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(model.snapshot?.phone_url ?? "", forType: .string) }.font(.system(size: 11)).disabled(model.snapshot?.phone_url.isEmpty != false)
+                    Button("Copy address") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(model.snapshot?.phone_url ?? "", forType: .string)
+                    }.font(.system(size: 11)).disabled(model.snapshot?.phone_url.isEmpty != false)
                 }
                 Divider()
-                Text("2  Create a one-use pairing code").font(.system(size: 13, weight: .semibold))
-                Text("Enter the code directly on your phone. It expires in five minutes. Creating a new code replaces any unused code.").font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(3)
-                if let code = model.code {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        if context.date.timeIntervalSince1970 * 1000 < code.expires_at {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text(code.code).font(.system(size: 28, weight: .medium, design: .monospaced)).tracking(3).privacySensitive().textSelection(.enabled)
-                                HStack {
-                                    let remaining = max(0, Int(code.expires_at / 1000 - context.date.timeIntervalSince1970))
-                                    Text(String(format: "Expires in %d:%02d · Keep this code private", remaining / 60, remaining % 60)).font(.system(size: 11)).foregroundStyle(.secondary)
-                                    Spacer()
-                                    Button("Cancel code") { model.perform("cancel_code", id: code.id) }.font(.system(size: 11)).disabled(model.busy)
-                                }
-                            }.padding(18).background(green.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
-                        } else { Text("That code has expired. Create a new one below.").font(.system(size: 12)).foregroundStyle(.secondary) }
+                HStack {
+                    Button("Create new code") { model.perform("pair") }
+                        .companionControl(prominent: true)
+                        .controlSize(.large)
+                        .disabled(model.busy || model.snapshot?.can_pair != true)
+                    if model.snapshot?.can_pair != true {
+                        Text("Wait for Phone connection to be ready.").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
-                HStack {
-                    Button(model.code == nil ? "Create pairing code" : "Create replacement code") { model.perform("pair") }
-                        .companionControl(prominent: true).controlSize(.large).disabled(model.busy || model.snapshot?.can_pair != true)
-                    if model.snapshot?.can_pair != true { Text("Wait for Phone connection to be ready.").font(.system(size: 11)).foregroundStyle(.secondary) }
+                Text("Codes expire after five minutes. A new code replaces any unused one.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }.padding(18).companionCard()
+
+            VStack(spacing: 8) {
+                Text("Pairing codes").font(.system(size: 16, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                accessGroup("Active codes", count: pendingCount, empty: "No active codes.") {
+                    if let generated { generatedCode(generated) }
+                    codeRows(pending.filter { $0.id != generated?.id })
                 }
-            }.padding(24).companionCard()
+                accessGroup("Recently used codes", count: used.count, empty: "No recently used codes.") {
+                    codeRows(used)
+                }
+                accessGroup("Recently revoked codes", count: revoked.count, empty: "No recently revoked codes.") {
+                    codeRows(revoked)
+                }
+                if !expired.isEmpty {
+                    accessGroup("Expired codes", count: expired.count, empty: "No expired codes.") {
+                        codeRows(expired)
+                    }
+                }
+            }
+
+            VStack(spacing: 8) {
+                Text("Browser access").font(.system(size: 16, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                accessGroup("Active browsers", count: activeBrowsers.count, empty: "No browsers paired yet.") {
+                    browserRows(activeBrowsers)
+                }
+                accessGroup("Previous browsers", count: previousBrowsers.count, empty: "No previous browsers.") {
+                    browserRows(previousBrowsers)
+                }
+            }
             if let policy = model.snapshot?.access_policy {
                 BrowserDurationSettings(model: model, policy: policy)
             }
-            accessList
-            codeHistory
+        }.onReceive(model.$code.map { $0?.id }.removeDuplicates()) { id in
+            if id != nil { expandedAccessSections.insert("Active codes") }
         }
     }
 
-    private var accessList: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Browser access").font(.system(size: 17, weight: .semibold))
-            Text("Review active and previous connections. Revoking a browser blocks its next request. Secret tokens are never displayed.").font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(3)
-            if let devices = model.snapshot?.devices, !devices.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(devices) { device in
-                        HStack(alignment: .top, spacing: 14) {
-                            Image(systemName: "iphone").font(.system(size: 19)).foregroundStyle(.secondary).padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(device.name).font(.system(size: 13, weight: .semibold))
-                                Text("Paired " + shortDate(device.created)).font(.system(size: 11)).foregroundStyle(.secondary)
-                                Text(device.status == "revoked" ? "Revoked " + shortDate(device.revoked_at ?? device.created) : device.expires == 0 ? "Never expires" : (device.status == "expired" ? "Expired " : "Expires ") + shortDate(device.expires)).font(.system(size: 11)).foregroundStyle(.secondary)
-                                if let last = device.last_seen { Text("Last used " + shortDate(last)).font(.system(size: 11)).foregroundStyle(.secondary) }
-                            }
-                            Spacer()
-                            StatusPill(state: device.status)
-                            if device.status == "active" {
-                                VStack(alignment: .trailing, spacing: 8) {
-                                    if let policy = model.snapshot?.access_policy { BrowserExpiryButton(model: model, device: device, policy: policy) }
-                                    Button("Revoke access") { model.perform("revoke", id: device.id) }.font(.system(size: 11)).disabled(model.busy)
-                                }
-                            }
-                        }.padding(17)
-                        if device.id != devices.last?.id { Divider().padding(.horizontal, 17) }
+    private func accessGroup<Content: View>(_ title: String, count: Int, empty: String, @ViewBuilder content: @escaping () -> Content) -> some View {
+        let expanded = Binding(
+            get: { expandedAccessSections.contains(title) },
+            set: { value in
+                if value { expandedAccessSections.insert(title) }
+                else { expandedAccessSections.remove(title) }
+            }
+        )
+        return DisclosureGroup(isExpanded: expanded) {
+            VStack(alignment: .leading, spacing: 0) {
+                if count == 0 {
+                    Text(empty).font(.system(size: 12)).foregroundStyle(.secondary).padding(.vertical, 12)
+                } else {
+                    content()
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            HStack {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Text(count.formatted()).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+            }
+        }.padding(14).companionCard()
+    }
+
+    private func generatedCode(_ code: PairCode) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            if context.date.timeIntervalSince1970 * 1000 < code.expires_at {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(code.code).font(.system(size: 27, weight: .medium, design: .monospaced))
+                        .tracking(3).privacySensitive().textSelection(.enabled)
+                    HStack {
+                        let remaining = max(0, Int(code.expires_at / 1000 - context.date.timeIntervalSince1970))
+                        Text(String(format: "Expires in %d:%02d", remaining / 60, remaining % 60))
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Cancel code") { model.perform("cancel_code", id: code.id) }
+                            .font(.system(size: 11)).disabled(model.busy)
                     }
-                }.companionCard()
+                }.padding(14).background(green.opacity(0.05), in: RoundedRectangle(cornerRadius: 10)).padding(.top, 10)
             } else {
-                HStack(spacing: 13) { Image(systemName: "iphone.badge.play").font(.system(size: 22)).foregroundStyle(.secondary); VStack(alignment: .leading, spacing: 5) { Text("No browsers paired yet").font(.system(size: 13, weight: .medium)); Text("Your phone will appear here after you enter a pairing code.").font(.system(size: 12)).foregroundStyle(.secondary) }; Spacer() }.padding(24).companionCard()
+                Text("Code expired. Create a new one above.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
             }
         }
     }
 
-    private var codeHistory: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Pairing code history").font(.system(size: 17, weight: .semibold))
-            Text("Code values are shown once. History keeps dates and outcomes so old codes stay private.").font(.system(size: 12)).foregroundStyle(.secondary)
-            if let events = model.snapshot?.pairing_history, !events.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(events) { event in
-                        HStack {
-                            Image(systemName: "key.horizontal").foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 4) { Text("Created " + shortDate(event.created)).font(.system(size: 12)); Text("Valid until " + shortDate(event.expires)).font(.system(size: 10)).foregroundStyle(.secondary) }
-                            Spacer()
-                            StatusPill(state: event.status)
-                            if event.status == "pending" { Button("Cancel") { model.perform("cancel_code", id: event.id) }.font(.system(size: 11)).disabled(model.busy) }
-                        }.padding(15)
-                        if event.id != events.last?.id { Divider().padding(.horizontal, 15) }
-                    }
-                }.companionCard()
-            } else { Text("New pairing codes will appear here.").font(.system(size: 12)).foregroundStyle(.secondary).padding(20).frame(maxWidth: .infinity, alignment: .leading).companionCard() }
+    private func codeRows(_ events: [PairingEvent]) -> some View {
+        ForEach(events) { event in
+            Divider().padding(.top, 8)
+            HStack(spacing: 12) {
+                Image(systemName: "key.horizontal").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Created " + shortDate(event.created)).font(.system(size: 12))
+                    Text("Valid until " + shortDate(event.expires)).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                StatusPill(state: event.status)
+                if event.status == "pending" {
+                    Button("Cancel code") { model.perform("cancel_code", id: event.id) }.font(.system(size: 11)).disabled(model.busy)
+                }
+            }.padding(.top, 8)
         }
     }
+
+    private func browserRows(_ devices: [Device]) -> some View {
+        ForEach(devices) { device in
+            Divider().padding(.top, 10)
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "iphone").foregroundStyle(.secondary).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(device.name).font(.system(size: 13, weight: .semibold))
+                    Text("Paired " + shortDate(device.created)).font(.system(size: 11)).foregroundStyle(.secondary)
+                    let expiry = device.status == "revoked" ? "Revoked " + shortDate(device.revoked_at ?? device.created)
+                        : device.expires == 0 ? "Never expires" : (device.status == "expired" ? "Expired " : "Expires ") + shortDate(device.expires)
+                    Text(expiry).font(.system(size: 11)).foregroundStyle(.secondary)
+                    if let last = device.last_seen {
+                        Text("Last used " + shortDate(last)).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                StatusPill(state: device.status)
+                if device.status == "active" {
+                    VStack(alignment: .trailing, spacing: 7) {
+                        if let policy = model.snapshot?.access_policy {
+                            BrowserExpiryButton(model: model, device: device, policy: policy)
+                        }
+                        Button("Revoke access") { model.perform("revoke", id: device.id) }.disabled(model.busy)
+                    }.font(.system(size: 11))
+                }
+            }.padding(.top, 10)
+        }
+    }
+
 }
 
 private struct BrowserDurationInput: View {
