@@ -1,3 +1,9 @@
+# Swipe to archive and compact Phone access
+
+- Swipe an idle chat card left to reveal Archive. Tap Archive to review and confirm.
+- Phone access keeps Create new code at the top. Active, used, revoked, and expired codes are grouped in expandable sections. Browser connections have separate Active and Previous lists.
+- Rebuild and reopen Desktop Companion to apply the Mac interface update. Paired web browsers can reload to pick up swipe-to-archive.
+
 # Mobile Send, queue editing and archive
 
 - Send checks the Mac at delivery time. An idle chat starts directly when its live connection is available. A working chat or a chat with earlier messages uses its existing queue. The queue remains available on Macs where live controls are offline. In that case the Mac's queue check can still take several seconds.
