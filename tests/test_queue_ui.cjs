@@ -40,6 +40,20 @@ test('a failed edit retains the draft and reuses its request identity on an expl
  f.ui.reset();assert.equal(f.doc.getElementById('queue-dialog').open,false);assert.equal(f.doc.getElementById('queue-message').value,'');
 });
 const app=fs.readFileSync(__dirname+'/../web/app.js','utf8');
+test('finishing a queue edit rebuilds both row presentations even if a poll saw the edit first',async()=>{
+ const setup=app.slice(app.indexOf('queueUI=CompanionQueue.install('),app.indexOf('onResult:showCommandResult});')+'onResult:showCommandResult});'.length);
+ const ctx={CompanionQueue:{install:options=>options},CompanionConversation:{messageTime:String},steerQueued(){},showCommandResult(){},
+  pendingSignature:'disabled queued row',lastSignature:'disabled receipt',conversationRevision:'already-polled-edit'};
+ let refreshed=false;
+ ctx.refreshChat=async fresh=>{
+  assert.equal(fresh,true);
+  assert.deepEqual([ctx.pendingSignature,ctx.lastSignature,ctx.conversationRevision],['','','']);
+  refreshed=true;
+ };
+ vm.runInNewContext(setup,ctx);
+ await ctx.queueUI.refresh();
+ assert.ok(refreshed);
+});
 function composerFixture(result){
  const doc=document(),drafts=new Map([['chat-1','My photo message']]),photos=new Map([['chat-1',[{id:'one'},{id:'two'}]]]);doc.getElementById('instruction').value='My photo message';const calls=[];
  const context={el:id=>doc.getElementById(id),selected:'chat-1',selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sending:false,connected:true,csrf:'test',chatRequestVersion:2,CompanionConversation:{pickupAnchor:()=>'',queueKey:()=>'[]'},document:doc,conversationPoll:{wake(){}},photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{calls.push(JSON.parse(options.body));return result(context,doc);}};

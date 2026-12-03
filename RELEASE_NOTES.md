@@ -2,6 +2,7 @@
 
 - Chat messages and progress updates display the recorded seconds in the browser’s local time. Queued messages identify their queue time.
 - Approval forms display the option labels supplied by the desktop and return the corresponding option value.
+- Editing a queued message restores its actions when the Mac acknowledges the change, including when a chat refresh arrives first.
 - Shared HTML can include explicitly selected relative stylesheets, scripts and images. Shared documents and downloads retain their filenames. See the sharing instructions in README.
 - Updating from the consolidated release requires a web-service restart to load the response and timestamp handlers. The desktop app and phone tunnel can keep running.
 

@@ -282,7 +282,11 @@ async function steerQueued(instruction,data,expectedTurnId){
 queueUI=CompanionQueue.install({formatTime:CompanionConversation.messageTime,getChat:()=>selectedData,isConnected:()=>Boolean(connected&&selectedData?.control?.available),
  request:(path,payload)=>api(path,{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)}),
  onDeleted:(thread,id)=>deliveryReceipts.withdrawn(thread,id),
- steer:steerQueued,refresh:async()=>{pendingSignature='';await refreshChat();},onResult:showCommandResult});
+ steer:steerQueued,refresh:async()=>{
+  // A poll can render the edited row while its acknowledgement is still in flight.
+  pendingSignature='';lastSignature='';conversationRevision='';
+  await refreshChat(true);
+ },onResult:showCommandResult});
 
 let photoSignature='';
 function renderPhotoDrafts(){
