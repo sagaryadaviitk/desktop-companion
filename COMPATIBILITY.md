@@ -39,8 +39,8 @@ Select `COMPANION_PYTHON` in this terminal using [SETUP prerequisites](SETUP.md#
 2. **Run isolated tests** with Node 24 installed; record these separately from live checks:
 
    ```sh
-   "$COMPANION_PYTHON" -m unittest discover -p 'test_*.py' -q
-   node --test test_*.cjs
+   "$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py' -q
+   node --test tests/test_*.cjs
    ```
 
 3. **Check local operation** after explicit service installation and opening the desktop app yourself:

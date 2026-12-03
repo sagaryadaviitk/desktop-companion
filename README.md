@@ -1,6 +1,6 @@
 # Desktop Companion
 
-Browse the desktop app’s local projects, chats, history, and recorded progress from a paired phone browser. Send text/photos, answer questions and live approvals, and choose a model through the running Mac. Steer is available when the Mac exposes a writable owner for the active turn. No Slack or Telegram integration is required.
+Browse the desktop app’s local projects, chats, history, and recorded progress from a paired phone browser. Send text/photos, answer questions and live approvals, and choose a model through the running Mac. Steer is available when the Mac exposes a writable owner for the active turn. On the standard desktop build tested December 3, mobile Send uses the queue. A follow-up can take several seconds to start. Stop and Steer require a writable connection to the running reply.
 
 For a new installation, start with [SETUP.md](SETUP.md) and the [compatibility and acceptance checklist](COMPATIBILITY.md). Each Mac has independent settings, history, pairing, and tunnel access. A clean source copy starts locally only.
 
@@ -36,9 +36,9 @@ Download a tagged build from [GitHub Releases](https://github.com/sagaryadaviitk
 2. In the terminal where you selected `COMPANION_PYTHON`, choose a permanent source location.
 
 ```sh
-mkdir -p ~/Developer
-cd ~/Developer
-git clone https://github.com/sagaryadaviitk/desktop-companion.git
+mkdir -p ~/Projects
+cd ~/Projects
+git clone --branch v2026.12.03-rc.1 https://github.com/sagaryadaviitk/desktop-companion.git
 cd desktop-companion
 "$COMPANION_PYTHON" manage.py doctor
 "$COMPANION_PYTHON" manage.py setup
@@ -69,13 +69,12 @@ The project includes desktop chats and private media review. Desktop-browser vie
 These Git commands apply to cloned repositories. For a source ZIP, follow [the bundle upgrade guidance](SETUP.md#update-validate-and-export). Use the permanent source folder already installed on **that Mac**. First run `git status --short`; if it reports changes, preserve that work before switching branches or pulling. Select the same supported `COMPANION_PYTHON` as in [SETUP.md](SETUP.md#prerequisites) in each new terminal. Append `--without-app` to doctor when the native app was skipped. Then:
 
 ```sh
-git fetch origin
-git switch main
-git pull --ff-only
+git fetch origin tag v2026.12.03-rc.1
+git merge --ff-only v2026.12.03-rc.1
 git log -1 --oneline
 "$COMPANION_PYTHON" manage.py doctor
-"$COMPANION_PYTHON" -m unittest discover -p 'test_*.py' -q
-node --test test_*.cjs
+"$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py' -q
+node --test tests/test_*.cjs
 ```
 
 Apply only the action required by the changed files or the release note below. Avoid a full-system restart for every pull: it closes established phone-tunnel connections.
@@ -135,7 +134,7 @@ Media responses are streamed with byte ranges for seeking, carry private/no-stor
 
 Open a chat on a paired phone to see its generated images, attached photos, and linked files. Shared reports open as interactive HTML. A saved browser screenshot is omitted. A desktop browser attachment with an actual HTTPS destination can open the original site on your phone.
 
-To attach a self-contained local HTML report or another supported file, run this in the installed Companion folder. The optional preview URL connects an existing laptop link in the chat to the same snapshot on mobile.
+To attach a self-contained local HTML report or another supported file, run this in the installed Companion folder. The optional preview URL connects an existing laptop link in the chat to the same snapshot on mobile. For a touch-friendly report, include a device-width viewport and controls sized for a finger. Companion serves the authored HTML and preserves its layout.
 
 ```sh
 "$COMPANION_PYTHON" manage.py share-response --chat "$CHAT_ID" \
@@ -276,8 +275,8 @@ Commands are durably journaled. Accepted or uncertain submissions are never auto
 ## Validation
 
 ```sh
-"$COMPANION_PYTHON" -m unittest discover -p 'test_*.py'
-node --test test_*.cjs
+"$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py'
+node --test tests/test_*.cjs
 "$COMPANION_PYTHON" manage.py bundle --output Desktop-Companion-source.zip
 ```
 

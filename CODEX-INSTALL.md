@@ -1,16 +1,16 @@
 # Install Desktop Companion on a fresh Mac
 
-Give Codex the release ZIP, its SHA-256 checksum from the sender, the new phone hostname and the intended desktop app. Ask it to install this release on **this Mac** using this guide. The operator completes the desktop sign-in, Cloudflare login, phone pairing and any macOS permission prompts in their own UI.
+Give Codex the release ZIP, the matching .sha256 file from the same release, the new phone hostname and the intended desktop app. Ask it to install this release on **this Mac** using this guide. The operator completes the desktop sign-in, Cloudflare login, phone pairing and any macOS permission prompts in their own UI.
 
-1. **Verify and unpack.** Compare `shasum -a 256 /path/to/package.zip` with the supplied checksum. Extract into an unused permanent folder such as `~/Projects/desktop-companion`. The service root is the extracted directory containing `manage.py`. Keep it at that path. The packaged ZIP attached to this GitHub release contains `RELEASE.json` with the source commit and `SHA256SUMS`. Run `shasum -a 256 -c SHA256SUMS` from the extracted directory. For a Git checkout, verify the release tag and skip the ZIP checksum steps. GitHub’s automatic source archives and plain `manage.py bundle` exports omit these two manifest files.
+1. **Verify and unpack.** Compare `shasum -a 256 /path/to/package.zip` with the supplied checksum. Extract into an unused permanent folder such as `~/Projects/desktop-companion`. The service root is the extracted directory containing `manage.py`. Keep it at that path. The packaged ZIP attached to this GitHub release contains `RELEASE.json` with the source commit and `SHA256SUMS`. Run `shasum -a 256 -c SHA256SUMS` from the extracted directory. For a Git checkout, verify the release tag and skip the ZIP checksum steps. Local `manage.py bundle` exports include file checksums. Tagged Companion packages also include the commit in `RELEASE.json`. GitHub’s automatic source archives omit both generated files.
 2. **Check the Mac.** Read SETUP.md and COMPATIBILITY.md. Check for an existing Companion LaunchAgent, Desktop Companion.app, and listeners on 8765 and 8766. An occupied destination requires the existing-install upgrade procedure in SETUP.md. For managed Macs, follow the organization's background-service and endpoint-security policy.
 3. **Prepare locally.** Use Python 3.11+, Apple command-line tools for the native build, Node 24 for tests and cloudflared for remote access. Open the chosen ChatGPT or Codex app, sign in and create a disposable local chat. Set `COMPANION_PYTHON` to the absolute supported interpreter. Set `COMPANION_APP` to the chosen .app path. From the permanent source directory run:
 
    ```sh
    "$COMPANION_PYTHON" manage.py configure --desktop-app "$COMPANION_APP"
    "$COMPANION_PYTHON" manage.py doctor
-   "$COMPANION_PYTHON" -m unittest discover -p 'test_*.py' -q
-   node --test test_*.cjs
+   "$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py' -q
+   node --test tests/test_*.cjs
    "$COMPANION_PYTHON" manage.py setup
    ```
 

@@ -56,12 +56,23 @@ jobs:
               raise SystemExit('Remove private/generated files from Git: ' + ', '.join(blocked))
           print('Tracked source contains no prohibited runtime paths.')
           PY
+      - name: Build and unpack the release candidate
+        run: |
+          git -c tag.gpgSign=false tag v0.0-ci
+          python manage.py bundle --release-tag v0.0-ci --output "$RUNNER_TEMP/companion.zip"
+          unzip -q "$RUNNER_TEMP/companion.zip" -d "$RUNNER_TEMP/install"
+          cd "$RUNNER_TEMP/install/desktop_companion"
+          shasum -a 256 -c SHA256SUMS
+          python -c 'import json, os; assert json.load(open("RELEASE.json"))["commit"] == os.environ["GITHUB_SHA"]'
       - name: Run Python tests
-        run: python -m unittest discover -p 'test_*.py' -q
+        working-directory: '${{ runner.temp }}/install/desktop_companion'
+        run: python -m unittest discover -s tests -t . -p 'test_*.py' -q
       - name: Run JavaScript tests
-        run: node --test test_*.cjs
+        working-directory: '${{ runner.temp }}/install/desktop_companion'
+        run: node --test tests/test_*.cjs
       - name: Compile native control app without installing it
         if: matrix.python == '3.14'
+        working-directory: '${{ runner.temp }}/install/desktop_companion'
         run: >-
           xcrun swiftc -O -swift-version 5 -parse-as-library
           -module-cache-path "$RUNNER_TEMP/swift-cache"

@@ -11,14 +11,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
-import zipfile
+from distribution.bundle import bundle
 
 from configuration import load,save,ROOT,FILENAME
-
-MODULES=('access.py','approvals.py','build_app.py','companion.py','computer_use.py','configuration.py',
-         'control.py','desktop_runtime.py','inbox.py','manage.py','media.py','new_chat.py','photos.py',
-         'power.py','promotions.py','questions.py','read_cache.py','response_assets.py','remote_access.py','runtime.py','shared_control.py','service.py','system_status.py','transcript.py')
 
 # Columns read by History and NewChat. Keep runtime-supported fallbacks optional:
 # threads.reasoning_effort, receipts.last_published_turn, queue.updated_at_ms.
@@ -113,31 +108,6 @@ def doctor(root=ROOT,*,check_native=True):
     return [{'name':name,'ok':ok,'detail':detail} for name,ok,detail in checks]
 
 
-def bundle(output,root=ROOT):
-    root=Path(root).resolve();output=Path(output).resolve()
-    files=[root/name for name in MODULES]+[root/name for name in ('.gitignore','requirements-shared.txt','config.example.json','README.md','SETUP.md','CODEX-INSTALL.md','COMPATIBILITY.md')]
-    for name in ('.gitattributes','AGENTS.md','CONTRIBUTING.md','RELEASE_NOTES.md','.github/workflows/checks.yml'):
-        path=root/name
-        if path.exists() or path.is_symlink():files.append(path)
-    for directory,patterns in [('web',('*.js','*.css','*.html')),('native',('*.swift',)),
-                               ('cloudflare_fallback',('worker.mjs.template','offline.html','build.py','README.md'))]:
-        for pattern in patterns:files.extend((root/directory).glob(pattern))
-    files.extend(root.glob('test_*.py'));files.extend(root.glob('test_*.cjs'))
-    for file in files:
-        if not file.is_file() or file.is_symlink() or root not in file.resolve().parents:
-            raise ValueError('A required source file is missing or is a symlink. Export stopped.')
-    output.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-    descriptor,temporary=tempfile.mkstemp(prefix='companion-export-',suffix='.zip',dir=output.parent);os.close(descriptor)
-    path=Path(temporary)
-    try:
-        with zipfile.ZipFile(path,'w',compression=zipfile.ZIP_DEFLATED) as archive:
-            for file in sorted(set(files)):
-                archive.write(file,Path('desktop_companion')/file.relative_to(root))
-        path.replace(output);output.chmod(0o600)
-    finally:path.unlink(missing_ok=True)
-    return len(set(files))
-
-
 def main():
     parser=argparse.ArgumentParser(description=__doc__);commands=parser.add_subparsers(dest='command',required=True)
     check=commands.add_parser('doctor')
@@ -146,6 +116,7 @@ def main():
     setup=commands.add_parser('setup');setup.add_argument('--without-app',action='store_true',help='Skip building the native control app during preparation')
     setup.add_argument('--install-service',action='store_true',help='Explicitly install login startup after reviewing machine security requirements')
     export=commands.add_parser('bundle');export.add_argument('--output',type=Path,default=ROOT/'.state/exports/Desktop-Companion-source.zip')
+    export.add_argument('--release-tag', help='Package the exact Git tag and record its commit')
     share=commands.add_parser('share-response',help='Attach a portable file or self-contained report to a desktop chat')
     share.add_argument('--chat',required=True);share.add_argument('--file',type=Path,required=True)
     share.add_argument('--preview-url',help='Existing loopback link for the same report')
@@ -163,7 +134,7 @@ def main():
         print((origin or 'http://127.0.0.1:8765')+route)
         return
     if args.command=='bundle':
-        count=bundle(args.output);print(f'Exported {count} source files: {args.output.resolve()}\nMachine configuration, sessions, photos, logs, and tunnel credentials are excluded.');return
+        count=bundle(args.output,release_tag=args.release_tag);print(f'Exported {count} archive entries: {args.output.resolve()}\nMachine configuration, sessions, photos, logs, and tunnel credentials are excluded.');return
     if args.command=='configure':
         if args.local and (args.hostname or args.tunnel_id):parser.error('--local cannot be combined with remote settings')
         old=load();value={'hostname':old.hostname,'tunnel_id':old.tunnel_id,'desktop_app':old.desktop_app}
