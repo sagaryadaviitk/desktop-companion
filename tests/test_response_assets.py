@@ -31,6 +31,41 @@ class ResponseAssetsTests(unittest.TestCase):
         self.assertEqual(self.assets.listing('other'),[])
         with self.assertRaises(KeyError):self.assets.read('other','shared',ident)
 
+    def test_pack_report_shares_only_selected_resources_and_retains_filename(self):
+        page=self.root/'My report.html'
+        resources=self.root/'static'
+        resources.mkdir()
+        page.write_text('<!doctype html>\n<button>Check</button><link rel="stylesheet" href="static/style.css"><img src="static/pixel.png"><script src="static/code.js"></script>')
+        (resources/'style.css').write_text('body{background:url("pixel.png")}')
+        (resources/'code.js').write_text('document.title="checked"')
+        (resources/'pixel.png').write_bytes(self.image)
+        url=self.assets.publish(CHAT,page,resources=['static/style.css','static/code.js','static/pixel.png'])
+        packaged,mime,name=self.assets.response(CHAT,'shared',url.split('/')[-1])
+        self.assertEqual((mime,name),('text/html','My report.html'))
+        self.assertIn(b'data:text/javascript;base64,'+base64.b64encode(b'document.title="checked"'),packaged)
+        decoded_css=base64.b64decode(packaged.split(b'data:text/css;base64,')[1].split(b'"')[0])
+        self.assertIn(base64.b64encode(self.image),decoded_css)
+        self.assertIn(b'<button>Check</button>',packaged)
+        with self.assertRaisesRegex(ValueError,'Missing report resource'):
+            self.assets.publish(CHAT,page,resources=['static/code.js'])
+        self.assertEqual(self.assets.response(CHAT,'shared',url.split('/')[-1])[0],packaged)
+
+    def test_report_resource_bounds_and_explicit_file_selection(self):
+        from report_assets import pack_report
+        page=self.root/'a.html'
+        page.write_text('<img src="large.png">')
+        (self.root/'large.png').write_bytes(b'x'*40)
+        (self.root/'link.png').symlink_to(self.root/'large.png')
+        with self.assertRaisesRegex(ValueError,'size limit'):
+            pack_report(page.read_bytes(),page,['large.png'],62)
+        for name in ('link.png','../outside.png','unknown.png'):
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,'inside the report folder'):
+                pack_report(page.read_bytes(),page,[name],1024)
+        path=self.root/'Notes.zip';path.write_bytes(b'123')
+        with self.assertRaisesRegex(ValueError,'Only an HTML report'):
+            self.assets.publish(CHAT,path,resources=['large.png'])
+        self.assertEqual(self.assets.response(CHAT,'shared',self.assets.publish(CHAT,path).split('/')[-1]),(b'123','application/zip','Notes.zip'))
+
     def test_thread_output_link_serves_only_files_in_its_own_output_tree(self):
         folder=self.history.home/'visualizations/2026/12/02'/CHAT;folder.mkdir(parents=True)
         path=folder/'report.html';path.write_text('<p>Report</p>')

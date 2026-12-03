@@ -319,3 +319,15 @@ test('Details refreshes a renamed project and live model without replacing uncha
   context.renderPanels(data);
   assert.ok(fieldValues().includes('Renamed chat'));
 });
+
+test('message times keep the local date at rollover and show only recorded precision', () => {
+  const first=new Date(2026,11,3,23,59,7).getTime(), second=first+5000;
+  const format=(t,seconds)=>new Date(t).toLocaleString([],{
+    month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',...(seconds?{second:'2-digit'}:{})
+  });
+  for(const t of [first,second,first+60000])assert.equal(ui.messageTime(t),format(t,true));
+  assert.notEqual(ui.messageTime(first),ui.messageTime(second));
+  assert.equal(ui.messageTime(first,'minute'),format(first,false));
+  for(const t of [null,0,NaN,Infinity])assert.equal(ui.messageTime(t),'Time unavailable');
+  assert.equal(ui.messageTime(first,'unknown'),'Time unavailable');
+});

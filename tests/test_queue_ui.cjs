@@ -14,9 +14,14 @@ function queueFixture(){
  const doc=document(),calls=[],results=[];let refreshes=0,fail=false;const item={id:'queue-1',revision:'a'.repeat(64),text:'Original',editable_text:'Original',can_steer:true,can_edit:true,can_delete:true,attachment_count:1,photos:[{id:'photo-1',name:'Screenshot',url:'/api/photos/photo-1'}]};
  const data={id:'chat-1',control:{live:{queue_steer:true,execution:{turn_id:'turn-1'}}},pending_instructions:[item]},context={window:{},document:doc,crypto:{randomUUID:()=>`request-${calls.length+1}`}};
  vm.runInNewContext(fs.readFileSync(__dirname+'/../web/queue.js','utf8'),context);
- const ui=context.window.CompanionQueue.install({document:doc,getChat:()=>latest||data,isConnected:()=>true,request:async(path,payload)=>{calls.push({path,payload});if(fail)throw Error('Acknowledgement lost');return {state:path.endsWith('edit')?'updated':'deleted',message:'Saved'};},steer:async(item,chat,turnId)=>{steered={item,chat,turnId};if(fail)throw Error('Connection refused');},refresh:async()=>refreshes++,onResult:(...args)=>results.push(args)});
+ const ui=context.window.CompanionQueue.install({document:doc,formatTime:String,getChat:()=>latest||data,isConnected:()=>true,request:async(path,payload)=>{calls.push({path,payload});if(fail)throw Error('Acknowledgement lost');return {state:path.endsWith('edit')?'updated':'deleted',message:'Saved'};},steer:async(item,chat,turnId)=>{steered={item,chat,turnId};if(fail)throw Error('Connection refused');},refresh:async()=>refreshes++,onResult:(...args)=>results.push(args)});
  const rendered=ui.render(data);return {ui,doc,calls,results,data,item,rendered,setChat:chat=>latest=chat,steered:()=>steered,setFail:value=>fail=value,refreshes:()=>refreshes};
 }
+test('a queued row shows the time recorded by the Mac',()=>{
+ const f=queueFixture();
+ f.item.timestamp=1700000000123;
+ assert.ok(walk(f.ui.render(f.data)).some(n=>n.textContent==='Queued on Mac · 1700000000123'));
+});
 test('queued photos have a count and thumbnails; editing preserves the entry rather than sending again',async()=>{
  const f=queueFixture();assert.match(f.rendered.children[0].textContent,/1 photo/);assert.equal(walk(f.rendered).filter(n=>n.tag==='img')[0].src,'/api/photos/photo-1');
  await walk(f.rendered).find(n=>n.dataset.action==='edit').emit('click');assert.equal(f.doc.getElementById('queue-dialog').open,true);assert.equal(f.doc.getElementById('queue-message').value,'Original');assert.equal(f.calls.length,0);
@@ -35,6 +40,20 @@ test('a failed edit retains the draft and reuses its request identity on an expl
  f.ui.reset();assert.equal(f.doc.getElementById('queue-dialog').open,false);assert.equal(f.doc.getElementById('queue-message').value,'');
 });
 const app=fs.readFileSync(__dirname+'/../web/app.js','utf8');
+test('finishing a queue edit rebuilds both row presentations even if a poll saw the edit first',async()=>{
+ const setup=app.slice(app.indexOf('queueUI=CompanionQueue.install('),app.indexOf('onResult:showCommandResult});')+'onResult:showCommandResult});'.length);
+ const ctx={CompanionQueue:{install:options=>options},CompanionConversation:{messageTime:String},steerQueued(){},showCommandResult(){},
+  pendingSignature:'disabled queued row',lastSignature:'disabled receipt',conversationRevision:'already-polled-edit'};
+ let refreshed=false;
+ ctx.refreshChat=async fresh=>{
+  assert.equal(fresh,true);
+  assert.deepEqual([ctx.pendingSignature,ctx.lastSignature,ctx.conversationRevision],['','','']);
+  refreshed=true;
+ };
+ vm.runInNewContext(setup,ctx);
+ await ctx.queueUI.refresh();
+ assert.ok(refreshed);
+});
 function composerFixture(result){
  const doc=document(),drafts=new Map([['chat-1','My photo message']]),photos=new Map([['chat-1',[{id:'one'},{id:'two'}]]]);doc.getElementById('instruction').value='My photo message';const calls=[];
  const context={el:id=>doc.getElementById(id),selected:'chat-1',selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sending:false,connected:true,csrf:'test',chatRequestVersion:2,CompanionConversation:{pickupAnchor:()=>'',queueKey:()=>'[]'},document:doc,conversationPoll:{wake(){}},photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{calls.push(JSON.parse(options.body));return result(context,doc);}};

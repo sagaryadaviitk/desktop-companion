@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 import re
 import sqlite3
+
+from report_assets import pack_report
 from urllib.parse import urlsplit
 
 ID = re.compile(r'[a-zA-Z0-9_-]{1,100}')
@@ -84,7 +86,7 @@ class ResponseAssets:
         self.store=Path(store)
         self.history=history
 
-    def publish(self, thread, file, alias=None):
+    def publish(self, thread, file, alias=None, *, resources=()):
         if not ID.fullmatch(thread):raise ValueError('Invalid chat.')
         path=Path(file).expanduser().resolve(strict=True)
         mime=MIME.get(path.suffix.lower())
@@ -96,6 +98,10 @@ class ResponseAssets:
                 raise ValueError('The preview alias must be a loopback URL.')
         with path.open('rb') as f: raw=f.read(MAX_BYTES+1)
         if len(raw)>MAX_BYTES:raise ValueError('The response file exceeds 32 MiB.')
+        if resources:
+            if mime != 'text/html':
+                raise ValueError('Only an HTML report can include extra resources.')
+            raw = pack_report(raw, path, resources, MAX_BYTES)
         identity=hashlib.sha256((thread+'\0'+str(path)).encode()).hexdigest()
         self.store.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         with closing(sqlite3.connect(self.store)) as db, db:
@@ -147,7 +153,7 @@ class ResponseAssets:
                 if not stat.S_ISREG(info.st_mode) or info.st_size>MAX_BYTES:raise KeyError('Unsupported output')
                 raw=stream.read(MAX_BYTES+1)
                 if len(raw)>MAX_BYTES:raise KeyError('Output too large')
-                return raw,mime
+                return raw,mime,parts[-1]
         finally:os.close(fd)
 
     def listing(self,thread):
@@ -174,21 +180,25 @@ class ResponseAssets:
         return cards
 
     def read(self, thread, kind, ident, index=0):
-        if kind=='output' and re.fullmatch(r'[a-zA-Z0-9_-]{1,1000}',ident):return self.read_output(thread,ident)
+        return self.response(thread, kind, ident, index)[:2]
+
+    def response(self, thread, kind, ident, index=0):
+        if kind=='output' and re.fullmatch(r'[a-zA-Z0-9_-]{1,1000}',ident):
+            return self.read_output(thread,ident)
         if not ID.fullmatch(thread) or not ID.fullmatch(ident):raise KeyError('Invalid response')
         if kind=='shared' and self.store.is_file():
             with closing(sqlite3.connect(self.store.as_uri()+'?mode=ro',uri=True)) as db:
-                row=db.execute('SELECT body,mime FROM responses WHERE thread=? AND id=?',(thread,ident)).fetchone()
+                row=db.execute('SELECT body,mime,name FROM responses WHERE thread=? AND id=?',(thread,ident)).fetchone()
                 if row:return row
         elif kind in ('generated','input') and 0<=index<128:
             with closing(sqlite3.connect(self.history.history.as_uri()+'?mode=ro',uri=True)) as db:
                 row=db.execute('SELECT item_json FROM thread_items WHERE thread_id=? AND item_id=? AND item_type=? AND length(item_json)<?',(thread,ident,'imageGeneration' if kind=='generated' else 'userMessage',MAX_BYTES*2)).fetchone()
                 if row:
                     value=json.loads(row[0])
-                    if kind=='generated' and value.get('status')=='completed':return photo(value.get('result'))
+                    if kind=='generated' and value.get('status')=='completed':return (*photo(value.get('result')), None)
                     parts=value.get('content') or []
                     if kind=='input' and 0<=index<len(parts) and isinstance(parts[index],dict):
                         part=parts[index]
-                        if part.get('type')=='localImage':return read_attached_raster(part.get('path'))
-                        if part.get('type')=='image':return photo(part.get('image_url') or part.get('url'))
+                        if part.get('type')=='localImage':return (*read_attached_raster(part.get('path')), Path(part['path']).name)
+                        if part.get('type')=='image':return (*photo(part.get('image_url') or part.get('url')), None)
         raise KeyError('Response unavailable')

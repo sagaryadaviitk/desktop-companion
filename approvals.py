@@ -64,11 +64,16 @@ def simple_fields(schema):
         if s.get('type') not in ('string','boolean','integer','number'):return None
         if any(word in name.lower() for word in ('password','secret','token','credential','otp')):return None
         if 'enum' in s and (not isinstance(s['enum'],list) or not 1<=len(s['enum'])<=30 or any(not isinstance(v,str) or len(v)>500 for v in s['enum']) or s['type']!='string'):return None
+        if 'enumNames' in s:
+            labels = s['enumNames']
+            if (not isinstance(labels, list) or 'enum' not in s or len(labels) != len(s['enum'])
+                    or any(not isinstance(label, str) or not label.strip() or len(label) > 500 for label in labels)):
+                return None
         for limit in ('minLength','maxLength','minimum','maximum'):
             if limit in s and (type(s[limit]) not in (int,float) or not math.isfinite(s[limit])):return None
         fields.append({'id':name,'label':s.get('title') or name,'description':s.get('description') or '',
                        'type':s['type'],'required':name in required,
-                       **{k:s[k] for k in ('enum','minLength','maxLength','minimum','maximum') if k in s}})
+                       **{k:s[k] for k in ('enum','enumNames','minLength','maxLength','minimum','maximum') if k in s}})
     return fields
 
 
@@ -150,7 +155,7 @@ def build_request(request,state,owner,redact=lambda s:s):
         if mode=='url' or kind in ('browser_auth','browser_email_otp','tool_suggestion') or isinstance(meta,dict) and ('openai/confirmation' in meta or '_codex_apps' in meta):fields=None
         if isinstance(meta,dict) and meta.get('approveDisabled') is True:fields=None
         if fields is not None and complete:
-            view['fields']=[{k:text(v) if k in ('label','description') else [text(item) for item in v] if k=='enum' else v for k,v in f.items()} for f in fields]
+            view['fields']=[{k:text(v) if k in ('label','description') else [text(item) for item in v] if k in ('enum','enumNames') else v for k,v in f.items()} for f in fields]
             connector=str(meta.get('connector_id','')) if isinstance(meta,dict) else ''
             computer=connector=='computer-use' or connector.startswith('computer-use-')
             modes=meta.get('persist',[]) if isinstance(meta,dict) else []

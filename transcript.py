@@ -3,13 +3,14 @@ from collections import deque
 from datetime import datetime
 import json
 import os
+import re
 from pathlib import Path
 import stat
 
 from read_cache import ReadCache
 
 
-def public_item(item, stamp, public_text):
+def public_item(item, stamp, public_text, precision="second"):
     kind = item.get('type')
     if kind == 'steeringUserMessage':
         if item.get('status') != 'accepted':
@@ -26,6 +27,7 @@ def public_item(item, stamp, public_text):
         return None
     return {'id': identity, 'role': 'user' if kind == 'userMessage' else 'assistant',
             'phase': item.get('phase') or '', 'text': text, 'timestamp': stamp,
+            **({'timestamp_precision': precision} if precision != 'second' else {}),
             'photos': [], 'client_id': item.get('clientId') if kind == 'userMessage' and isinstance(item.get('clientId'), str) else None}
 
 
@@ -54,9 +56,15 @@ def merge_tail(messages, tail):
         if not item['timestamp'] or (item['timestamp'] < newest and not after_last):
             continue
         previous = pending.get(item['id'])
+        merged = item
         if previous and item['role'] == 'assistant' and previous['text'].startswith(item['text']):
-            continue
-        pending[item['id']] = item
+            merged = previous
+        if previous and merged.get('timestamp_precision') == 'unknown':
+            other = item if merged is previous else previous
+            if other.get('timestamp_precision') != 'unknown':
+                merged = {**merged, 'timestamp': other['timestamp'],
+                          'timestamp_precision': other.get('timestamp_precision', 'second')}
+        pending[item['id']] = merged
     ordinal = max((m['ordinal'] for m in indexed), default=0)
     messages[:] = indexed
     for index, item in enumerate(sorted(pending.values(), key=lambda m: m['timestamp']), 1):
@@ -70,10 +78,11 @@ def owner_tail(turns, public_text):
         for item in turn.get('items') or []:
             if not isinstance(item, dict):
                 continue
-            stamp = item.get('startedAtMs') or item.get('completedAtMs') or stamp
+            event_stamp = item.get('startedAtMs') or item.get('completedAtMs')
+            stamp = event_stamp or stamp
             if item.get('type') in ('agentMessage', 'userMessage', 'steeringUserMessage') and type(stamp) in (int, float):
-                candidates.append((item, stamp))
-    return [message for item, stamp in candidates if (message := public_item(item, stamp, public_text))]
+                candidates.append((item, stamp, "second" if event_stamp else "unknown"))
+    return [message for item, stamp, precision in candidates if (message := public_item(item, stamp, public_text, precision))]
 
 
 class SessionTail:
@@ -155,4 +164,5 @@ class SessionTail:
         # Older id-less records lack a stable join to the native history projection.
         return public_item({'type': kind, 'id': item.get('id'), 'phase': item.get('phase'),
                             'content': [{'type': 'text', 'text': text}], 'text': text},
-                           int(instant.timestamp()*1000), public_text)
+                           int(instant.timestamp()*1000), public_text,
+                           'second' if re.search(r'[T ]\d{2}:\d{2}:\d{2}', entry['timestamp']) else 'minute')

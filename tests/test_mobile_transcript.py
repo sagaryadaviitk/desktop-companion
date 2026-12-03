@@ -96,6 +96,20 @@ class MobileTranscriptTests(unittest.TestCase):
         self.assertEqual(len(msg),4)
         self.assertNotIn('INTERNAL',json.dumps(msg))
 
+    def test_message_timestamp_precision_uses_the_event_and_not_a_previous_item(self):
+        from transcript import SessionTail, owner_tail
+        public=self.history.public_text
+        tail=owner_tail([{'turnStartedAtMs':1000,'items':[
+            {'type':'agentMessage','id':'first','text':'A','startedAtMs':3456},
+            {'type':'agentMessage','id':'next','text':'B'}]}],public)
+        self.assertEqual(tail[0]['timestamp'],3456)
+        self.assertEqual(tail[1]['timestamp_precision'],'unknown')
+        event={'type':'response_item','timestamp':'2026-12-03T23:59Z',
+               'payload':{'type':'message','role':'assistant','phase':'final_answer','id':'msg','content':[{'type':'output_text','text':'old'}]}}
+        self.assertEqual(SessionTail._message(event,public)['timestamp_precision'],'minute')
+        event['timestamp']='2026-12-04T00:00:09Z'
+        self.assertEqual(SessionTail._message(event,public).get('timestamp_precision','second'),'second')
+
     def test_large_session_tail_skips_partial_lines_and_invalid_records(self):
         self.reply('early','outside bounded tail')
         with self.path.open('ab') as stream:

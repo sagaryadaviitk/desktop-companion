@@ -39,6 +39,7 @@ promotions.py
 questions.py
 read_cache.py
 remote_access.py
+report_assets.py
 requirements-shared.txt
 response_assets.py
 runtime.py
