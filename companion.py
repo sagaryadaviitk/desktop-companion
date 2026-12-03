@@ -28,7 +28,7 @@ from power import cached_power_state
 from inbox import Inbox
 from runtime import AccountMonitor, SharedRuntime, RuntimeUnavailable
 from questions import pending_questions, answer_envelope, answer_identity, queued_question_answers, replies as question_replies
-from desktop_runtime import DesktopRuntime,EarlierWorkPending,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
+from desktop_runtime import DesktopRuntime,DesktopSnapshotTooLarge,EarlierWorkPending,SendNotDispatched,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
 from approvals import ApprovalChanged, digest as approval_digest
 from computer_use import computer_use_snapshot
 from read_cache import ReadCache
@@ -297,6 +297,7 @@ class History:
         for row in rows:
             value=self._public_thread(row,roots)
             value["last_recorded_turn"]=statuses.get(row["id"])
+            value['has_queued_messages']=row['id'] in queued
             value.update(summaries[row['id']]);receipt=receipts.get(row['id'])
             # A desktop read receipt for an older published turn cannot clear a new reply.
             value['desktop_unread']=True if receipt and receipt[0] else False if receipt and receipt[1] and receipt[1]==(value['last_recorded_turn'] or {}).get('turn_id') else None
@@ -390,6 +391,20 @@ class History:
         if row is None:
             raise KeyError(thread_id)
         return bool(row["archived"])
+
+    def recorded_work_pending(self, thread_id):
+        with readonly_db(self.history) as db:
+            turn = db.execute(
+                'SELECT status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',
+                (thread_id,),
+            ).fetchone()
+        if turn and turn['status']=='inProgress':
+            return True
+        path = self.home / 'queue_1.sqlite'
+        if not path.exists():
+            return False
+        with readonly_db(path) as db:
+            return db.execute('SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1', (thread_id,)).fetchone() is not None
 
     def read_thread(self, thread_id, before=None):
         if not THREAD_ID.fullmatch(thread_id):
@@ -1270,6 +1285,32 @@ class Handler(BaseHTTPRequestHandler):
                     except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
                 result=self.server.journal.execute(identity,{'operation':'rename',**payload},rename)
                 return self.reply(200 if result['state']=='updated' else 409,result)
+            if self.path=='/api/chat/archive':
+                payload = self.read_payload()
+                identity, thread_id = payload.get('command_id'), payload.get('thread_id')
+                if not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',identity):
+                    raise ValueError('Invalid request ID.')
+                if not isinstance(thread_id,str) or not THREAD_ID.fullmatch(thread_id):
+                    raise ValueError('Invalid chat ID.')
+                if not self.server.new_chat or not self.server.bridge.availability()['available']:
+                    return self.reply(409,{'error':'Archiving is unavailable in this viewer.'})
+                def archive():
+                    thread = self.server.history.read_thread(thread_id)
+                    if thread['subagent']:
+                        raise ControlError('Only main chats can be archived from Companion.')
+                    if not thread['archived']:
+                        if self.server.history.recorded_work_pending(thread_id) or self.execution_state(thread)['status']=='working':
+                            raise ControlError('Wait for this chat and its queue to finish before archiving.')
+                        try:
+                            self.server.new_chat.archive(thread_id)
+                        except (RuntimeUnavailable, OSError) as error:
+                            if not self.server.history.is_archived(thread_id):
+                                raise ControlError('The Mac could not confirm the archive. Refresh to check the chat.',uncertain=True) from error
+                    if not self.server.history.is_archived(thread_id):
+                        raise ControlError('The Mac could not confirm the archive. Refresh to check the chat.',uncertain=True)
+                    return {'state':'archived','message':'Chat archived.'}
+                result = self.server.journal.execute(identity, {'operation':'archive','thread_id':thread_id}, archive)
+                return self.reply(200 if result['state']=='archived' else 409,result)
             if self.path in ('/api/photos','/api/photos/remove'):
                 if not self.server.photos or not self.server.bridge.availability()['available']:return self.reply(409,{'error':'Photo attachments are unavailable in this viewer.'})
                 payload=self.read_payload();owner=session['id'] if session else 'local'
@@ -1468,15 +1509,43 @@ class Handler(BaseHTTPRequestHandler):
         photo_paths=self.server.photos.resolve(photo_ids,thread_id,session['id'] if session else 'local') if photo_ids else []
         message=message.strip() or 'Photo attached.'
         mode=payload.get('mode','queue')
-        if mode not in ('queue','steer','send','queue_and_open'):raise ValueError('Invalid instruction mode.')
-        if mode in ('queue','queue_and_open'):
+        if mode not in ('auto','queue','steer','send','queue_and_open'):raise ValueError('Invalid instruction mode.')
+        if mode in ('auto','queue','queue_and_open'):
             archived=self.server.history.is_archived(thread_id)
         else:
             thread=self.server.history.read_thread(thread_id)
             archived=thread['archived']
         if archived:
             return self.reply(409,{"state":"rejected","message":"Restore this archived chat in the desktop app before queueing instructions."})
-        if mode=='steer':
+        def enqueue(open_desktop=False):
+            receipt = self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
+            if open_desktop:
+                receipt['desktop_opened'] = False
+                try:
+                    self.server.new_chat.opener(thread_id)
+                except (OSError,subprocess.SubprocessError):
+                    receipt['message'] = 'Queued on your Mac. Open this chat there to start the message.'
+                else:
+                    receipt.update(desktop_opened=True,message='Queued on your Mac. This chat will pick it up when ready.')
+            return receipt
+        if mode=='auto':
+            if not self.server.bridge.availability()['available']:
+                return self.reply(409,{'state':'rejected','message':'Sending is unavailable in this viewer.'})
+            def action():
+                if self.server.history.recorded_work_pending(thread_id):
+                    return enqueue()
+                if self.server.runtime:
+                    try:
+                        if photo_paths:return self.server.runtime.send_now(thread_id,message,photos=photo_paths)
+                        return self.server.runtime.send_now(thread_id,message)
+                    except EarlierWorkPending:
+                        return enqueue()
+                    except (SendNotDispatched, DesktopSnapshotTooLarge):
+                        pass  # The start RPC was never sent. It is safe to enter the queue.
+                    except RuntimeUnavailable as error:
+                        raise ControlError(str(error),uncertain=True) from error
+                return enqueue(open_desktop=bool(self.server.new_chat))
+        elif mode=='steer':
             if not self.server.runtime or not self.server.bridge.availability()['available']:
                 return self.reply(409,{'error':SharedRuntime.REASON})
             expected=payload.get('expected_turn_id')
@@ -1504,19 +1573,12 @@ class Handler(BaseHTTPRequestHandler):
                         pass  # The owner confirmed that no start request was sent.
                     except RuntimeUnavailable as error:
                         raise ControlError(str(error), uncertain=True) from error
-                return self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
+                return enqueue()
         else:
             if mode=='queue_and_open' and not self.server.new_chat:
                 return self.reply(409,{'error':'Opening this chat on your Mac is unavailable.'})
             def action():
-                receipt=self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
-                if mode=='queue_and_open':
-                    receipt['desktop_opened']=False
-                    try:self.server.new_chat.opener(thread_id)
-                    except (OSError,subprocess.SubprocessError):
-                        receipt['message']='Queued on your Mac. Open this chat there to start the message.'
-                    else:receipt.update(desktop_opened=True,message='Queued on your Mac. This chat will pick it up when ready.')
-                return receipt
+                return enqueue(open_desktop=mode=='queue_and_open')
         if photo_ids:
             original_action=action
             def action():

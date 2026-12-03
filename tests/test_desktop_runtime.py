@@ -341,7 +341,8 @@ class DesktopRuntimeTests(unittest.TestCase):
         item=self.promotion_runtime()
         with patch.object(self.runtime,'client',side_effect=ConnectionRefusedError()):
             caps=self.runtime.capabilities('chat-1')
-            self.assertTrue(caps['queue_steer_reconnect'])
+            self.assertEqual(caps['stage'],'listener_refused')
+            self.assertFalse(caps.get('queue_steer'))
             self.assertFalse(caps['steer'])
             with self.assertRaisesRegex(QueueNotClaimed,'left the message in the queue'):
                 self.runtime.promote_queued('chat-1',item,'turn-1')

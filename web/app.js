@@ -11,6 +11,7 @@ const sendingChats=new Set();
 const commandAttempts=CompanionConversation.draftMap('attempts');
 const messageSignatures=new WeakMap();
 let inboxView="recent",homeSignature="",deliveryMode="queue",markingAll=false,modelSaving=false;
+let archiveRequest=null,archiving=false;
 const readAcknowledgements=new Map(),modelAttempts=new Map();
 const readRequests=new Set();
 let displayedRevision=null,readFrame=0,refreshPromise=null,chatRequestVersion=0;
@@ -76,6 +77,8 @@ function lockScreen(){
   photoDrafts.clear();photoUploads.clear();queueSteering.clear();clearTimeout(resultTimer);renderPhotoDrafts();questionDrafts.clear();questionBusy.clear();questionErrors.clear();questionSignature='';el('questions-banner').hidden=true;el('question-cards').replaceChildren();
   for(const id of ['usage-dialog','model-dialog','phone-dialog','photo-storage-dialog','questions-dialog','host-dialog','new-chat-dialog','account-dialog','chat-actions-dialog','system-dialog'])if(el(id).open)el(id).close();
   newChatFlow?.reset();newChatDrafts.clear();el('new-chat').disabled=true;
+  if(el('archive-dialog').open)el('archive-dialog').close();
+  archiveRequest=null;archiving=false;
   healthFlow?.reset();
   queueUI?.reset();approvalUI?.reset();el('photo-storage-drafts').replaceChildren();el('photo-storage-status').textContent='';
   chats=[];projects=[];selected=null;selectedData=null;csrf="";lastSignature="";panelSignature="";projectSignature="";initialSelectionPending=true;messageMap.clear();nextBefore=null;loadedEarlier=false;
@@ -168,7 +171,7 @@ function renderHome(){
   el('mark-all-read').disabled=markingAll||!connected||!visibleChats().some(chat=>chat.unread);
   el('mark-all-read').textContent=markingAll?'Marking…':'Mark seen';
   const visible=visibleChats();
-  const signature=JSON.stringify([visible.map(chat=>[chat.id,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),chat.project_keys,executionStatus(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
+  const signature=JSON.stringify([visible.map(chat=>[chat.id,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),chat.project_keys,executionStatus(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
   if(signature===homeSignature)return;homeSignature=signature;
   const stats=[[String(unread.length),'Unread updates'],[String(working.length),'Chats in progress'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
   el('inbox-overview').replaceChildren();el('home-stats').replaceChildren();
@@ -179,7 +182,7 @@ function renderHome(){
   }
   el('home-chats').replaceChildren();
   const ordered=visible;
-  for(const chat of ordered){const button=chatCard(chat,true);el('home-chats').append(button);}
+  for(const chat of ordered)el('home-chats').append(chatRow(chat,true));
   if(!ordered.length){const empty=document.createElement('p');empty.className='empty-message';empty.textContent=inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';el('home-chats').append(empty);}
   el('home-chats-heading').textContent=inboxView==='reply'?'Needs your response':inboxView==='unread'?'Unread conversations':inboxView==='working'?'Working now':'Recent conversations';
   const fresh=visible.filter(chat=>chat.unread).length;el('home-updated').textContent=fresh?`${fresh} with unread updates`:inboxView==='unread'?'You’re caught up':`${visible.length} conversations`;
@@ -187,6 +190,60 @@ function renderHome(){
 function statsKey(chats){return [chats.length,chats.filter(chat=>chat.unread).length,chats.filter(chat=>executionStatus(chat)==='working').length];}
 
 function projectLabel(chat){const keys=chat.project_keys||[chat.project_key],filter=el('project-filter').value;return projects.find(project=>project.id===filter&&keys.includes(project.id))||projects.find(project=>project.kind==='project'&&keys.includes(project.id))||projects.find(project=>keys.includes(project.id))||{id:chat.project_key||'',name:chat.workspace||'Personal chat',kind:'folder'};}
+function canArchive(chat){
+  return Boolean(connected&&currentStatus?.control?.available&&!chat.archived&&!chat.subagent&&!chat.has_queued_messages&&!workingChat(chat));
+}
+function chatRow(chat,home=false){
+  const card=chatCard(chat,home);
+  if(!canArchive(chat))return card;
+  const row=document.createElement('div'),option=document.createElement('button');
+  row.className='chat-row';option.className='quiet-button chat-row-action';option.type='button';
+  option.textContent='⋯';option.setAttribute('aria-label','Archive '+chat.title);
+  const open=()=>openArchive(chat.id);
+  option.addEventListener('click',open);row.append(card,option);
+  let start=null;
+  row.addEventListener('touchstart',event=>{start=event.touches.length===1?event.touches[0]:null;},{passive:true});
+  row.addEventListener('touchcancel',()=>{start=null;});
+  row.addEventListener('touchend',event=>{
+    if(!start)return;
+    const end=event.changedTouches[0],x=start.clientX-end.clientX,y=Math.abs(start.clientY-end.clientY);start=null;
+    if(event.cancelable&&x>64&&x>2*y){event.preventDefault();open();}
+  });
+  return row;
+}
+function openArchive(id){
+  const chat=chats.find(item=>item.id===id);
+  if(!chat||!canArchive(chat)||el('archive-dialog').open)return;
+  archiveRequest={id,command:crypto.randomUUID()};
+  el('archive-title').textContent=chat.title;
+  el('archive-error').hidden=true;el('archive-confirm').disabled=false;el('archive-cancel').disabled=false;
+  el('archive-dialog').showModal();
+}
+el('archive-cancel').addEventListener('click',()=>el('archive-dialog').close());
+el('archive-dialog').addEventListener('cancel',event=>{if(archiving)event.preventDefault();});
+el('archive-confirm').addEventListener('click',async()=>{
+  if(!archiveRequest||archiving||!connected)return;
+  const {id,command}=archiveRequest,version=authVersion,error=el('archive-error');
+  if(sendingChats.has(id)||drafts.get(id)?.trim()||photoDrafts.get(id)?.length){
+    error.textContent='Finish or clear the draft in this chat before archiving.';error.hidden=false;return;
+  }
+  archiving=true;error.hidden=true;el('archive-confirm').disabled=true;el('archive-cancel').disabled=true;
+  try{
+    const result=await api('/api/chat/archive',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:id,command_id:command})});
+    if(version!==authVersion)return;
+    el('archive-dialog').close();archiveRequest=null;
+    chats=chats.map(chat=>chat.id===id?{...chat,archived:true}:chat);
+    renderChats();el('inbox-message').textContent=result.message;
+    await refreshAll(true,true);
+  }catch(problem){
+    if(version===authVersion){
+      error.textContent=problem.message;error.hidden=false;
+      if(problem.result?.state==='rejected')archiveRequest.command=crypto.randomUUID();
+    }
+  }finally{
+    if(version===authVersion){archiving=false;el('archive-confirm').disabled=false;el('archive-cancel').disabled=false;}
+  }
+});
 function chatCard(chat,home=false){
   const button=document.createElement('button');button.type='button';button.className=(home?'home-chat':'chat')+(!home&&chat.id===selected&&!document.body.classList.contains('home-open')?' selected':'')+(chat.unread?' unread':'');button.dataset.chat=chat.id;
   button.setAttribute('aria-pressed',String(!home&&chat.id===selected&&!document.body.classList.contains('home-open')));button.title=chat.title;
@@ -495,13 +552,13 @@ function renderChats() {
   renderHome();
   el("chat-count").textContent = `${visible.length}`;
   el("workspace-summary").textContent=`${projects.filter(project=>project.kind==="project").length} projects · ${chats.length} chats · ${chats.filter(chat=>chat.archived).length} archived`;
-  const signature=JSON.stringify([visible,visible.map(executionStatus),visible.map(approvalCount),visible.map(questionCount),selected,inboxView,el('project-filter').value,projects.map(p=>[p.id,p.name]),document.body.classList.contains('home-open')]);if(signature===chatSignature)return;chatSignature=signature;
+  const signature=JSON.stringify([visible,visible.map(executionStatus),visible.map(approvalCount),visible.map(questionCount),visible.map(canArchive),selected,inboxView,el('project-filter').value,projects.map(p=>[p.id,p.name]),document.body.classList.contains('home-open')]);if(signature===chatSignature)return;chatSignature=signature;
   const panel=el("chats"),oldTop=panel.scrollTop,focused=document.activeElement?.dataset.chat;
   panel.replaceChildren();
   // The catalog already uses the desktop's saved recency order. Badges never change it.
   const ordered = visible;
   for (const chat of ordered) {
-    el("chats").append(chatCard(chat));
+    el("chats").append(chatRow(chat));
   }
   if (!visible.length) {const text=document.createElement("p");text.className="empty-message";text.textContent=inboxView==='working'?'No chats in this view have a live or recorded turn in progress.':inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';el("chats").append(text);}
   panel.scrollTop=oldTop;if(focused)[...panel.querySelectorAll("button")].find(button=>button.dataset.chat===focused)?.focus({preventScroll:true});
@@ -998,14 +1055,14 @@ el("composer").addEventListener("submit",async event=>{
   const target=selected,version=authVersion,original=el("instruction").value;
   let attempt=prior;
   if(!attempt||!attempt.retrying&&(attempt.message!==message||JSON.stringify(attempt.photos)!==JSON.stringify(draftPhotos))){
-    attempt={message,mode:deliveryMode,photos:draftPhotos,turn:turn?.turn_id,id:crypto.randomUUID()};
+    attempt={message,mode:deliveryMode==='steer'?'steer':'auto',pickup:deliveryMode==='queue_and_open',photos:draftPhotos,turn:turn?.turn_id,id:crypto.randomUUID()};
   }
   const photos=attempt.photos;
   const mode=attempt.mode;
   if(!attempt.retrying&&((mode==='steer'&&!selectedData.control.live?.steer)||(mode==='send'&&!selectedData.control.live?.send_now)))return;
   commandAttempts.set(target,attempt);
   const checking=Boolean(attempt.retrying);
-  const pickup=mode==='queue_and_open';
+  const pickup=attempt.pickup??(mode==='queue_and_open');
   deliveryReceipts.begin(target,attempt.id,attempt.message,(photoDrafts.get(target)||[]).filter(photo=>photos.includes(photo.id)),pickup&&!checking?CompanionConversation.queueKey(selectedData):null,pickup?CompanionConversation.pickupAnchor(selectedData):'');
   sendingChats.add(target);renderMessages();jumpLatest();updateComposer();
   el("command-result").textContent=pickup?'':mode==='steer'?'Sending to the active desktop turn…':mode==='send'?'Starting the next desktop turn…':"Queueing for the selected desktop chat…";
@@ -1023,10 +1080,10 @@ el("composer").addEventListener("submit",async event=>{
     if(version!==authVersion)return;
     deliveryReceipts.settle(target,attempt.id,result,chatRequestVersion);
     commandAttempts.delete(target);
-    if(result.state==='queued'&&!pickup&&selected===target)queueUI.reveal();
+    if(result.state==='queued'&&result.desktop_opened!==true&&selected===target)queueUI.reveal();
     photoDrafts.set(target,(photoDrafts.get(target)||[]).filter(photo=>!photos.includes(photo.id)));
     if(message===attempt.message&&drafts.get(target)===original)drafts.delete(target);
-    if(selected===target){showCommandResult(pickup&&result.desktop_opened===true?'':result.message,true);if(message===attempt.message&&el("instruction").value===original)el("instruction").value="";}
+    if(selected===target){showCommandResult(result.desktop_opened===true?'Queued on your Mac.':result.message,true);if(message===attempt.message&&el("instruction").value===original)el("instruction").value="";}
   }catch(error){if(version!==authVersion)return;attempt.retrying=true;const rejected=!checking&&(error.result?.state==='rejected'||error.status>=400&&error.status<500&&error.result?.state!=='unknown'&&error.status!==429);if(rejected)commandAttempts.delete(target);else commandAttempts.set(target,attempt);deliveryReceipts.remove(attempt.id);if(version===authVersion&&selected===target)el("command-result").textContent=rejected?`${error.message} Your draft is kept. Refresh and send again when ready.`:`${error.message} Your draft is kept. Check ${mode==='queue'?'the queued follow-ups':'the desktop conversation'} before retrying; an unchanged retry uses the same request ID.`;}
   finally{if(version===authVersion){sendingChats.delete(target);if(selected===target){renderMessages();updateComposer();if(pickup&&!document.hidden)conversationPoll.wake();else await refreshChat(true);}}}
 });
@@ -1076,7 +1133,7 @@ async function connectChat(){
   }catch(error){if(isCurrent())showCommandResult(error.message);}
   finally{if(version===authVersion&&selection===selectionVersion){connectingChat=false;updateComposer();}}
 }
-if(window.CompanionUpdates)updater=CompanionUpdates.install({loadedBuild,hasDraft:hasUnsentDraft,isBusy:()=>photoStorageBusy||approvalUI?.busy()||sendingChats.size>0||deliveryReceipts.hasPending()||photoUploads.size>0||questionBusy.size>0||queueUI?.isBusy()||modelSaving||renamingChat||newChatFlow?.isBusy()||connectingChat,isInteracting:()=>Boolean(document.querySelector('dialog[open]'))||document.activeElement?.matches('input,textarea,select'),onBusy:()=>{const message='Wait for the current operation to finish before reloading.';if(el('account-dialog').open)el('reload-result').textContent=message;else if(document.body.classList.contains('home-open')||!selected)showNotice(message);else showCommandResult(message);}});
+if(window.CompanionUpdates)updater=CompanionUpdates.install({loadedBuild,hasDraft:hasUnsentDraft,isBusy:()=>photoStorageBusy||approvalUI?.busy()||sendingChats.size>0||deliveryReceipts.hasPending()||photoUploads.size>0||questionBusy.size>0||queueUI?.isBusy()||modelSaving||renamingChat||archiving||newChatFlow?.isBusy()||connectingChat,isInteracting:()=>Boolean(document.querySelector('dialog[open]'))||document.activeElement?.matches('input,textarea,select'),onBusy:()=>{const message='Wait for the current operation to finish before reloading.';if(el('account-dialog').open)el('reload-result').textContent=message;else if(document.body.classList.contains('home-open')||!selected)showNotice(message);else showCommandResult(message);}});
 el('app-reload').addEventListener('click',()=>updater?.reload());
 window.addEventListener('pageshow',event=>{if(event.persisted&&!document.body.classList.contains('signed-out'))refreshAll(true);});
 function wakeReads(){workspacePoll.wake();conversationPoll.wake();}

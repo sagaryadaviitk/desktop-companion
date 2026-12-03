@@ -124,8 +124,8 @@ test('idle mobile Send uses inline feedback and preserves a failed open warning'
   let wake=0,notice=null,revealed=false;
   Object.assign(f.context,{deliveryMode:'queue_and_open',queueUI:{reveal(){revealed=true;}},conversationPoll:{wake(){wake++;}},showCommandResult(message){notice=message;}});
   await f.submit();
-  assert.equal(wake,1);assert.equal(revealed,false);assert.equal(f.calls.length,1);
-  assert.equal(notice,opened?'':'Open the chat on your Mac.');
+  assert.equal(wake,1);assert.equal(revealed,!opened);assert.equal(f.calls.length,1);assert.equal(f.calls[0].mode,'auto');
+  assert.equal(notice,opened?'Queued on your Mac.':'Open the chat on your Mac.');
  }
 });
 
@@ -150,43 +150,31 @@ test('a queued action stays bound to the displayed turn even if the Mac advances
  }
 });
 
-test('Try Steer is visible in a recorded active turn and can recheck a recovered owner',async()=>{
- for(const recovers of [false,true]){
-  const f=queueFixture();f.data.control.live={queue_steer_reconnect:true};
-  f.data.last_recorded_turn={status:'inProgress',turn_id:'turn-1'};
-  const row=f.ui.render(f.data),button=walk(row).find(n=>n.dataset.action==='steer');
-  assert.equal(row.open,true);assert.equal(button.textContent,'Try Steer');
-  assert.ok(walk(f.ui.waitingMessage(f.item,f.data,'Waiting')).some(n=>n.dataset.action==='steer'&&n.textContent==='Try Steer'));
-  f.setFail(!recovers);
-  if(recovers)f.setChat({...f.data,control:{live:{queue_steer:true,execution:{turn_id:'turn-1'}}}});
-  await button.emit('click');
-  assert.equal(f.steered().turnId,'turn-1');assert.equal(f.steered().item,f.item);
-  assert.equal(f.results.length,recovers?0:1);
-  assert.equal(button.disabled,false);
-  assert.equal(f.calls.length,0);
+test('recorded activity after a refused connection exposes Edit and Delete but does not offer Steer',()=>{
+ const f=queueFixture();
+ f.data.control.live={stage:'listener_refused',queue_steer_reconnect:true};
+ f.data.last_recorded_turn={status:'inProgress',turn_id:'turn-1'};
+ for(const container of [f.ui.render(f.data),f.ui.waitingMessage(f.item,f.data,'Waiting')]){
+  const actions=walk(container).map(node=>node.dataset.action);
+  assert.ok(actions.includes('edit'));assert.ok(actions.includes('delete'));assert.ok(!actions.includes('steer'));
  }
 });
 
-test('a retry needs the supported bridge, a recorded active turn and a steerable item',()=>{
- const f=queueFixture(),base={...f.data,last_recorded_turn:{status:'inProgress',turn_id:'turn-1'},control:{live:{queue_steer_reconnect:true}}};
- for(const override of [{control:{live:{}}},{control:{available:false,live:{queue_steer_reconnect:true}}},{last_recorded_turn:{status:'completed',turn_id:'turn-1'}},{last_recorded_turn:{status:'inProgress'}},{archived:true},{pending_instructions:[{...f.item,can_steer:false}]}]){
-  assert.equal(walk(f.ui.render({...base,...override})).some(n=>n.dataset.action==='steer'),false);
- }
-});
-
-test('queued question replies use the same reconnect action and stay tied to the displayed reply',async()=>{
+test('a queued question offers live steering only for its confirmed turn',async()=>{
  const f=questionFixture(),ctx=f.context,chat=ctx.selectedData;
  chat.id='chat';chat.last_recorded_turn={status:'inProgress',turn_id:'turn-1'};
- chat.control.live={queue_steer_reconnect:true};
+ chat.control.live={stage:'listener_refused'};
  const item={id:'queued-answer',revision:'rev',can_steer:true};
  Object.assign(chat.questions[0],{delivery:'queued',queued_message:item});
  const calls=[];ctx.steerQueued=async(...args)=>{calls.push(args);};
  ctx.renderQuestions();
- const button=walk(f.doc.getElementById('question-cards')).find(n=>n.textContent==='Try Steer');
+ assert.ok(!walk(f.doc.getElementById('question-cards')).some(node=>node.textContent.includes('Steer')));
+ chat.control.live={queue_steer:true,execution:{turn_id:'turn-1'}};ctx.questionSignature='';ctx.renderQuestions();
+ const button=walk(f.doc.getElementById('question-cards')).find(node=>node.textContent==='Steer now');
  assert.ok(button);
- chat.last_recorded_turn.turn_id='next-turn';await button.emit('click');assert.equal(calls.length,0);
- chat.last_recorded_turn.turn_id='turn-1';await Promise.all([button.emit('click'),button.emit('click')]);
- assert.equal(calls.length,1);assert.deepEqual(calls[0],[item,chat,'turn-1']);
+ chat.control.live.execution.turn_id='next-turn';await button.emit('click');assert.equal(calls.length,0);
+ chat.control.live.execution.turn_id='turn-1';await Promise.all([button.emit('click'),button.emit('click')]);
+ assert.deepEqual(calls,[[item,chat,'turn-1']]);
 });
 
 test('a chat waiting for acknowledgement leaves another chat able to send',async()=>{

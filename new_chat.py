@@ -1,4 +1,4 @@
-"""Create only a new, empty chat, inheriting the desktop's configured defaults.
+"""Manage saved chats through the bundled Codex CLI.
 
 Creation targets come from saved local projects, never a caller-supplied path.
 No existing chat is resumed and no inference turn is started by this adapter.
@@ -78,6 +78,14 @@ class NewChat:
             client.call('thread/name/set',{'threadId':thread_id,'name':title})
         if self.metadata(thread_id)['name']!=title:raise RuntimeUnavailable('The rename could not be verified. Refresh the chat before trying again.')
         return {'state':'updated','title':title,'message':'Chat renamed.'}
+
+    def archive(self, thread_id):
+        if not CHAT_ID.fullmatch(thread_id):
+            raise ValueError('Invalid chat ID.')
+        if not self.executable:
+            raise RuntimeUnavailable('The Mac archive service is unavailable.')
+        with self.client_factory([self.executable, 'app-server', '--stdio'], timeout=10) as client:
+            client.call('thread/archive', {'threadId': thread_id})
 
     def create(self, target_id, title=''):
         target = next((target for target in self._targets() if target['id']==target_id), None)
