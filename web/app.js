@@ -489,6 +489,7 @@ function renderProjects(){
     button.append(title,count);button.addEventListener("click",()=>{el("project-filter").value=project.id;el("projects").hidden=true;el("projects-toggle").setAttribute("aria-pressed","false");applyFilter();});el("projects").append(button);
   }
   if(projects.some(project=>project.id===selectedProject))el("project-filter").value=selectedProject;
+  if(selectedData)renderPanels(selectedData);
 }
 
 function renderChats() {
@@ -556,7 +557,20 @@ function recoveryCard(data,item){
 }
 
 function renderPanels(data){
-  const signature=JSON.stringify([data.id,data.plans,data.changes,data.details,data.queue_recovery?.filter(item=>item.confirmed),data.control?.live?.model_selection,data.control?.live?.reason,data.archived,data.subagent,currentStatus?.computer_use]);
+  const projectNames=projects.filter(project=>(data.project_keys||[data.project_key]).includes(project.id)).map(project=>project.name).join(", ");
+  const fields=[
+    ["Chat",data.title], ["ID",data.id],
+    ["Project",projectNames||data.workspace||"Without a project"],
+    ["Folder",data.details?.folder||"Not recorded"],
+    ["Model",data.control?.live?.model||data.details?.model||"Not recorded"],
+    ["Reasoning",data.control?.live?.effort||data.details?.reasoning_effort||"Not recorded"],
+    ["Branch",data.details?.branch||"Not recorded"],
+    ["Type",data.subagent?"Subagent chat":"Main chat"],
+    ["Archive",data.archived?"Archived":"Active"],
+    ["Source",data.details?.history_source||"Local desktop history"]
+  ];
+  const previous=(data.queue_recovery||[]).filter(item=>item.confirmed);
+  const signature=JSON.stringify([fields,data.plans,data.changes,previous,data.control?.live?.model_selection,data.control?.live?.reason,currentStatus?.computer_use?.state]);
   if(signature===panelSignature)return;panelSignature=signature;
   const positions=["changes-panel","details-panel"].map(id=>[id,el(id).scrollTop]);
   const text=(tag,value,className)=>{const item=document.createElement(tag);item.textContent=value;if(className)item.className=className;return item;};
@@ -568,16 +582,13 @@ function renderPanels(data){
   if(!data.changes?.length)changes.append(text("p","No file patches are present in this chat’s recent saved activity.","empty-message"));
   for(const change of data.changes||[]){const card=document.createElement("details");card.className="change-card";card.dataset.path=change.path;card.open=expanded.has(change.path);card.append(text("summary",change.path));card.append(text("p","Recorded status: "+change.status,"panel-help"));const pre=document.createElement("pre");pre.append(text("code",change.diff||"No patch text recorded."));card.append(pre);if(change.truncated)card.append(text("p","Patch preview shortened. Review the full change in the desktop app.","panel-help"));changes.append(card);}
   const details=el("details-panel");details.replaceChildren(text("h3","Conversation details"));
-  const projectNames=projects.filter(project=>(data.project_keys||[data.project_key]).includes(project.id)).map(project=>project.name).join(", ");
-  const fields=[["Chat",data.title],["ID",data.id],["Project",projectNames||data.workspace||"Without a project"],["Folder",data.details?.folder||"Not recorded"],["Model",data.control?.live?.model||data.details?.model||"Not recorded"],["Reasoning",data.control?.live?.effort||data.details?.reasoning_effort||"Not recorded"],["Branch",data.details?.branch||"Not recorded"],["Type",data.subagent?"Subagent chat":"Main chat"],["Archive",data.archived?"Archived":"Active"],["Source",data.details?.history_source||"Local desktop history"]];
   const list=document.createElement("dl");for(const [label,value]of fields)list.append(text("dt",label),text("dd",value));details.append(list);
   for(const plan of data.plans||[]){details.append(text('h4','Saved plan'));const body=document.createElement('div');ChatMarkdown.render(body,plan.text);details.append(body);}
   details.append(text('h4','Questions for you'),text('p','Assistant questions include the same saved choices and a free-text answer. Replies use the desktop question format and go directly to a connected active chat. When live controls are disconnected, a reply is explicitly queued. An acknowledged answer clears its question. Queued and unconfirmed replies show delivery status. Live approvals have a separate Review panel. Secure macOS dialogs and sign-ins require your Mac.','panel-help'));
-  details.append(text("h4","Your drafts and privacy"),text("p","Drafts stay with each chat while this page is open, including during a connection outage. Reloading or signing out clears them. Conversation text is read from your Mac; tool output and internal reasoning stay private. Detected credentials are hidden.","panel-help"));
+  details.append(text("h4","Your drafts and privacy"),text("p","This tab restores saved message text and uploaded photo selections when you reload. Signing out clears these drafts. Unsubmitted question and approval answers may need to be entered again after a reload.","panel-help"));
   details.append(text('h4','Live controls'),text('p',data.control?.live?.model_selection?'The shared desktop connection can change this chat’s model for subsequent turns. Steer is available while an accepted active turn is running.':data.control?.live?.reason||'The shared desktop control connection is unavailable.','panel-help'));
   details.append(text('h4','Desktop apps while locked'),text('p',currentStatus?.computer_use?.state==='blocked'?'The last native Chrome test could not unlock the locked Mac, even though Locked Use was installed. Background work and direct message delivery are separate. Tap Mac battery above for the check details.':'Tap Mac battery above to see the last locked-screen desktop-app check.','panel-help'));
-  details.append(text("h4","Continue in the desktop app"),text("p","Live stop, runtime approval requests, non-photo attachments, worktree management, and cloud or other-host chats still require the desktop app.","panel-help"));
-  const previous=(data.queue_recovery||[]).filter(item=>item.confirmed);
+  details.append(text("h4","Continue in the desktop app"),text("p","Use the desktop app to attach other file types, manage worktrees, or work in chats hosted elsewhere.","panel-help"));
   if(previous.length){
     const history=document.createElement('details');history.className='queue-recovery queue-versions';
     history.append(text('summary','Previous queue versions'));
@@ -968,7 +979,7 @@ el("login-form").addEventListener("submit",async event=>{
   catch(error){el("login-error").textContent=error.message;}
   finally{el("login-submit").disabled=false;}
 });
-el('account-trigger').addEventListener('click',()=>{el('reload-result').textContent='';el('refresh-help').textContent=CompanionShell.standalone()?'Tap ↻ to update without losing your draft. Pull down from the app header to reload the full page. Pull inside a list/reader at its top for a soft refresh. Reloading asks before clearing drafts or photos.':'Tap ↻ or pull down inside a list/reader at its top to update without losing your draft. Pulling from the header keeps the browser’s own refresh gesture. Use Reload app for a full interface reload.';el('account-dialog').showModal();});
+el('account-trigger').addEventListener('click',()=>{el('reload-result').textContent='';el('refresh-help').textContent=CompanionShell.standalone()?'Tap ↻ to update without losing your draft. Pull down from the app header to reload the full page. Pull inside a list/reader at its top for a soft refresh. Reloading asks for confirmation when you have unsent work.':'Tap ↻ or pull down inside a list/reader at its top to update without losing your draft. Pulling from the header keeps the browser’s own refresh gesture. Use Reload app for a full interface reload.';el('account-dialog').showModal();});
 el('account-close').addEventListener('click',()=>el('account-dialog').close());
 if(window.CompanionHealth)healthFlow=CompanionHealth.install({api,getVersion:()=>authVersion});
 el('system-open').addEventListener('click',()=>{el('account-dialog').close();healthFlow?.open();});

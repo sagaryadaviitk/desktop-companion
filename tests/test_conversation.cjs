@@ -285,3 +285,37 @@ test('deleted queues leave no permanent delivery receipt, including after edits 
  r.begin('chat','legacy','Text',[],1);r.settle('chat','legacy',{state:'queued',queue_item_id:'q'},4);
  r.observed('chat',5,{messages:[{role:'user',id:'new'}]},100);assert.equal(r.list('chat').length,0);
 });
+
+test('Details refreshes a renamed project and live model without replacing unchanged panels', () => {
+  class Element {
+    constructor() { this.children = []; this.dataset = {}; this.scrollTop = 0; this.textContent = ''; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    querySelectorAll() { return []; }
+  }
+  const nodes = new Map();
+  const context = {
+    el(id) { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); },
+    document: {createElement: () => new Element()},
+    panelSignature: '', activeView: 'details', currentStatus: {}, projects: [{id:'p1', name:'Old project'}]
+  };
+  const source = fs.readFileSync(__dirname + '/../web/app.js', 'utf8');
+  vm.runInNewContext(source.slice(source.indexOf('function renderPanels('), source.indexOf('async function openSelectedChat(')), context);
+  const data = {id:'chat', title:'Original title', project_keys:['p1'], control:{live:{model:'first'}}};
+  const details = context.el('details-panel');
+  const fieldValues = () => details.children.flatMap(child => child.children.map(field => field.textContent));
+  context.renderPanels(data);
+  assert.ok(fieldValues().includes('Old project'));
+  const initialChildren = details.children;
+  context.renderPanels(data);
+  assert.equal(details.children, initialChildren);
+  context.projects[0].name = 'New project';
+  context.renderPanels(data);
+  assert.ok(fieldValues().includes('New project'));
+  data.control.live.model = 'second';
+  context.renderPanels(data);
+  assert.ok(fieldValues().includes('second'));
+  data.title = 'Renamed chat';
+  context.renderPanels(data);
+  assert.ok(fieldValues().includes('Renamed chat'));
+});

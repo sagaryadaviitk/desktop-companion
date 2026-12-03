@@ -1,3 +1,11 @@
+# Consolidated main release
+
+Mobile Details now refreshes the displayed chat title, project name and live model when they change. Reload guidance describes which drafts the paired browser restores. This update removes styles and refresh handling left over from the retired Activity tab.
+
+This release includes the selected-chat history, navigation and question fixes from #23. It keeps response links, images, graphs and shared HTML. The independent remote desktop-browser controller proposed in #15 is outside its scope. The private local-model flows and their dependencies were removed from the product in the December 2 changes below.
+
+From rc.4, the production changes are static web assets. Existing tabs can pick up the update with their normal reload. Follow the upgrade instructions below for earlier versions. The normal Mac queue can still take several seconds to start an idle reply. Steer and Stop depend on a writable connection to the desktop chat.
+
 # Desktop Companion v2026.12.03-rc.4
 
 This candidate packages the mobile chat and Mac service fixes for installation on another Mac. Tests live in `tests/`. Runtime entry points, the service’s working directory and private data paths are the same as in the December 2 release.

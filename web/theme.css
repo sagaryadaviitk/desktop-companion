@@ -128,8 +128,8 @@ input[type=search]::placeholder {color:var(--muted)}
 .conversation-tabs button {font-size:13px}
 .quiet-button,.back-button,.earlier-button {background:var(--panel);border-color:var(--border);color:var(--text);font-size:13px}
 .quiet-button:hover,.back-button:hover,.earlier-button:hover {background:var(--raised);border-color:var(--border-strong)}
-.notice,.pending,.turn-status {background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
-.disconnected .notice,.turn-status.failed {background:var(--danger-bg);border-color:var(--danger);color:var(--danger)}
+.notice,.pending {background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
+.disconnected .notice {background:var(--danger-bg);border-color:var(--danger);color:var(--danger)}
 .messages {scrollbar-color:var(--border-strong) transparent}
 .message {background:var(--panel);box-shadow:none;border-radius:20px}
 .message.assistant {background:transparent;border-color:transparent}
