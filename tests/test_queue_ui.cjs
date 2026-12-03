@@ -37,6 +37,54 @@ test('a left swipe reveals only Archive and does not open the chat or confirmati
  assert.equal(archive.inert,true);
 });
 function document(){const nodes=new Map();return {nodes,body:new Element(),createElement:tag=>new Element(tag),getElementById(id){if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);}};}
+function archiveFixture(reply){
+ const doc=document(),calls=[];
+ const context={el:id=>doc.getElementById(id),chats:[{id:'chat',title:'Idle chat'}],canArchive:()=>true,
+  connected:true,authVersion:0,csrf:'test',archiveRequest:null,archiving:false,refreshPromise:null,
+  drafts:new Map(),photoDrafts:new Map(),sendingChats:new Set(),
+  crypto:{randomUUID:()=> 'archive-id'},renderChats(){},refreshAll:async()=>{},
+  api:async(path,options)=>{calls.push(JSON.parse(options.body));return reply(calls.length);}};
+ vm.runInNewContext(app.slice(app.indexOf('function openArchive('),app.indexOf('function chatCard(')),context);
+ context.openArchive('chat');
+ return {doc,context,calls,confirm:()=>doc.getElementById('archive-confirm').emit('click')};
+}
+test('archive keeps the dialog open while waiting and on verified success',async()=>{
+ let complete;
+ const f=archiveFixture(()=>new Promise(resolve=>{complete=resolve;}));
+ const confirmation=f.confirm();
+ assert.equal(f.doc.getElementById('archive-status').textContent,'Archiving on your Mac…');
+ assert.equal(f.doc.getElementById('archive-confirm').disabled,true);
+ assert.notEqual(f.context.chats[0].archived,true);
+ complete({state:'archived'});
+ await confirmation;
+ assert.equal(f.context.chats[0].archived,true);
+ assert.equal(f.doc.getElementById('archive-heading').textContent,'Chat archived');
+ assert.equal(f.doc.getElementById('archive-dialog').open,true);
+ await f.confirm();
+ assert.equal(f.doc.getElementById('archive-dialog').open,false);
+ assert.equal(f.calls.length,1);
+});
+test('archive displays a definite refusal without requesting status or changing the list',async()=>{
+ const f=archiveFixture(async()=>{throw Object.assign(Error('Codex still has this chat open.'),{result:{state:'rejected',message:'Codex still has this chat open.'}});});
+ await f.confirm();
+ assert.equal(f.doc.getElementById('archive-dialog').open,true);
+ assert.equal(f.doc.getElementById('archive-status').textContent,'Codex still has this chat open.');
+ assert.equal(f.doc.getElementById('archive-confirm').textContent,'Try again');
+ assert.notEqual(f.context.chats[0].archived,true);
+ assert.equal(f.calls.length,1);
+});
+test('a lost archive response checks the original request without sending another archive',async()=>{
+ const f=archiveFixture(async count=>{
+  if(count===1)throw Error('Connection lost');
+  return count===2?{state:'unknown',message:'Still checking.'}:{state:'archived'};
+ });
+ await f.confirm();
+ assert.equal(f.doc.getElementById('archive-confirm').textContent,'Check status');
+ assert.notEqual(f.context.chats[0].archived,true);
+ await f.confirm();
+ assert.equal(f.context.chats[0].archived,true);
+ assert.deepEqual(f.calls.map(call=>[call.command_id,call.check_only]),[['archive-id',false],['archive-id',true],['archive-id',true]]);
+});
 function queueFixture(){
  let latest,steered;
  const doc=document(),calls=[],results=[];let refreshes=0,fail=false;const item={id:'queue-1',revision:'a'.repeat(64),text:'Original',editable_text:'Original',can_steer:true,can_edit:true,can_delete:true,attachment_count:1,photos:[{id:'photo-1',name:'Screenshot',url:'/api/photos/photo-1'}]};

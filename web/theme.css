@@ -267,7 +267,8 @@ a.system-open {text-decoration:none}
 .chat-row-action {position:absolute;inset:5px 0 5px auto;width:var(--archive-width);min-height:44px;padding:0;border-radius:12px;visibility:hidden}
 .chat-row:is(.archive-revealed,.archive-dragging) .chat-row-action {visibility:visible}
 @media (prefers-reduced-motion:reduce) {.chat-row > :is(.chat,.home-chat) {transition:none}}
-#archive-error {color:var(--warn)}
+#archive-status[data-state="error"] {color:var(--warn)}
+#archive-status[data-state="success"] {color:var(--positive)}
 @media (max-width:760px) {
  .keyboard-open #queue-dialog[open] {inset:auto 0 auto;top:calc(var(--viewport-top,0px) + 8px);margin:0 auto;max-height:calc(var(--app-height,100dvh) - 62px);padding:12px;gap:8px}
  .keyboard-open #queue-dialog h2 {font-size:17px}

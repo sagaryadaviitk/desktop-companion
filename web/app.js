@@ -261,34 +261,85 @@ document.addEventListener('pointerdown',event=>{
 function openArchive(id){
   const chat=chats.find(item=>item.id===id);
   if(!chat||!canArchive(chat)||el('archive-dialog').open)return;
-  archiveRequest={id,command:crypto.randomUUID()};
+  archiveRequest={id,command:crypto.randomUUID(),checking:false,done:false};
+  el('archive-heading').textContent='Archive chat?';
   el('archive-title').textContent=chat.title;
-  el('archive-error').hidden=true;el('archive-confirm').disabled=false;el('archive-cancel').disabled=false;
+  el('archive-help').hidden=false;el('archive-status').hidden=true;
+  el('archive-confirm').textContent='Archive';el('archive-confirm').disabled=false;
+  el('archive-cancel').hidden=false;el('archive-cancel').disabled=false;
   el('archive-dialog').showModal();
+}
+function showArchiveStatus(message,state){
+  const status=el('archive-status');
+  status.textContent=message;status.dataset.state=state;status.hidden=false;
 }
 el('archive-cancel').addEventListener('click',()=>el('archive-dialog').close());
 el('archive-dialog').addEventListener('cancel',event=>{if(archiving)event.preventDefault();});
 el('archive-confirm').addEventListener('click',async()=>{
-  if(!archiveRequest||archiving||!connected)return;
-  const {id,command}=archiveRequest,version=authVersion,error=el('archive-error');
-  if(sendingChats.has(id)||drafts.get(id)?.trim()||photoDrafts.get(id)?.length){
-    error.textContent='Finish or clear the draft in this chat before archiving.';error.hidden=false;return;
+  const request=archiveRequest;
+  if(!request||archiving)return;
+  if(request.done){el('archive-dialog').close();return;}
+  if(!connected){showArchiveStatus('Reconnect to your Mac and try again.','error');return;}
+  const {id,command}=request,version=authVersion,confirm=el('archive-confirm'),cancel=el('archive-cancel');
+  if(!request.checking&&(sendingChats.has(id)||drafts.get(id)?.trim()||photoDrafts.get(id)?.length)){
+    showArchiveStatus('Finish or clear the draft in this chat before archiving.','error');return;
   }
-  archiving=true;error.hidden=true;el('archive-confirm').disabled=true;el('archive-cancel').disabled=true;
+  const archive=async checkOnly=>{
+    try{
+      return await api('/api/chat/archive',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},
+        body:JSON.stringify({thread_id:id,command_id:command,check_only:checkOnly})});
+    }catch(error){
+      if(error.result?.state)return error.result;
+      if(error.status>=400&&error.status<500)return {state:'rejected',message:error.message};
+      throw error;
+    }
+  };
+  archiving=true;confirm.disabled=true;cancel.disabled=true;
+  showArchiveStatus(request.checking?'Checking on your Mac…':'Archiving on your Mac…','pending');
   try{
-    const result=await api('/api/chat/archive',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:id,command_id:command})});
+    let result;
+    try{result=await archive(request.checking);}
+    catch(error){
+      if(version!==authVersion)return;
+      if(request.checking)throw error;
+    }
     if(version!==authVersion)return;
-    el('archive-dialog').close();archiveRequest=null;
-    chats=chats.map(chat=>chat.id===id?{...chat,archived:true}:chat);
-    renderChats();el('inbox-message').textContent=result.message;
-    await refreshAll(true,true);
+    if(!request.checking&&(!result||result.state==='unknown')){
+      request.checking=true;
+      showArchiveStatus('Checking on your Mac…','pending');
+      result=await archive(true);
+    }
+    if(version!==authVersion)return;
+    if(result.state==='archived'){
+      const markArchived=()=>{
+        chats=chats.map(chat=>chat.id===id?{...chat,archived:true}:chat);
+        renderChats();
+      };
+      markArchived();request.done=true;
+      el('archive-heading').textContent='Chat archived';
+      el('archive-help').hidden=true;cancel.hidden=true;confirm.textContent='Done';
+      showArchiveStatus('Find this chat under Archived.','success');
+      confirm.disabled=false;confirm.focus();
+      const catalogRead=refreshPromise;
+      // Reapply after an older in-flight catalog read, without delaying confirmation.
+      void Promise.resolve(catalogRead).then(()=>{
+        if(version!==authVersion)return;
+        if(catalogRead)markArchived();
+        return refreshAll(true,true);
+      });
+    }else{
+      request.checking=result.state==='unknown';
+      if(result.state==='rejected')request.command=crypto.randomUUID();
+      confirm.textContent=request.checking?'Check status':'Try again';
+      showArchiveStatus(result.message,'error');
+    }
   }catch(problem){
     if(version===authVersion){
-      error.textContent=problem.message;error.hidden=false;
-      if(problem.result?.state==='rejected')archiveRequest.command=crypto.randomUUID();
+      confirm.textContent='Check status';
+      showArchiveStatus(problem.message,'error');
     }
   }finally{
-    if(version===authVersion){archiving=false;el('archive-confirm').disabled=false;el('archive-cancel').disabled=false;}
+    if(version===authVersion){archiving=false;confirm.disabled=false;cancel.disabled=false;}
   }
 });
 function chatCard(chat,home=false){
