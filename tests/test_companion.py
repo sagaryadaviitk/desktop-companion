@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 from companion import Bridge, CommandJournal, CompanionServer, ControlError, History, redact, visible_user_text, is_scheduled_input, initialize_remote_origin
 from access import RemoteSettings
-from desktop_runtime import EarlierWorkPending
+from desktop_runtime import EarlierWorkPending, SendNotDispatched
 from runtime import RuntimeUnavailable
 
 
@@ -689,6 +689,60 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(self.request('/api/command','POST',headers=headers,body=json.dumps(payload))[0],200)
                 send.assert_called_once_with(CHAT,'Next task')
             queue.assert_not_called()
+
+    def test_auto_send_routes_by_mac_state_and_reuses_the_receipt(self):
+        cases = [
+            ('idle',False,None,'sent',False),
+            ('recorded-busy',True,None,'queued',False),
+            ('live-busy',False,EarlierWorkPending('busy'),'queued',False),
+            ('disconnected',False,SendNotDispatched('refused'),'queued',True),
+            ('ambiguous',False,RuntimeUnavailable('lost ack'),'unknown',False),
+        ]
+        for case, recorded, error, state, opens in cases:
+            with self.subTest(case=case):
+                payload={'thread_id':CHAT,'message':'Delivery check','command_id':'automatic-send-'+case,'mode':'auto'}
+                runtime=SimpleNamespace(send_now=Mock(side_effect=error,return_value={'state':'sent','turn_id':'new-turn'}))
+                new_chat=SimpleNamespace(opener=Mock())
+                headers={'X-Companion-CSRF':self.server.csrf}
+                with (patch.object(self.server,'runtime',runtime), patch.object(self.server,'new_chat',new_chat),
+                      patch.object(self.server.bridge,'availability',return_value={'available':True}),
+                      patch.object(self.server.history,'recorded_work_pending',return_value=recorded),
+                      patch.object(self.server.bridge,'send',return_value={'state':'queued','queue_item_id':'one'}) as queue):
+                    for path in ('/api/command','/api/command/receipt','/api/command'):
+                        _,_,body=self.request(path,'POST',headers=headers,body=json.dumps(payload))
+                        self.assertEqual(json.loads(body)['state'],state)
+                    self.assertEqual(runtime.send_now.call_count,int(not recorded))
+                    self.assertEqual(queue.call_count,int(state=='queued'))
+                    self.assertEqual(new_chat.opener.call_count,int(opens))
+
+    def test_archive_checks_locked_chat_state_and_is_idempotent(self):
+        headers={'X-Companion-CSRF':self.server.csrf}
+        payload={'thread_id':CHAT,'command_id':'archive-http-test-0001'}
+        archived=False
+        def archive(thread_id):
+            nonlocal archived
+            self.assertEqual(thread_id,CHAT)
+            archived=True
+        new_chat=SimpleNamespace(archive=Mock(side_effect=archive))
+        runtime=SimpleNamespace(execution_state=Mock(return_value={'status':'working'}))
+        with (patch.object(self.server,'runtime',runtime), patch.object(self.server,'new_chat',new_chat),
+              patch.object(self.server.bridge,'availability',return_value={'available':True}),
+              patch.object(self.server.history,'recorded_work_pending',return_value=False) as pending,
+              patch.object(self.server.history,'is_archived',side_effect=lambda _:archived)):
+            endpoint='/api/chat/archive'
+            self.assertEqual(self.request(endpoint,'POST',body=json.dumps(payload))[0],403)
+            self.assertEqual(self.request(endpoint,'POST',headers=headers,body=json.dumps(payload))[0],409)
+            runtime.execution_state.return_value={'status':'idle'}
+            pending.return_value=True
+            payload['command_id']='archive-http-test-0002'
+            self.assertEqual(self.request(endpoint,'POST',headers=headers,body=json.dumps(payload))[0],409)
+            new_chat.archive.assert_not_called()
+            pending.return_value=False
+            payload['command_id']='archive-http-test-0003'
+            for _ in range(2):
+                status,_,body=self.request(endpoint,'POST',headers=headers,body=json.dumps(payload))
+                self.assertEqual((status,json.loads(body)['state']),(200,'archived'))
+            new_chat.archive.assert_called_once_with(CHAT)
 
     def test_send_joins_earlier_work_in_the_same_chat(self):
         runtime = SimpleNamespace(send_now=Mock())

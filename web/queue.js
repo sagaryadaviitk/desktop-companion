@@ -19,10 +19,9 @@ window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConne
  }
  function promotion(data){
   if(!data||data.archived||data.control?.available===false)return null;
-  const live=data.control?.live,recorded=data.last_recorded_turn;
+  const live=data.control?.live;
   if(live?.send_now)return {label:'Send now',turnId:null};
   if(live?.queue_steer&&live.execution?.turn_id)return {label:'Steer now',turnId:live.execution.turn_id};
-  if(live?.queue_steer_reconnect&&recorded?.status==='inProgress'&&recorded.turn_id)return {label:'Try Steer',turnId:recorded.turn_id};
   return null;
  }
  function actionsFor(item,data){

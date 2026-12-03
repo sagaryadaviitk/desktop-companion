@@ -1,3 +1,10 @@
+# Mobile Send, queue editing and archive
+
+- Send checks the Mac at delivery time. An idle chat starts directly when its live connection is available. A working chat or a chat with earlier messages uses its existing queue. The queue remains available on Macs where live controls are offline. In that case the Mac's queue check can still take several seconds.
+- The queue offers Steer only when the Mac confirms live steering for that turn. The queue editor keeps Save changes above the phone keyboard.
+- Open the action beside an idle chat, or swipe its row left, to review and confirm Archive. Chats with a running reply or queued work cannot be archived from Companion.
+- This update requires a Companion web-service restart. Existing paired browsers keep their pairing.
+
 # Mobile chat controls
 
 Removed the standalone **Stop reply** action from Companion web. On the standard Mac setup it could appear during a running reply even when Companion had no connection capable of stopping it. Use Stop in the desktop app to end a reply. Updating the installed gateway requires a Companion web-service restart.

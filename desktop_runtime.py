@@ -87,6 +87,10 @@ def queue_photo_message(thread_id,message,photos,executable=None,client_factory=
     return {'state':'queued','queue_item_id':queued_id,'message':'Message and photos queued for this desktop chat. They will wait until its active turn finishes.'}
 
 
+class SendNotDispatched(RuntimeUnavailable):
+    """The Mac could not be reached before a start request was sent."""
+
+
 class EarlierWorkPending(RuntimeUnavailable):
     """The owner was checked before any start request was sent."""
 
@@ -405,8 +409,7 @@ class DesktopRuntime:
                     'queue_steer':bool(active and self.promotions and self.queue_reader), 'execution':execution,
                     'reason':'Connected to the desktop chat.'}
         except ConnectionRefusedError:
-            return {**value, 'stage': 'listener_refused', 'reason': self.REFUSED,
-                    'queue_steer_reconnect': bool(self.promotions and self.queue_reader)}
+            return {**value, 'stage': 'listener_refused', 'reason': self.REFUSED}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeUnavailable):
             return value
 
@@ -472,15 +475,21 @@ class DesktopRuntime:
                 'message':'Accepted by your Mac after the active turn advanced. It was not added to the queue.' if changed else 'Accepted by the active desktop turn. It was not added to the queue.'}
 
     def send_now(self, thread_id, message,photos=None):
-        with self.channel(thread_id) as (client, owner, _):
-            thread = self.thread_reader(thread_id)
+        with ExitStack() as stack:
+            try:
+                client, owner, _ = stack.enter_context(self.channel(thread_id))
+                thread = self.thread_reader(thread_id)
+                status = self.current_execution(client, owner, thread_id)['status']
+            except DesktopSnapshotTooLarge:
+                raise
+            except (OSError, RuntimeUnavailable) as error:
+                raise SendNotDispatched('Live Send could not reach this Mac chat.') from error
             if thread.get('archived'):
                 raise RuntimeUnavailable('Restore this archived chat before sending.')
-            status = self.current_execution(client, owner, thread_id)['status']
             if status == 'working' or thread.get('pending_instructions'):
                 raise EarlierWorkPending('Earlier work is pending in this chat.')
             if status != 'idle':
-                raise RuntimeUnavailable('The desktop could not confirm that this chat is idle.')
+                raise SendNotDispatched('The desktop could not confirm that this chat is idle.')
             if owner is None:
                 return self.shared.submit(client, thread_id, message, photos, str(uuid.uuid4()))
             return self._start(client, owner, thread_id, thread, message, photos, str(uuid.uuid4()))
