@@ -6,29 +6,24 @@ Complete these checks on each destination Mac before relying on remote control. 
 
 - **Access** is public for source downloads. Use your own signed-in desktop account and product entitlements on each Mac.
 - **macOS:** the native control app declares **13.0** as its installation floor. That does not certify older OS/SDK combinations, every architecture, or the desktop product's own requirements.
-- **Tools:** Python **3.11+**, Git/GitHub CLI for cloning, and Apple Swift/macOS SDK tools for the optional native build. No pip packages or separate model API key are needed for desktop chats. Node **24** is for tests; Raycast is optional.
+- **Tools:** Python **3.11+**, Git/GitHub CLI for cloning, and Apple Swift/macOS SDK tools for the optional native build. The standard bridge needs no pip packages or separate model API key. The optional shared server uses a pinned, pure-Python WebSocket client. Node **24** is for tests; Raycast is optional.
 - **Desktop integration:** a compatible native ChatGPT/Codex app must supply local history, a compatible bundled/PATH Codex CLI and live owner protocols. The adapter requires matching columns in `state_5.sqlite` (`threads`, `projects`, `project_roots`) and `thread_history_1.sqlite` (`thread_items`, `thread_turns`), plus exact IPC method/snapshot versions in `desktop_runtime.py`. Cloud-only/other-host chats are outside this adapter. There is no established desktop-version support range.
 - **Phone access:** use `cloudflared`, your own Cloudflare domain/DNS permissions, and a unique hostname, tunnel and credential per Mac. The owning Mac needs an awake, logged-in session and network connectivity.
 
 `doctor` checks prerequisites, history columns and CLI capabilities; it does not certify sign-in, live IPC or delivery. App updates can break internal schemas/protocols. Resolve incompatibility rather than editing desktop databases or disabling security checks.
 
-### Evidence as of 2026-10-27
+### December 3 standard desktop check
 
-| Evidence | Verified scope and limits |
+| Evidence | Scope and observed result |
 | --- | --- |
-| Main CI at [`d41fc424`](https://github.com/sagaryadaviitk/desktop-companion/commit/d41fc424) | Passing isolated tests: macOS 15 Intel, Python 3.11/3.14, Node 24; native compilation without installation. Check CI for the commit you install. |
-| Original Mac inventory | macOS 27.0.1 (26A434), arm64; ChatGPT 26.1016.51333 (21161); bundled `codex-cli 0.163.0-alpha.11`; Swift 6.4/SDK 27.0; Homebrew Python 3.14.6. Installed versions, not fresh-install or every-feature certification. |
-| Historical live checks in README, 2026-10-20/21 | Bounded original-Mac delivery, photo/queue, layout and selected network/lock observations. These do not certify another Mac or later app builds. |
+| Mac used for the release checks | macOS 27.2.1 (26B131), arm64, ChatGPT 26.1123.101703, bundled Codex CLI 0.173.0-alpha.4.1. |
+| [Isolated checks for the Archive update](https://github.com/sagaryadaviitk/desktop-companion/pull/30/checks) | Hosted macOS 15 Intel, Python 3.11 and 3.14, Node 24, ZIP verification and native compilation. Local run had 467 Python and 124 JavaScript tests. |
+| [Paired HTTPS Send and queue check](https://github.com/sagaryadaviitk/desktop-companion/pull/28) | Three warm idle sends started after 2.239, 2.547, and 3.340 seconds. Each appeared once on both surfaces and started one turn. The lost-acknowledgement case reused the original receipt. The desktop and browser tools completed native calls during the working-chat queue check. |
+| [Paired HTTPS Archive check](https://github.com/sagaryadaviitk/desktop-companion/pull/30) | The dialog confirmed a disposable archive, and the Mac history moved the chat to Archived. A chat still owned by Codex showed the Mac's refusal and stayed active. A simulated response loss checked the original command without archiving again. |
 
-No fresh-Mac installation was performed for this documentation revision.
+The standard desktop launch refused Companion’s live control connection. Idle Send used Codex’s queue, which can take several seconds to pick up external writes. The one-second reply-start target was unmet in all three runs. **Open chat on Mac**, queue delivery, and saved history remained available. Stop is available in the desktop app. Steer requires separately verified live capability. In a prior shared-server trial, same-turn steering worked but the desktop and browser tools failed, so the Mac was returned to its standard launch.
 
-
-
-A December 2 check on macOS with ChatGPT 26.1120.50957 found that its local app server used stdio and Companion's desktop control endpoint refused connections after a full relaunch. The desktop accepted the request to open the exact chat. History, paired report access and the queue are separate from immediate Send and Steer. When this happens, **Chat options → Open chat on Mac** opens the conversation and **Queue** saves a follow-up. Immediate input can be sent from the Mac composer. A relaunch alone did not restore live control in this installation.
-
-### December 2 release check
-
-On ChatGPT 26.1123.92249 with its bundled CLI 0.173.0-alpha.4.1, the standard desktop launch supported queue delivery and kept the desktop tools available. A queue receipt confirms storage. An idle turn can start several seconds later. On this build the normal launch did not provide Companion with a writable live owner for same-turn steering. A shared-server trial failed the desktop app/browser tool check and was rolled back. Keep the desktop's normal launch settings for this release. Verify live controls separately on the build you install.
+The public checks used the actual paired HTTPS gateway on the test Mac, including phone-sized WebKit for simulated touch, keyboard, and lost-response cases. A fresh destination-Mac install, physical iPhone keyboard, and physical cellular/lid continuity were outside that run. Check the installed versions and relevant behavior on each Mac.
 
 ## Destination-Mac acceptance checklist
 
@@ -61,11 +56,11 @@ Select `COMPANION_PYTHON` in this terminal using [SETUP prerequisites](SETUP.md#
 
    Expect anonymous **401**. Investigate other results; stop public access on anonymous **200**. A 401 proves protected-route reachability, not pairing.
 
-5. **Pair:** use native **Phone access**, or `"$COMPANION_PYTHON" control.py pair`. Enter the one-use code on this Mac's HTTPS site within five minutes. Check paired access and unpaired denial. Follow [CLI access management](SETUP.md#pair-without-the-native-control-app) for status/revoke/cancel commands; test revocation with a disposable browser.
+5. **Pair:** use native **Phone access → Create new code**, or `"$COMPANION_PYTHON" control.py pair`. Enter the one-use code on this Mac's HTTPS site within five minutes. Check paired access and unpaired denial. Follow [CLI access management](SETUP.md#pair-without-the-native-control-app) for status/revoke/cancel commands; test revocation with a disposable browser.
 
-6. **Verify delivery:** connect a disposable native-desktop chat, send one unique marker from the phone, and confirm exactly one matching desktop user message and response in the intended chat/turn, without silent queueing. Inspect uncertain receipts on the desktop before any manual retry. Test new-chat creation separately if needed.
+6. **Verify delivery:** send a unique marker from a paired browser to a disposable idle chat. Record tap-to-acknowledgement, tap-to-native reply start, and when the reply appears on mobile. Count one message on the Mac, one on phone, and one resulting turn. Check whether the Mac used direct Send or queued pickup. For a lost acknowledgement, check the original receipt and verify the same command ID produces one delivery. Test two messages to the same working chat in order, and verify a second chat can proceed independently.
 
-7. **Verify selected features:** deliver a harmless photo. During an active disposable turn, check queue creation/edit/delete and Steer acknowledgement separately. Use harmless queue text in case the turn finishes before deletion. Test approvals/questions against a real pending request with complete visible details; confirm the exact request clears. Mark unavailable states **not tested**. Never approve an unsafe action just to finish testing.
+7. **Verify selected features:** start a disposable chat in a selected project with a first message and photo. Confirm the project, message and attachment on the Mac and phone. Exercise queue edit and delete, including the editor with a phone keyboard open. Use a harmless pending question or approval, compare options with the desktop, and confirm the intended answer is accepted once and the prompt clears. Open an image or graph, an interactive local HTML report and a named download, and check paired and unpaired access. Swipe an eligible idle card left, confirm Archive, and check that the dialog and both surfaces agree. Exercise a rejection with a disposable chat and verify it stays active. Check Steer only if the Mac confirms live support. Record unavailable or unexercised paths distinctly.
 
 8. **Verify recovery:** when no command is pending, follow the [update/restart table](README.md#after-pulling-an-update), then repeat health, public 401, paired access and a new delivery. Full restarts disconnect the tunnel. Verify normal login startup if required; a job definition alone does not prove startup recovery.
 
