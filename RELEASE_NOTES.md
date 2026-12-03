@@ -1,14 +1,15 @@
-# Desktop Companion v2026.12.03-rc.1
+# Desktop Companion v2026.12.03-rc.2
 
 This candidate packages the mobile chat and Mac service fixes for installation on another Mac. Tests live in `tests/`. Runtime entry points, the service’s working directory and private data paths are the same as in the December 2 release.
 
 - Packages include only the paths in `distribution/files.txt`. A missing required file stops the build. Tagged packages include the exact source commit and SHA-256 checksums. ZIP installations can verify every file without a Git checkout.
+- The phone gateway authentication check preserves a configured hostname while it checks access and closes every denied HTTP response. A fresh, unconfigured gateway returns to local-only mode after the check.
 - CI builds the tagged-source package and runs the Python and mobile web suites from the extracted directory. It also compiles the native Mac app there.
 - On desktop build 26.1123.101703, use mobile Send for a new message or a queued follow-up. A queue entry can take several seconds to start. Live Steer and Stop are unavailable on the tested standard desktop configuration. Desktop sign-in, pairing, hostname and tunnel setup are per Mac.
 
-**Fresh install.** Download the packaged ZIP and its matching checksum from this release. Verify the download, unpack it in the permanent install location, and follow [the installation guide](CODEX-INSTALL.md). Git users can clone with `--branch v2026.12.03-rc.1`.
+**Fresh install.** Download the packaged ZIP and its matching checksum from this release. Verify the download, unpack it in the permanent install location, and follow [the installation guide](CODEX-INSTALL.md). Git users can clone with `--branch v2026.12.03-rc.2`.
 
-**Upgrade.** From a clean installed Git checkout, run `git fetch origin tag v2026.12.03-rc.1`, then `git merge --ff-only v2026.12.03-rc.1`. From December 2’s tagged release, schedule one full Companion restart to pick up the tunnel recovery fix. From maintenance commit `265690e`, the packaging changes require no service restart. Follow the [ZIP upgrade procedure](SETUP.md#update-validate-and-export) for an extracted install.
+**Upgrade.** From a clean installed Git checkout, run `git fetch origin tag v2026.12.03-rc.2`, then `git merge --ff-only v2026.12.03-rc.2`. From December 2’s tagged release, schedule one full Companion restart to pick up the tunnel recovery fix. From maintenance commit `265690e`, the updated authentication check takes effect the next time the tunnel controller starts. The running tunnel can continue serving phones. Follow the [ZIP upgrade procedure](SETUP.md#update-validate-and-export) for an extracted install.
 
 # Changes carried forward from the December 2 maintenance build
 

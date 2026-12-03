@@ -371,8 +371,48 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.request("/api/auth/login","POST",{"code":code})[0],401)
 
     def test_locked_gateway_preflight_uses_no_external_connection(self):
-        self.assertEqual(preflight(self.local.server_port,self.settings),self.remote.server_port)
+        with patch.object(self.settings, "set_origin", wraps=self.settings.set_origin) as write:
+            self.assertEqual(preflight(self.local.server_port,self.settings),self.remote.server_port)
+        write.assert_not_called()
         self.assertEqual(self.settings.origin(),"https://phone.example")
+
+    def test_first_preflight_clears_the_temporary_origin(self):
+        self.addCleanup(self.settings.set_origin, self.settings.origin())
+        self.settings.set_origin(None)
+        self.assertEqual(preflight(self.local.server_port, self.settings), self.remote.server_port)
+        self.assertIsNone(self.settings.origin())
+
+    def test_failed_first_preflight_closes_response_and_restores_origin(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        self.addCleanup(self.settings.set_origin, self.settings.origin())
+        self.settings.set_origin(None)
+        body = BytesIO(b'fixture')
+        denied = HTTPError('http://localhost', 403, 'Forbidden', {}, body)
+        with patch('remote_access.get_json', side_effect=[
+            {'gateway_port': self.remote.server_port, 'gateway_version': 1},
+            {'authentication_required': True, 'gateway_version': 1},
+        ]), patch('remote_access.urlopen', side_effect=denied):
+            with self.assertRaisesRegex(RuntimeError, 'Authentication preflight failed'):
+                preflight(self.local.server_port, self.settings)
+        self.assertTrue(body.closed)
+        self.assertIsNone(self.settings.origin())
+
+    def test_first_preflight_preserves_a_hostname_set_during_the_check(self):
+        self.addCleanup(self.settings.set_origin, self.settings.origin())
+        self.settings.set_origin(None)
+
+        def interrupt(request, timeout):
+            self.settings.set_origin("https://new.example")
+            raise OSError("interrupted probe")
+
+        with patch('remote_access.get_json', side_effect=[
+            {'gateway_port': self.remote.server_port, 'gateway_version': 1},
+            {'authentication_required': True, 'gateway_version': 1},
+        ]), patch('remote_access.urlopen', side_effect=interrupt):
+            with self.assertRaises(OSError):
+                preflight(self.local.server_port, self.settings)
+        self.assertEqual(self.settings.origin(), "https://new.example")
 
     def test_unconfigured_gateway_is_closed(self):
         self.settings.set_origin(None)

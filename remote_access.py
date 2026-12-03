@@ -59,19 +59,22 @@ def preflight(local_port, settings):
     if health.get("authentication_required") is not True or health.get("gateway_version") != 1:
         raise RuntimeError("Refusing to expose a service without the authentication gateway.")
     previous = settings.origin()
-    candidate = "https://preflight.invalid"
-    settings.set_origin(candidate)
+    candidate = previous or "https://preflight.invalid"
+    if previous is None:
+        settings.set_origin(candidate)
     try:
         for method, path in [("GET", "/api/chats"), ("POST", "/api/command"), ("POST", "/api/pairing")]:
-            request = Request(f"http://127.0.0.1:{port}{path}", method=method, headers={"Host":"preflight.invalid", "Origin":candidate, "X-Forwarded-Proto":"https"})
+            request = Request(f"http://127.0.0.1:{port}{path}", method=method, headers={"Host":candidate.removeprefix("https://"), "Origin":candidate, "X-Forwarded-Proto":"https"})
             try:
                 with urlopen(request, timeout=4):
                     raise RuntimeError("Unauthenticated access was allowed. Tunnel activation refused.")
             except HTTPError as error:
-                if error.code != 401:
-                    raise RuntimeError("Authentication preflight failed. Tunnel activation refused.") from error
+                with error:
+                    if error.code != 401:
+                        raise RuntimeError("Authentication preflight failed. Tunnel activation refused.") from error
     finally:
-        settings.set_origin(previous)
+        if previous is None and settings.origin() == candidate:
+            settings.set_origin(None)
     return port
 
 
