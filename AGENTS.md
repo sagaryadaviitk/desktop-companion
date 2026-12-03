@@ -26,4 +26,11 @@ This repository contains the Python desktop bridge, static mobile web UI, Swift 
 - CI compiles the native app without installing it. Passing CI does not verify actual phone delivery, the physical keyboard, native haptics, lid-close connectivity, or interaction with a locked Mac. Report those separately from synthetic tests.
 - Check relevant light/dark phone layouts after UI changes. Preserve accessible text contrast, touch targets, drafts, and selected photos.
 
+### Visible Codex browser acceptance
+
+- For every Companion update, open the candidate in the **visible Codex in-app browser** in the working chat. Use `cua.createBrowserTab("iab", url, { visible: true })` or select an existing visible `iab` tab. Confirm the page rendered and leave the tab available for the user to watch. Identify the build under test and exercise the affected flow through its on-screen controls. For an installer or service change, exercise the phone flow it enables.
+- For production-readiness checks, inventory every user-facing touchpoint and its supported states. For each flow, list its happy path, failure paths, recovery and retry paths, and every applicable combination of those states. Record the expected outcome, observed outcome and result for each case. Explain why a combination is inapplicable. Use disposable chats and isolated fixtures for failure cases that could otherwise interrupt active work.
+- For actions that change state, verify the result in the browser and at its destination. For example, confirm the selected project on the Mac, count matching messages after a retry, and check that the queue clears. Identify which cases used the live service and which used fixtures or a physical device.
+- Headless WebKit and CI supplement the visible run. If the Codex browser is unavailable, the panel is only queued, or the candidate cannot be exercised there, record the visible check as blocked, continue independent checks, and report the gap before declaring readiness.
+
 See CONTRIBUTING.md for the two-Mac workflow and update commands.

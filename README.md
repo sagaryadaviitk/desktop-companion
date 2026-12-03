@@ -38,7 +38,7 @@ Download a tagged build from [GitHub Releases](https://github.com/sagaryadaviitk
 ```sh
 mkdir -p ~/Projects
 cd ~/Projects
-git clone --branch v2026.12.03-rc.2 https://github.com/sagaryadaviitk/desktop-companion.git
+git clone --branch v2026.12.03-rc.3 https://github.com/sagaryadaviitk/desktop-companion.git
 cd desktop-companion
 "$COMPANION_PYTHON" manage.py doctor
 "$COMPANION_PYTHON" manage.py setup
@@ -69,8 +69,8 @@ The project includes desktop chats and private media review. Desktop-browser vie
 These Git commands apply to cloned repositories. For a source ZIP, follow [the bundle upgrade guidance](SETUP.md#update-validate-and-export). Use the permanent source folder already installed on **that Mac**. First run `git status --short`; if it reports changes, preserve that work before switching branches or pulling. Select the same supported `COMPANION_PYTHON` as in [SETUP.md](SETUP.md#prerequisites) in each new terminal. Append `--without-app` to doctor when the native app was skipped. Then:
 
 ```sh
-git fetch origin tag v2026.12.03-rc.2
-git merge --ff-only v2026.12.03-rc.2
+git fetch origin tag v2026.12.03-rc.3
+git merge --ff-only v2026.12.03-rc.3
 git log -1 --oneline
 "$COMPANION_PYTHON" manage.py doctor
 "$COMPANION_PYTHON" -m unittest discover -s tests -t . -p 'test_*.py' -q
