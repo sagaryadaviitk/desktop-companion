@@ -91,7 +91,7 @@ Keep runtime entry points in the permanent installation folder. Put regression t
 For a release, use the reviewed Git tag. The following commands write an installable ZIP and the checksum users verify beside it. Run them from the repository with an existing release tag and a separate output directory.
 
 ```sh
-release_tag=v2026.12.03-rc.3
+release_tag=v2026.12.03-rc.4
 archive="desktop-companion-${release_tag}.zip"
 mkdir -p .state/exports
 "$COMPANION_PYTHON" manage.py bundle --release-tag "$release_tag" --output ".state/exports/$archive"

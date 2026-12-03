@@ -33,4 +33,10 @@ This repository contains the Python desktop bridge, static mobile web UI, Swift 
 - For actions that change state, verify the result in the browser and at its destination. For example, confirm the selected project on the Mac, count matching messages after a retry, and check that the queue clears. Identify which cases used the live service and which used fixtures or a physical device.
 - Headless WebKit and CI supplement the visible run. If the Codex browser is unavailable, the panel is only queued, or the candidate cannot be exercised there, record the visible check as blocked, continue independent checks, and report the gap before declaring readiness.
 
+### Before and after a production deployment
+
+- Before updating the installed service, exercise the affected user flows on the current release through this Mac's real public HTTPS phone hostname, normal tunnel and paired browser. Open the installed **Desktop Companion.app** and exercise its relevant controls. For chat delivery, also verify the user-visible result in the intended chat in the desktop chat app.
+- After an authorized deployment, repeat the same cases through the same hostname and installed apps. Record both revisions, device, browser and network, pairing continuity, errors, and what appeared on both devices. For Send, time the tap to acknowledgement, to the message appearing on the Mac, and to the reply appearing back on mobile. Use a disposable chat and distinct messages for the two runs.
+- Distinguish desktop access to the public hostname from physical phone tests on Wi-Fi and cellular. Record localhost, emulated, and fixture results separately. If a build is already deployed, use dated baseline evidence when available and mark missing comparisons or device access as untested. Avoid interrupting an active installation just to reconstruct a baseline.
+
 See CONTRIBUTING.md for the two-Mac workflow and update commands.

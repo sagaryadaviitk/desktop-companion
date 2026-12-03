@@ -34,7 +34,7 @@ With an official Python installer or another environment, set `COMPANION_PYTHON`
 
 ## Install
 
-1. From your permanent source parent folder, run `git clone --branch v2026.12.03-rc.3 https://github.com/sagaryadaviitk/desktop-companion.git`, then `cd desktop-companion`. For a supplied source bundle, extract it and enter `desktop_companion`. Keep this folder in place: the control app and LaunchAgent refer to it. Never copy another Mac's `.state/`, `config.local.json`, sign-in or tunnel credentials.
+1. From your permanent source parent folder, run `git clone --branch v2026.12.03-rc.4 https://github.com/sagaryadaviitk/desktop-companion.git`, then `cd desktop-companion`. For a supplied source bundle, extract it and enter `desktop_companion`. Keep this folder in place: the control app and LaunchAgent refer to it. Never copy another Mac's `.state/`, `config.local.json`, sign-in or tunnel credentials.
 2. If the desktop app is outside the usual Applications folders, or both ChatGPT and Codex are installed, choose the intended app **before doctor/setup**: `"$COMPANION_PYTHON" manage.py configure --desktop-app /absolute/path/ChatGPT.app`. Automatic detection prefers ChatGPT and does not verify that it is the app you intended. The default history home is `~/.codex`; a custom history home is not transferred from another Mac by setup.
 3. Check prerequisites and prepare the app:
 
