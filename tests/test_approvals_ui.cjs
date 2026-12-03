@@ -32,6 +32,16 @@ test('unchanged polls preserve typed input and node identity; changed revision r
  await button(f,'Allow once').emit('click');assert.equal(f.calls[0].answers.name,'Kept draft');
  f.update([{...f.request,revision:'new'}]);f.banner.emit('click');assert.equal(walk(f.panel).find(n=>n.tag==='textarea').value,'');
 });
+test('an elicitation displays complete option labels and returns the selected protocol value',async()=>{
+ const f=fixture();
+ f.request.fields=[{id:'region',label:'Region',type:'string',required:true,enum:['n','s'],enumNames:['North region','South region']}];
+ f.update();
+ const select=walk(f.panel).find(node=>node.tag==='select');
+ assert.deepEqual(select.children.map(node=>node.textContent),['Choose…','North region','South region']);
+ select.value='s';
+ await button(f,'Allow once').emit('click');
+ assert.equal(f.calls[0].answers.region,'s');
+});
 test('required fields prevent accidental approval and denial does not require filling the form',async()=>{
  const f=fixture();f.request.fields=[{id:'value',label:'Value',type:'boolean',required:true}];f.update();await button(f,'Allow once').emit('click');assert.equal(f.calls.length,0);
  await button(f,'Decline').emit('click');assert.equal(f.calls[0].choice,'decline');assert.deepEqual(Object.keys(f.calls[0].answers),[]);

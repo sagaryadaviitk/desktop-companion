@@ -21,7 +21,7 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 from http.cookies import CookieError, SimpleCookie
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from access import AccessStore, COOKIE_NAME, DAY_SECONDS, MAX_SESSION_DAYS, PairingError, RemoteSettings
 from power import cached_power_state
@@ -1016,13 +1016,16 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path.startswith('/api/response/'):
                 match=re.fullmatch(r'/api/response/([A-Za-z0-9_-]{1,100})/(shared|input|generated|output)/([A-Za-z0-9_-]{1,1000})(?:/([0-9]{1,3}))?',parsed.path)
                 if not match:return self.reply(404,{'error':'Response unavailable.'})
-                try:body,mime=self.server.responses.read(*match.groups()[:3],int(match[4] or 0))
+                try:body,mime,filename=self.server.responses.response(*match.groups()[:3],int(match[4] or 0))
                 except (KeyError,ValueError,OSError,sqlite3.Error):return self.reply(404,{'error':'Response unavailable.'})
                 headers=[]
+                if filename:
+                    disposition='attachment' if mime in ('application/zip', 'text/csv') or mime.startswith('application/vnd.') else 'inline'
+                    headers.append(('Content-Disposition', disposition + "; filename*=UTF-8''" + quote(filename,safe='')))
                 if mime=='image/svg+xml':
                     headers.append(('Content-Security-Policy',"sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"))
                 if mime=='text/html':
-                    headers.append(('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
+                    headers.append(('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
                 if mime.startswith(('audio/','video/')):
                     headers.append(('Accept-Ranges','bytes'))
                     requested=self.headers.get('Range')

@@ -92,6 +92,14 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual([c['id'] for c in self.view()['choices']],['session','decline','cancel'])
         self.assertEqual(self.respond('session')[1]['response']['_meta'],{'persist':'session'})
 
+    def test_form_shows_descriptive_enum_labels_and_sends_only_the_desktop_value(self):
+        field={'type':'string','enum':['a','b'],'enumNames':['Long label A','Long label B']}
+        self.mcp({'type':'object','properties':{'kind':field}})
+        self.assertEqual(self.view()['fields'][0]['enumNames'],field['enumNames'])
+        self.assertEqual(self.respond(answers={'kind':'b'})[1]['response']['content'],{'kind':'b'})
+        field['enumNames']=['Only one label']
+        self.assertTrue(self.view()['desktop_only'])
+
     def test_flat_app_form_validates_types_enums_required_fields_and_bounds(self):
         self.mcp({'type':'object','properties':{'name':{'type':'string','minLength':2,'maxLength':8},'count':{'type':'integer','minimum':1,'maximum':5},'yes':{'type':'boolean'},'kind':{'type':'string','enum':['one','two']}},'required':['name','count','yes','kind']})
         answer={'name':'Test','count':2,'yes':False,'kind':'one'}

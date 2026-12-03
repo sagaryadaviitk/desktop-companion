@@ -279,7 +279,7 @@ async function steerQueued(instruction,data,expectedTurnId){
   }finally{queueSteering.delete(instruction.id);pendingSignature='';questionSignature='';}
 }
 
-queueUI=CompanionQueue.install({getChat:()=>selectedData,isConnected:()=>Boolean(connected&&selectedData?.control?.available),
+queueUI=CompanionQueue.install({formatTime:CompanionConversation.messageTime,getChat:()=>selectedData,isConnected:()=>Boolean(connected&&selectedData?.control?.available),
  request:(path,payload)=>api(path,{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)}),
  onDeleted:(thread,id)=>deliveryReceipts.withdrawn(thread,id),
  steer:steerQueued,refresh:async()=>{pendingSignature='';await refreshChat();},onResult:showCommandResult});
@@ -670,7 +670,12 @@ function renderMessages(preservePosition=false){
     const heading=document.createElement("div");heading.className="message-heading";
     const avatar=document.createElement("span");avatar.className="message-avatar";avatar.textContent=message.role==="user"?"Y":"DC";avatar.setAttribute("aria-hidden","true");
     const role=document.createElement("span");role.className="message-role";role.textContent=message.role==="user"?"You":"ChatGPT";
-    const time=document.createElement("time");time.textContent=shortTime(message.timestamp);if(message.timestamp)time.dateTime=new Date(message.timestamp).toISOString();
+    const time=document.createElement("time");
+    time.textContent=CompanionConversation.messageTime(message.timestamp,message.timestamp_precision);
+    if(time.textContent!=="Time unavailable"){
+      time.title="Recorded on your Mac";
+      if(!message.timestamp_precision||message.timestamp_precision==='second')time.dateTime=new Date(message.timestamp).toISOString();
+    }
     const copy=document.createElement("button");copy.type="button";copy.className="copy-message";copy.textContent="Copy";copy.setAttribute("aria-label","Copy message");
     copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(message.text);copy.textContent="Copied";}catch(_){copy.textContent="Select to copy";}setTimeout(()=>{copy.textContent="Copy";},1800);});
     heading.append(avatar,role,time);

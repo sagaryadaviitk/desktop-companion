@@ -37,7 +37,10 @@ window.CompanionApprovals={
      let input;
      if(field.enum||field.type==='boolean'){
       input=node('select');const empty=node('option','Choose…');empty.value='';input.append(empty);
-      for(const value of field.enum||['true','false']){const option=node('option',field.type==='boolean'?(value==='true'?'Yes':'No'):value);option.value=value;input.append(option);}
+      for(const [index,value] of (field.enum||['true','false']).entries()){
+       const label=field.type==='boolean'?(value==='true'?'Yes':'No'):field.enumNames?.[index]??value;
+       const option=node('option',label);option.value=value;input.append(option);
+      }
      }else{input=node(field.type==='string'?'textarea':'input');if(field.type!=='string'){input.type='number';input.step=field.type==='integer'?'1':'any';}else{input.rows=3;input.maxLength=Math.min(4000,field.maxLength??4000);}}
      const label=node('label',field.label+(field.required?' *':''));input.id='approval-'+request.id+'-'+inputs.size;label.htmlFor=input.id;
      input.value=saved[field.id]??'';input.disabled=locked;input.setAttribute('autocomplete','off');

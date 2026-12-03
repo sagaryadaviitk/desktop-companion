@@ -119,6 +119,7 @@ def main():
     export.add_argument('--release-tag', help='Package the exact Git tag and record its commit')
     share=commands.add_parser('share-response',help='Attach a portable file or self-contained report to a desktop chat')
     share.add_argument('--chat',required=True);share.add_argument('--file',type=Path,required=True)
+    share.add_argument('--asset',action='append',default=[],help='Resource to include, relative to the HTML report folder (repeatable)')
     share.add_argument('--preview-url',help='Existing loopback link for the same report')
     args=parser.parse_args()
     if args.command=='share-response':
@@ -127,7 +128,7 @@ def main():
         history=History(Path(os.environ.get('CODEX_HOME',Path.home()/'.codex')))
         with readonly_db(history.state) as db:
             if not db.execute('SELECT 1 FROM threads WHERE id=?',(args.chat,)).fetchone():raise ValueError('Unknown desktop chat.')
-        route=ResponseAssets(ROOT/'.state/response-assets.sqlite',history).publish(args.chat,args.file,args.preview_url)
+        route=ResponseAssets(ROOT/'.state/response-assets.sqlite',history).publish(args.chat,args.file,args.preview_url,resources=args.asset)
         from access import RemoteSettings
         hostname=load(ROOT).hostname
         origin='https://'+hostname if hostname else RemoteSettings(ROOT/'.state/remote.json').origin()

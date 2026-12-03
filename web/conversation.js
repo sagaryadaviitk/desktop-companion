@@ -2,6 +2,14 @@
 // Transient delivery receipts, independent reads, and deliberate scroll following.
 // Command delivery is handled by the composer.
 window.CompanionConversation={
+ messageTime(value,precision='second'){
+  if(!Number.isFinite(value)||value<=0||precision==='unknown')return 'Time unavailable';
+  const date=new Date(value);
+  if(!Number.isFinite(date.getTime()))return 'Time unavailable';
+  const options={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'};
+  if(precision==='second')options.second='2-digit';
+  return date.toLocaleString([],options);
+ },
  // Tab-scoped drafts survive a reload. Restore only after the paired session is known.
  draftMap(name){
   let scope=null;

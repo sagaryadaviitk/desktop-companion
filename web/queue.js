@@ -1,6 +1,6 @@
 "use strict";
 // Native queue controls. Editing keeps the existing entry and its attachments.
-window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConnected,getChat,document:doc=document}){
+window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConnected,getChat,formatTime,document:doc=document}){
  const el=id=>doc.getElementById(id),dialog=el('queue-dialog'),form=el('queue-form'),input=el('queue-message'),save=el('queue-save'),error=el('queue-error');
  const busy=new Set(),attempts=new Map();let editing=null,expanded=null;
  const make=(tag,text,cls)=>{const node=doc.createElement(tag);if(text)node.textContent=text;if(cls)node.className=cls;return node;};
@@ -50,6 +50,7 @@ window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConne
   if(item.text)card.append(make('p',item.text));
   if(item.photos?.length)card.append(photos(item.photos));
   card.append(make('small',label));
+  if(item.timestamp)card.append(make('small',(item.revision?'Queued on Mac · ':'Submitted · ')+formatTime(item.timestamp)));
   if(item.revision&&item.can_steer&&promotion(data)?.turnId){
    card.append(actionsFor(item,data));
   }else if(item.revision){
@@ -67,6 +68,7 @@ window.CompanionQueue={install({request,steer,refresh,onResult,onDeleted,isConne
   const content=make('div','','pending-content');
   for(const item of items){
    const row=make('section','','queued-row');row.append(make('p',display(item),'pending-text'));
+   if(item.timestamp)row.append(make('small','Queued on Mac · '+formatTime(item.timestamp)));
    if(item.photos?.length)row.append(photos(item.photos));
    const total=item.attachment_count??item.photos?.length??0;
    if(total)row.append(make('span',`${total} photo${total===1?'':'s'} attached${total>(item.photos?.length||0)?' · preview available on Mac':''}`,'queue-attachment-note'));

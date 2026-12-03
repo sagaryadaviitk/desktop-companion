@@ -181,6 +181,10 @@ On the phone:
 - **… → System status** shows a live system map, component-ready count, linked connection path, and supporting services. Tap any node for its current check, or expand **All component details**. Checks refresh every 15 seconds only while visible; unchanged checks keep the same node elements and focus. Interrupted checks are marked as last known. Recovery controls remain in the Raycast app on the Mac; an unreachable service cannot be restarted through its own web page.
 - Sign out is under **… → This browser**, separated from refresh. Signing out clears this tab’s saved drafts and the browser’s access, while desktop work continues.
 
+Shared HTML can include local stylesheets, classic scripts and images. Supply each resource explicitly, relative to the report’s directory. For example, `manage.py share-response --chat CHAT_ID --file report.html --asset assets/report.css --asset assets/report.js --asset assets/graph.png` packages these files into the chat’s portable copy. Stylesheets can reference included images. Network calls, dynamic imports, and links to other local pages require a separately hosted application. Shared documents and archives keep their filenames on download.
+
+User messages, replies and progress updates display seconds when the desktop records an event time. A queued entry shows its queue time. Older records with only minute precision retain it, and a turn timestamp alone cannot supply an individual message time.
+
 ## Refresh, updates, and seen state
 
 Scheduler trigger instructions are omitted from the conversation and last-message preview; human messages and assistant reminders/results remain. The reader uses `user.heartbeat` provenance when present. The current history projection omits that metadata, so the fallback requires the complete scheduler envelope, scheduler fields, and absence of a human client receipt. Quoted/fenced examples and ordinary text mentioning heartbeat remain visible. This does not change the scheduler or its execution.

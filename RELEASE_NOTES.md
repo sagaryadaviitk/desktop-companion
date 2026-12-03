@@ -1,3 +1,10 @@
+# Mobile timestamps, form choices and portable assets
+
+- Chat messages and progress updates display the recorded seconds in the browser’s local time. Queued messages identify their queue time.
+- Approval forms display the option labels supplied by the desktop and return the corresponding option value.
+- Shared HTML can include explicitly selected relative stylesheets, scripts and images. Shared documents and downloads retain their filenames. See the sharing instructions in README.
+- Updating from the consolidated release requires a web-service restart to load the response and timestamp handlers. The desktop app and phone tunnel can keep running.
+
 # Consolidated main release
 
 Mobile Details now refreshes the displayed chat title, project name and live model when they change. Reload guidance describes which drafts the paired browser restores. This update removes styles and refresh handling left over from the retired Activity tab.
