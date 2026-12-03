@@ -31,6 +31,31 @@ class HealthMonitorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"No registered tunnel connections"):
                 monitor_tunnel(process,"https://phone.example",wait=wait,now=lambda:clock[0])
 
+    def test_refused_named_origin_recovers_even_with_connected_edges(self):
+        process = Mock()
+        process.poll.side_effect = [None, None, 0]
+        reporter = Mock()
+        reporter.value = {'connections': 4}
+        settings = Mock()
+        settings.origin.return_value = None
+        with patch('remote_access.public_status', return_value=403):
+            with self.assertRaisesRegex(RuntimeError, 'gateway cleared'):
+                monitor_tunnel(process, 'https://phone.example', reporter=reporter,
+                               settings=settings, wait=lambda _: None)
+        settings.set_origin.assert_not_called()
+
+    def test_external_refusal_keeps_the_tunnel_if_gateway_origin_is_present(self):
+        process = Mock()
+        process.poll.side_effect = [None, None, 0]
+        reporter = Mock()
+        reporter.value = {'connections': 4}
+        settings = Mock()
+        settings.origin.return_value = 'https://phone.example'
+        with patch('remote_access.public_status', return_value=403):
+            monitor_tunnel(process, settings.origin(), reporter=reporter,
+                           settings=settings, wait=lambda _: None)
+        reporter.checked.assert_called_once_with(403)
+
     def test_failed_public_probe_never_discards_registered_edges(self):
         process=Mock();process.poll.side_effect=[None]*40+[0]
         reporter=Mock();reporter.value={'connections':2}

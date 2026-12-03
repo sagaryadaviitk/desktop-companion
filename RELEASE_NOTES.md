@@ -1,5 +1,7 @@
 # Updates since v2026.12.02
 
+- If the web service restarts and clears the configured phone hostname, the named tunnel now runs its authentication checks again. Previously the phone could keep receiving HTTP 403 while the tunnel still reported connected.
+
 - During a reply, **Stop reply** in the conversation header asks the live owner to interrupt that exact turn. It works through the shared desktop control socket. On a Mac without that connection, **Open chat on Mac** opens the conversation so you can press Stop there. Queued follow-ups can still run afterward.
 
 - If the Mac last recorded an active reply and refused the live connection, its queued messages and question answers now offer **Try Steer**. Tapping checks the owning chat and original turn again. A refused connection leaves the entry in the queue and displays the reason. When connected, **Steer now** uses the existing live action. The phone keeps each tap tied to the turn shown when the button appeared.

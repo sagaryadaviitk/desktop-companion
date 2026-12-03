@@ -113,7 +113,8 @@ def public_status(origin, address=None):
     return int(result.stdout)
 
 
-def monitor_tunnel(process, origin, address=None, interval=20, wait=time.sleep,reporter=None, recovery_grace=300, now=time.monotonic):
+def monitor_tunnel(process, origin, address=None, interval=20, wait=time.sleep,
+                   reporter=None, recovery_grace=300, now=time.monotonic, *, settings=None):
     failures = 0
     failure_since = None
     while process.poll() is None:
@@ -126,6 +127,10 @@ def monitor_tunnel(process, origin, address=None, interval=20, wait=time.sleep,r
             if status == 200:
                 if reporter:record_event(reporter.state,'authentication_bypass',status=200)
                 raise RuntimeError("Public access bypassed authentication; stopping the tunnel.")
+            if status == 403 and settings is not None and settings.origin() is None:
+                # A web restart can clear the origin while all edges remain registered.
+                # Re-enter the normal startup checks before enabling this hostname again.
+                raise RuntimeError("The gateway cleared the phone origin. Reconnecting through authentication preflight.")
             failures = 0 if status == 401 else failures + 1
         except (URLError,TimeoutError):
             if reporter:reporter.checked(None)
@@ -251,7 +256,8 @@ def main():
                 print(("Phone address: " if args.hostname else "Temporary phone address: ") + origin, flush=True)
                 print("Unauthenticated conversation access is blocked. Pair your phone from the Mac dashboard.", flush=True)
                 print(("Keep the Mac awake. Control-C stops access." if args.hostname else "This address changes on restart. Keep the Mac awake. Control-C stops access."), flush=True)
-                monitor_tunnel(process,origin,args.verify_address,reporter=reporter)
+                monitor_tunnel(process, origin, args.verify_address, reporter=reporter,
+                               settings=settings if args.hostname else None)
             except KeyboardInterrupt:
                 reporter.update('stopped')
             except (OSError,ValueError,RuntimeError):
