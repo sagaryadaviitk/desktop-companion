@@ -2,6 +2,9 @@
 """Check, configure, set up, or export Desktop Companion on a Mac."""
 
 import argparse
+import http.client
+import json
+import time
 from contextlib import closing
 import os
 from pathlib import Path
@@ -108,8 +111,38 @@ def doctor(root=ROOT,*,check_native=True):
     return [{'name':name,'ok':ok,'detail':detail} for name,ok,detail in checks]
 
 
+def wait_for_replies(seconds, port=8765):
+    """Called explicitly inside a waiting Codex turn. Never run a reply as code."""
+    thread_id=os.environ.get('CODEX_THREAD_ID')
+    if not thread_id or not 1<=seconds<=600:
+        raise ValueError('Run inside the asking Codex chat with a timeout of 1–600 seconds.')
+    csrf=''
+    def request(path, body=None):
+        with closing(http.client.HTTPConnection('127.0.0.1',port,timeout=12)) as connection:
+            if body is None:connection.request('GET',path)
+            else:connection.request('POST',path,json.dumps(body),{'X-Companion-CSRF':csrf})
+            response=connection.getresponse()
+            if response.status!=200:raise RuntimeError('The local answer reader is unavailable.')
+            return json.loads(response.read())
+    csrf=request('/api/auth/status')['csrf']
+    payload={'thread_id':thread_id}
+    deadline=time.monotonic()+seconds
+    while (remaining:=deadline-time.monotonic())>0:
+        result=request('/api/questions/wait',{**payload,'seconds':min(8,remaining)})
+        if result.get('done'):return
+        payload['turn_id']=result['turn_id']
+        if 'reply' in result:
+            print(json.dumps({'mobile_question_reply':result['reply']},ensure_ascii=False),flush=True)
+            if not request('/api/questions/received',{'receipt':result['receipt']})['received']:
+                raise RuntimeError('Answer receipt expired. Check the mobile status.')
+            if result['remaining']==1:return
+    print('Answer wait expired.',flush=True)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);commands=parser.add_subparsers(dest='command',required=True)
+    wait=commands.add_parser('wait-for-replies',help='Receive mobile answers in the current asking Codex chat')
+    wait.add_argument('--seconds',type=int,default=120)
     check=commands.add_parser('doctor')
     check.add_argument('--without-app',action='store_true',help='Skip native build-tool checks to prepare without the native control app')
     configure=commands.add_parser('configure');configure.add_argument('--hostname');configure.add_argument('--tunnel-id');configure.add_argument('--desktop-app');configure.add_argument('--local',action='store_true')
@@ -122,6 +155,7 @@ def main():
     share.add_argument('--asset',action='append',default=[],help='Resource to include, relative to the HTML report folder (repeatable)')
     share.add_argument('--preview-url',help='Existing loopback link for the same report')
     args=parser.parse_args()
+    if args.command=='wait-for-replies':return wait_for_replies(args.seconds)
     if args.command=='share-response':
         from companion import History, readonly_db
         from response_assets import ResponseAssets

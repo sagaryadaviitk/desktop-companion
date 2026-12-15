@@ -65,3 +65,10 @@ Select `COMPANION_PYTHON` in this terminal using [SETUP prerequisites](SETUP.md#
 8. **Verify recovery:** when no command is pending, follow the [update/restart table](README.md#after-pulling-an-update), then repeat health, public 401, paired access and a new delivery. Full restarts disconnect the tunnel. Verify normal login startup if required; a job definition alone does not prove startup recovery.
 
 9. **Verify unattended use separately:** test mobile-data access with the lid open, then explicitly configured power/Locked Use, a fresh locked native-app turn, and physical lid-close continuity. Check actual setting readback and final outcome. LaunchAgents cannot run before login/FileVault unlock; power, network and authorization can interrupt access. Record failures and untested scope, remove disposable artifacts, and revoke test sessions. Verify each additional Mac independently.
+
+
+### Mobile questions and model settings
+
+Use a disposable local main chat. Ask two ordinary questions in the same turn. Try both a suggested choice and a typed response. Verify each unique answer once at its destination without using desktop Steer. Test with a connected owner and separately with the asking agent running `python3 manage.py wait-for-replies`. With both absent, verify the answer remains editable and never enters the queue. Reconnect and retry. Check that closed questions cannot accept answers and that live approval prompts remain separate.
+
+Expand and collapse a draft in both themes. Change the model and effort in a connected chat and check the next turn on the Mac. With a saved, completed chat, cancel the copy review before confirming one copy. Verify the source is unchanged and the copied history, project, draft text, model and effort are correct. Model readback alone cannot establish account entitlement to run a turn.

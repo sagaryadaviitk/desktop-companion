@@ -969,6 +969,32 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(self.request('/api/command','POST',headers=headers,body=json.dumps(payload))[0],200)
             steer.assert_called_once_with(CHAT,'correction','turn-1')
 
+    def test_confirmed_model_copy_is_bound_to_the_completed_turn_and_journaled(self):
+        account=SimpleNamespace(snapshot=lambda:{'models':[{'id':'model-a','efforts':['max']}]})
+        create=Mock(return_value={'state':'created','thread_id':'new-chat','model':'model-a','effort':'max'})
+        service=SimpleNamespace(copy_with_model=create)
+        payload={'thread_id':CHAT,'command_id':'copy-model-test-123456','model':'model-a','effort':'max',
+                 'confirmed':True,'turn_id':'turn-1'}
+        def post(data):
+            return self.request('/api/model/copy','POST',headers={'X-Companion-CSRF':self.server.csrf},body=json.dumps(data))[0]
+        with patch.object(self.server,'account',account),patch.object(self.server,'new_chat',service):
+            self.assertEqual(post(payload),409)
+            with patch.object(self.server.bridge,'availability',return_value={'available':True}):
+                for change in ({'confirmed':1},{'effort':'invalid'},{'model':'unknown'},{'cwd':'/other'},{'confirmed':False}):
+                    self.assertEqual(post({**payload,**change}),400)
+                self.assertEqual(post({**payload,'turn_id':'old','command_id':'stale-model-test-1234'}),409)
+                with patch.object(self.server.history,'recorded_work_pending',return_value=True):
+                    self.assertEqual(post({**payload,'command_id':'busy-model-test-12345'}),409)
+                create.assert_not_called()
+                self.assertEqual(post(payload),200)
+                self.assertEqual(post(payload),200)
+                create.assert_called_once_with(CHAT,'turn-1','model-a','max','My existing chat')
+                create.side_effect=RuntimeUnavailable('Lost acknowledgement')
+                unknown={**payload,'command_id':'unknown-model-test-12345'}
+                self.assertEqual(post(unknown),409)
+                self.assertEqual(post(unknown),409)
+                self.assertEqual(create.call_count,2)
+
     def test_model_requires_live_connection_catalog_and_supported_effort(self):
         account=SimpleNamespace(snapshot=lambda:{'models':[{'id':'model-a','efforts':['high']}]})
         runtime=SimpleNamespace(set_model=lambda *_:None)

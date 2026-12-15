@@ -12,7 +12,7 @@ const commandAttempts=CompanionConversation.draftMap('attempts');
 const messageSignatures=new WeakMap();
 let inboxView="recent",homeSignature="",deliveryMode="queue",markingAll=false,modelSaving=false;
 let archiveRequest=null,archiving=false,closeArchiveRow=null;
-const readAcknowledgements=new Map(),modelAttempts=new Map();
+const readAcknowledgements=new Map(),modelAttempts=CompanionConversation.draftMap('model-attempts');
 const readRequests=new Set();
 let displayedRevision=null,readFrame=0,refreshPromise=null,chatRequestVersion=0;
 let catalogRevision='',conversationRevision='',chatRefreshPromise=null,catalogLimit=40;
@@ -28,7 +28,7 @@ function executionStatus(chat){
   return CompanionConversation.status(chat.last_recorded_turn,latest,connected);
 }
 const workingChat=chat=>['working','recordedWorking'].includes(executionStatus(chat));
-const questionDrafts=new Map(),questionBusy=new Set();
+const questionDrafts=CompanionConversation.draftMap('questions'),questionBusy=new Set();
 const questionErrors=new Map();
 let questionSignature='';
 const photoDrafts=CompanionConversation.draftMap('photos'),photoUploads=new Map();
@@ -124,6 +124,8 @@ function showNotice(message){
   if(!message&&chatWarning?.id===selected&&!document.body.classList.contains('home-open'))message=chatWarning.message;
   el("notice-text").textContent=message;el("notice").hidden=!message;
 }
+let expandedChat=null;
+function effortLabel(value){return value==='xhigh'?'Extra high':value.charAt(0).toUpperCase()+value.slice(1);}
 function updateComposer(){
   const sending=sendingChats.has(selected);
   el('chat-options').disabled=!selectedData;
@@ -142,7 +144,7 @@ function updateComposer(){
   el('queue-save').disabled=!available||!connected||Boolean(queueUI?.isBusy());
   const live=selectedData?.control?.live||{},canSend=live.send_now===true;
   const refused=live.stage==='listener_refused';
-  if(selectedData)input.placeholder=!available?'Draft a message…':'Message or paste a photo…';
+  if(selectedData)input.placeholder=!available?'Draft a message…':'Message Codex…';
   const active=Boolean(available&&!canSend&&workingChat(selectedData));
   deliveryMode=canSend?'send':selectedData?.control?.queue_and_open&&!active?'queue_and_open':'queue';
   const retrying=Boolean(commandAttempts.get(selected)?.retrying);
@@ -162,9 +164,21 @@ function updateComposer(){
   el('connect-chat').setAttribute('aria-busy',String(connectingChat));
   const model=live.model||selectedData?.details?.model;
   const modelName=(currentStatus?.models||[]).find(item=>item.id===model)?.name||model;
-  el('model-trigger').textContent=modelName&&modelName!=='Unknown'?modelName+' ⌄':'Model & controls ⌄';el('model-trigger').disabled=!selected;
+  const effort=live.effort||selectedData?.details?.reasoning_effort;
+  el('model-label').textContent=modelName&&modelName!=='Unknown'?modelName:'Model';
+  el('effort-label').textContent=effort?effortLabel(effort):'';
+  el('model-trigger').disabled=!selectedData||sending||modelSaving;
+  el('model-trigger').setAttribute('aria-label','Model and reasoning, '+el('model-label').textContent+(effort?', '+effortLabel(effort):''));
+  const expand=el('expand-draft');
+  if(!input.value||expandedChat!==selected)expandedChat=null;
+  const expanded=Boolean(expandedChat);
+  expand.hidden=!input.value;
+  expand.setAttribute('aria-pressed',String(expanded));
+  expand.setAttribute('aria-label',expanded?'Collapse draft':'Expand draft');
+  expand.querySelector('path').setAttribute('d',expanded?'M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7':'M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7');
   const count=input.value.length;el("composer-meta").hidden=count<7000;el("draft-count").textContent=count>=7000?`${count.toLocaleString()} / 8,000`:"";el("draft-count").classList.toggle("limit",count>=8000);
-  CompanionShell.sizeInput(input);
+  const height=window.visualViewport?.height||window.innerHeight;
+  CompanionShell.sizeInput(input,expanded?Math.max(96,Math.min(height*.58,height-220,520)):Math.max(72,Math.min(158,height*.29)),expanded);
   if(atBottom&&activeView==="conversation")jumpLatest();
 }
 function jumpLatest(){const panel=el("messages");if(conversationScroll)conversationScroll.bottom();else panel.scrollTop=panel.scrollHeight;conversationNeedsScroll=false;updateJump();scheduleMarkViewed();}
@@ -398,7 +412,7 @@ function renderUsage(){
   el('weekly-usage').classList.toggle('stale',Boolean(usage?.stale));
   el('weekly-usage').title=main?.resets_at?`Resets ${shortTime(main.resets_at*1000)}${usage.stale?' · Last known reading':''}`:usage?.reason||'Weekly account allowance';
   const panel=el('usage-details');panel.replaceChildren();
-  for(const item of weekly){const card=document.createElement('div');card.className='usage-card';card.dataset.tone=CompanionStatus.allowance(item.remaining_percent,usage.stale).tone;const heading=document.createElement('strong');heading.textContent=`${item.remaining_percent}% remaining`;const label=document.createElement('p');label.textContent=(item.id==='codex'?'Account weekly allowance':item.label)+(usage.stale?' · Last known reading':'');const meter=document.createElement('meter');meter.min=0;meter.max=100;meter.value=item.remaining_percent;meter.setAttribute('aria-label',item.label+' remaining');const reset=document.createElement('p');reset.textContent=item.resets_at?'Resets '+new Date(item.resets_at*1000).toLocaleString():'Reset time not reported';card.append(heading,label,meter,reset);panel.append(card);}
+  for(const item of weekly){const card=document.createElement('div');card.className='usage-card';card.dataset.tone=CompanionStatus.allowance(item.remaining_percent,usage.stale).tone;const heading=document.createElement('strong');heading.textContent=`${item.remaining_percent}% remaining`;const label=document.createElement('p');label.textContent=(item.id==='codex'||!item.label?'Account weekly allowance':item.label)+(usage.stale?' · Last known reading':'');const meter=document.createElement('meter');meter.min=0;meter.max=100;meter.value=item.remaining_percent;meter.setAttribute('aria-label',(item.label||'Weekly allowance')+' remaining');const reset=document.createElement('p');reset.textContent=item.resets_at?'Resets '+new Date(item.resets_at*1000).toLocaleString():'Reset time not reported';card.append(heading,label,meter,reset);panel.append(card);}
   const note=document.createElement('p');note.textContent=weekly.length?`Last checked ${shortTime(usage.checked_at*1000)}. ${usage.stale?'Reconnecting to refresh this reading.':'Refreshes about once a minute.'}`:usage?.reason||'Checking your local account…';panel.append(note);
 }
 
@@ -428,19 +442,6 @@ function renderHostStatus(){
 }
 el('host-power').addEventListener('click',()=>{renderHostStatus();el('host-dialog').showModal();});
 el('host-close').addEventListener('click',()=>el('host-dialog').close());
-
-function renderModelDialog(){
-  const live=selectedData?.control?.live||{},models=currentStatus?.models||[],choice=el('model-choice'),previous=choice.value;
-  const current=live.model||selectedData?.details?.model||'';choice.replaceChildren();
-  for(const model of models)choice.append(new Option(model.name,model.id));
-  if(current&&!models.some(model=>model.id===current))choice.prepend(new Option(current,current));
-  choice.value=models.some(model=>model.id===previous)?previous:current;
-  if(!choice.value&&models.length)choice.value=models[0].id;
-  const available=Boolean(live.model_selection&&connected&&!selectedData?.archived&&models.length);
-  choice.disabled=!available;el('effort-choice').disabled=!available;el('model-apply').disabled=!available||modelSaving;
-  el('live-control-help').textContent=!models.length?'Loading the models available to your account…':available?'Model changes apply to subsequent turns in this desktop chat.':(live.model_reason||live.reason||'Live model changes need the shared desktop connection.')+' The model shown is the saved selection; this dialog cannot change it while disconnected.';
-  renderEfforts();
-}
 
 async function sendQueued(instruction,data){
   const target=data.id,version=authVersion;
@@ -539,7 +540,8 @@ el('photo-storage-close').addEventListener('click',()=>el('photo-storage-dialog'
 function renderQuestions(){
   renderApprovals();
   const questions=selectedData?.questions||[],banner=el('questions-banner');
-  banner.hidden=!selected||!questions.length||document.body.classList.contains('home-open');
+  const listed=questions.every(q=>q.delivery==='queued'&&selectedData.pending_instructions?.some(row=>row.id===q.queued_message?.id));
+  banner.hidden=!selected||!questions.length||listed||document.body.classList.contains('home-open');
   const unanswered=questions.filter(q=>q.delivery==='unanswered').length,queued=questions.filter(q=>q.delivery==='queued').length;
   el('questions-summary').textContent=unanswered?`${unanswered} question${unanswered===1?'':'s'} for you`:queued?`${queued} repl${queued===1?'y':'ies'} queued`:'Reply delivery status';
   const actionLabel=el('questions-action');
@@ -547,7 +549,9 @@ function renderQuestions(){
   banner.dataset.state=questions.some(q=>q.delivery==='unknown')?'warning':'normal';
   if(!el('questions-dialog').open)return;
   const available=Boolean(connected&&selectedData?.control?.available&&!selectedData.archived);
-  const signature=JSON.stringify([selected,questions,available,[...questionBusy],[...questionErrors]]);
+  const live=selectedData?.control?.live;
+  const writable=Boolean(live?.steer||live?.send_now);
+  const signature=JSON.stringify([selected,questions,available,writable,[...questionBusy],[...questionErrors]]);
   if(signature===questionSignature)return;questionSignature=signature;
   const panel=el('question-cards'),position=el('questions-dialog').scrollTop;
   // Keep the user's input node and selection intact when a five-second poll changes nothing.
@@ -555,7 +559,8 @@ function renderQuestions(){
   const note=(tag,value,className)=>{const node=document.createElement(tag);node.textContent=value;if(className)node.className=className;return node;};
   if(!selectedData){panel.append(note('p','This chat could not refresh. Close this panel and reconnect; your drafts are kept.','question-feedback'));return;}
   if(!questions.length){el('questions-dialog').close();return;}
-  for(const [index,question] of questions.entries()){
+  const ordered=questions.slice().sort((a,b)=>Number(a.delivery!=='unanswered')-Number(b.delivery!=='unanswered'));
+  for(const [index,question] of ordered.entries()){
     const key=selected+':'+question.id+':'+question.revision,submitted=question.delivery!=='unanswered',busy=questionBusy.has(key);
     const card=document.createElement('section');card.className='question-card';card.dataset.question=question.id;
     card.append(note('span',`QUESTION ${index+1} OF ${questions.length}`,'question-eyebrow'),note('h3',question.title));
@@ -571,8 +576,9 @@ function renderQuestions(){
     }
     if(question.options.length && !submitted)form.append(options);
     const label=note('label',question.options.length?'Your answer':'Reply');label.htmlFor=textarea.id;
-    const submit=note('button',busy?'Sending…':submitted?'Reply submitted':'Send reply','primary-button');submit.type='submit';
-    const feedback=note('p',questionErrors.get(key)||(question.delivery==='queued'?'Your reply is queued.':question.delivery==='unknown'?'Delivery is unconfirmed. Check the desktop queue and conversation before trying again.':question.delivery==='steered'||question.delivery==='sent'?'Reply delivered to the desktop chat.':submitted?'A reply was already attempted. Check the conversation on your Mac.':!available?'Replies are unavailable until this chat reconnects. Your draft is kept.':''),'question-feedback');feedback.setAttribute('role','status');
+    const ready=writable||question.receiver_ready;
+    const submit=note('button',busy?'Sending…':submitted?'Reply submitted':ready?'Send reply':'Connect & send','primary-button');submit.type='submit';
+    const feedback=note('p',(ready&&questionErrors.get(key)?.retryable?'Connected again. Tap Send reply.':questionErrors.get(key)?.message)||(question.delivery==='queued'?'Your reply is queued.':question.delivery==='unknown'?'Delivery is unconfirmed. Check the desktop queue and conversation before trying again.':question.delivery==='steered'||question.delivery==='sent'?'Reply delivered to the desktop chat.':submitted?'A reply was already attempted. Check the conversation on your Mac.':!available?'Replies are unavailable until this chat reconnects. Your draft is kept.':question.receiver_ready?'Your agent is waiting on the Mac.':!ready?'Live replies are disconnected. We’ll try opening this chat on your Mac. Your answer stays here if it can’t connect.':''),'question-feedback');feedback.setAttribute('role','status');
     function update(){submit.disabled=!available||submitted||busy||!textarea.value.trim();}
     textarea.addEventListener('input',()=>{questionDrafts.set(key,textarea.value);for(const radio of options.querySelectorAll('input'))radio.checked=radio.value===textarea.value;update();});
     form.addEventListener('submit',async event=>{
@@ -583,11 +589,11 @@ function renderQuestions(){
         if(version!==authVersion)return;
         if(selected===target && selectedData){
           const matches=q=>q.id===question.id && q.revision===question.revision;
-          if(result.state==='sent' || result.state==='steered'){
+          if(['sent','steered','received'].includes(result.state)){
             selectedData.questions=selectedData.questions.filter(q=>!matches(q));
           }else{
             const current=selectedData.questions.find(matches);
-            if(current)current.delivery=result.state;
+            if(current){current.delivery=result.state;current.queued_answer=answer;}
           }
           questionDrafts.delete(key);
           // Fence any pre-submit poll before it can restore the old card.
@@ -595,12 +601,13 @@ function renderQuestions(){
           renderQuestions();
           if(selectedData.questions.every(q=>q.delivery==='queued'))el('questions-dialog').close();
           showCommandResult(result.message,true);
-          if(result.state==='queued')queueUI.reveal();
+
         }
-      }catch(error){if(version===authVersion)questionErrors.set(key,error.message+' Your draft is kept. An unchanged retry will not send twice.');}
+      }catch(error){if(version===authVersion)questionErrors.set(key,{message:error.message+' Your draft is kept.',retryable:error.result?.retryable});}
       finally{questionBusy.delete(key);if(version===authVersion&&selected===target){await refreshChat(true);renderQuestions();}}
     });
     if(!submitted)form.append(label,textarea,submit);
+    else if(question.queued_answer)form.append(note('p',question.queued_answer,'queued-answer'));
     form.append(feedback);
     card.append(form);panel.append(card);update();
   }
@@ -608,8 +615,6 @@ function renderQuestions(){
 }
 el('questions-banner').addEventListener('click',()=>{questionSignature='';el('questions-dialog').showModal();renderQuestions();});
 el('questions-close').addEventListener('click',()=>el('questions-dialog').close());
-function renderEfforts(changed=false){const choice=el('effort-choice'),previous=choice.value,model=(currentStatus?.models||[]).find(model=>model.id===el('model-choice').value),current=selectedData?.control?.live?.effort||selectedData?.details?.reasoning_effort;choice.replaceChildren();choice.append(new Option(current?`Keep current (${current})`:'Keep chat setting',''));for(const effort of model?.efforts||[])choice.append(new Option(effort.charAt(0).toUpperCase()+effort.slice(1),effort));if(changed&&model?.efforts.includes(model.default_effort))choice.value=model.default_effort;else if(model?.efforts.includes(previous))choice.value=previous;}
-
 let viewportFrame=0,viewportBaseline=window.innerHeight;
 function fitViewport(){
   cancelAnimationFrame(viewportFrame);viewportFrame=requestAnimationFrame(()=>{
@@ -752,7 +757,7 @@ function renderPanels(data){
   const details=el("details-panel");details.replaceChildren(text("h3","Conversation details"));
   const list=document.createElement("dl");for(const [label,value]of fields)list.append(text("dt",label),text("dd",value));details.append(list);
   for(const plan of data.plans||[]){details.append(text('h4','Saved plan'));const body=document.createElement('div');ChatMarkdown.render(body,plan.text);details.append(body);}
-  details.append(text('h4','Questions for you'),text('p','Assistant questions include the same saved choices and a free-text answer. Replies use the desktop question format and go directly to a connected active chat. When live controls are disconnected, a reply is explicitly queued. An acknowledged answer clears its question. Queued and unconfirmed replies show delivery status. Live approvals have a separate Review panel. Secure macOS dialogs and sign-ins require your Mac.','panel-help'));
+  details.append(text('h4','Questions for you'),text('p','Assistant questions include the same saved choices and a free-text answer. Replies use the desktop question format and go directly to a connected active chat. If the desktop can’t receive an answer, your draft stays in the question panel. An acknowledged answer clears its question. Queued and unconfirmed replies show delivery status. Live approvals have a separate Review panel. Secure macOS dialogs and sign-ins require your Mac.','panel-help'));
   details.append(text("h4","Your drafts and privacy"),text("p","This tab restores saved message text and uploaded photo selections when you reload. Signing out clears these drafts. Unsubmitted question and approval answers may need to be entered again after a reload.","panel-help"));
   details.append(text('h4','Live controls'),text('p',data.control?.live?.model_selection?'The shared desktop connection can change this chat’s model for subsequent turns.':data.control?.live?.reason||'The shared desktop control connection is unavailable.','panel-help'));
   details.append(text('h4','Desktop apps while locked'),text('p',currentStatus?.computer_use?.state==='blocked'?'The last native Chrome test could not unlock the locked Mac, even though Locked Use was installed. Background work and direct message delivery are separate. Tap Mac battery above for the check details.':'Tap Mac battery above to see the last locked-screen desktop-app check.','panel-help'));
@@ -776,6 +781,7 @@ async function openSelectedChat(id){
 }
 
 async function selectChat(id,navigate=true) {
+  if(el('model-dialog').open&&id!==selected)el('model-dialog').close();
   if(el('approvals-dialog').open)el('approvals-dialog').close();el('approvals-banner').hidden=true;
   const reopening=document.body.classList.contains('home-open');
   if(el('questions-dialog').open)el('questions-dialog').close();el('questions-banner').hidden=true;questionSignature='';
@@ -1030,8 +1036,9 @@ async function refreshWorkspace(skipChat=false){
     const status=await api('/api/status');
     if(version!==authVersion)return;
     csrf=status.csrf;currentStatus=status;connected=true;
-    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts])store.bind(status.draft_scope);
+    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(status.draft_scope);
     if(updater?.check(status.build))return;
+    if(el('model-dialog').open)renderModelDialog();
     const outcome=await catalog;
     if(version!==authVersion)return;
     if(outcome.error){
@@ -1082,16 +1089,120 @@ el('mark-all-read').addEventListener('click',async()=>{
   catch(error){if(version===authVersion)el('inbox-message').textContent=error.message;}
   finally{markingAll=false;renderHome();}
 });
-el('model-trigger').addEventListener('click',()=>{el('model-choice').replaceChildren();el('effort-choice').replaceChildren();el('model-result').textContent='';renderModelDialog();el('model-dialog').showModal();});
-el('model-close').addEventListener('click',()=>el('model-dialog').close());el('model-choice').addEventListener('change',()=>renderEfforts(true));
+el('expand-draft').addEventListener('pointerdown',event=>event.preventDefault());
+el('expand-draft').addEventListener('click',()=>{
+  expandedChat=expandedChat===selected?null:selected;
+  updateComposer();el('instruction').focus({preventScroll:true});
+});
+let modelDialogChat=null,copyReview=null,modelOptions='',modelRoute=null;
+function modelState(){
+  const data=selectedData,live=data?.control?.live||{},turn=data?.last_recorded_turn;
+  const current=live.model||data?.details?.model||'',effort=live.effort||data?.details?.reasoning_effort||'';
+  const available=connected&&data?.control?.available&&!data.archived&&!data.subagent&&data.id===modelDialogChat;
+  const direct=available&&live.model_selection===true;
+  const canCopy=available&&data.control.model_copy&&turn?.status==='completed'&&turn.turn_id&&
+    !data.pending_instructions?.length&&!workingChat(data)&&!commandAttempts.has(selected)&&!photoUploads.has(selected);
+  return {current,effort,direct,canCopy,available,turnId:turn?.turn_id};
+}
+function renderModelDialog(changed=false){
+  const state=modelState(),models=currentStatus?.models||[],choice=el('model-choice'),efforts=el('effort-choice');
+  const options=JSON.stringify([models,state.current,state.effort]);
+  const previousEffort=modelOptions&&efforts.value;
+  if(modelOptions!==options){
+    const previous=choice.value;
+    choice.replaceChildren();
+    for(const m of models)choice.append(new Option(m.name,m.id));
+    const initial=models.some(m=>m.id===state.current)?state.current:'';
+    if(!initial)choice.prepend(new Option('Choose a model',''));
+    choice.value=modelOptions&&models.some(m=>m.id===previous)?previous:initial;
+    modelOptions=options;changed=true;
+  }
+  const active=models.find(m=>m.id===state.current),model=models.find(m=>m.id===choice.value);
+  if(changed){
+    efforts.replaceChildren();
+    const levels=model?.efforts||[];
+    for(const level of levels)efforts.append(new Option(effortLabel(level),level));
+    const preferred=previousEffort||state.effort||model?.default_effort;
+    efforts.value=levels.includes(preferred)?preferred:levels.includes(model?.default_effort)?model.default_effort:levels[0]||'';
+    if(!levels.length)efforts.append(new Option('Model default',''));
+  }
+  if(modelRoute!==null&&modelRoute!==state.direct){
+    el('model-result').textContent='Your connection changed. Review the new action before applying it.';
+    copyReview=null;
+  }
+  modelRoute=state.direct;
+  const enabled=Boolean(models.length&&!modelSaving&&(state.direct||state.canCopy));
+  choice.disabled=!enabled;efforts.disabled=!enabled||!model?.efforts.length;
+  const key=JSON.stringify([selected,state.direct,state.turnId,choice.value,efforts.value]);
+  if(!enabled||state.direct||key!==copyReview)copyReview=null;
+  el('model-current').textContent='Current · '+(active?.name||state.current||'Unknown')+(state.effort?' · '+effortLabel(state.effort):'');
+  el('live-control-help').textContent=!state.available?'Model changes are unavailable for this chat.':
+    !models.length?'Waiting for the account’s model list…':
+    state.direct?'Changes apply to the next message in this chat.':
+    !state.canCopy?'This Mac can’t change the open chat directly. Finish the current reply and any pending messages before making a copy.':
+    copyReview?'Create a separate chat with this history and your selected settings? Your original stays intact. Draft text is copied without sending. Any attached photos stay here.':
+    'This Mac can’t switch models in place. Continue in a separate copy with your conversation history.';
+  const apply=el('model-apply');
+  apply.disabled=!enabled||!model||(!state.direct&&!efforts.value)||(choice.value===state.current&&efforts.value===state.effort);
+  apply.textContent=modelSaving?'Saving…':state.direct?'Apply to this chat':copyReview?'Confirm & open copy':'Review copy';
+  el('model-close').disabled=modelSaving;
+  return {key,state};
+}
+el('model-trigger').addEventListener('click',()=>{
+  if(!selectedData||modelSaving)return;
+  modelDialogChat=selected;modelOptions='';copyReview=null;modelRoute=null;
+  el('model-result').textContent='';renderModelDialog();el('model-dialog').showModal();
+});
+el('model-dialog').addEventListener('cancel',event=>{if(modelSaving)event.preventDefault();});
+el('model-close').addEventListener('click',()=>el('model-dialog').close());
+for(const id of ['model-choice','effort-choice'])el(id).addEventListener('change',()=>{
+  el('model-result').textContent='';renderModelDialog(id==='model-choice');
+});
 el('model-form').addEventListener('submit',async event=>{
-  event.preventDefault();if(modelSaving||!connected||!selectedData?.control?.live?.model_selection)return;
-  const target=selected,version=authVersion,model=el('model-choice').value,effort=el('effort-choice').value||null;
-  const key=JSON.stringify([target,model,effort]);let id=modelAttempts.get(key);if(!id){id=crypto.randomUUID();modelAttempts.set(key,id);}
-  modelSaving=true;el('model-apply').disabled=true;el('model-result').textContent='Saving this chat’s model…';
-  try{const result=await api('/api/model',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:target,model,effort,command_id:id})});if(version!==authVersion)return;modelAttempts.delete(key);if(target===selected){el('model-result').textContent=result.message;await refreshChat();}}
-  catch(error){if(version===authVersion)el('model-result').textContent=error.message;}
-  finally{modelSaving=false;if(version===authVersion)renderModelDialog();}
+  event.preventDefault();
+  if(modelSaving||modelDialogChat!==selected||!el('model-dialog').open)return;
+  const previousRoute=modelRoute;
+  const {key,state}=renderModelDialog();
+  if(previousRoute!==state.direct||el('model-apply').disabled)return;
+  const copying=!state.direct;
+  if(copying&&copyReview!==key){copyReview=key;renderModelDialog();return;}
+  const target=selected,version=authVersion,selection=selectionVersion;
+  const model=el('model-choice').value,effort=el('effort-choice').value||null;
+  const token=modelAttempts.get(key)||crypto.randomUUID();
+  modelAttempts.set(key,token);
+  const payload={thread_id:target,model,effort,command_id:token};
+  if(copying)Object.assign(payload,{turn_id:state.turnId,confirmed:true});
+  const current=()=>version===authVersion&&selection===selectionVersion&&selected===target;
+  copyReview=null;modelSaving=true;el('model-result').textContent=copying?'Creating and checking the copy…':'Checking the saved model…';
+  el('model-apply').disabled=true;el('model-close').disabled=true;
+  el('model-choice').disabled=true;el('effort-choice').disabled=true;
+  try{
+    const result=await post(copying?'/api/model/copy':'/api/model',payload);
+    if(version!==authVersion)return;
+    if(result.state!==(copying?'created':'updated')||result.model!==model||effort&&result.effort!==effort||
+       copying&&(!result.thread_id||result.thread_id===target))throw Error('Check the result on your Mac before trying again.');
+    modelAttempts.delete(key);
+    if(!current())return;
+    el('model-dialog').close();
+    if(copying){
+      const text=drafts.get(target);
+      if(text&&!drafts.has(result.thread_id))drafts.set(result.thread_id,text);
+      await selectChat(result.thread_id);
+      if(version!==authVersion||selected!==result.thread_id)return;
+      void refreshAll(true,true);
+    }else{
+      await refreshChat(true);if(!current())return;
+    }
+    showCommandResult(result.message,true);
+  }catch(error){
+    if(current()){
+      if(error.result?.state==='rejected')modelAttempts.delete(key);
+      el('model-result').textContent=error.message;
+    }
+  }finally{
+    modelSaving=false;
+    if(version===authVersion){updateComposer();if(el('model-dialog').open)renderModelDialog();}
+  }
 });
 let nextQueuePreparation=0;
 el("instruction").addEventListener("input",()=>{
@@ -1297,7 +1408,8 @@ const pollingEnabled=()=>!document.hidden&&navigator.onLine!==false&&!document.b
 const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?15000:inboxView==='working'?2000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
 const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>{
   const live=selectedData?.control?.live;
-  const recentPickup=selectedData?.waitingForPickup?.some(item=>Date.now()-item.timestamp<15000);
+  const recentPickup=selectedData?.waitingForPickup?.some(item=>Date.now()-item.timestamp<15000)||
+    selectedData?.pending_instructions?.some(item=>item.answer&&Date.now()-item.timestamp<30000);
   if(sendingChats.has(selected)||recentPickup||deliveryReceipts.list(selected).some(item=>item.state!=='waiting'||Date.now()-item.timestamp<15000)||CompanionConversation.working(live?.execution,connected))return 750;
   const recorded=selectedData?.last_recorded_turn;
   const newest=messageMap.size?Array.from(messageMap.values()).at(-1)?.timestamp:0;
@@ -1308,7 +1420,7 @@ const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&
 function mediaReturn(){const id=new URLSearchParams(location.search).get('media');return /^[a-z0-9][a-z0-9-]{0,79}$/.test(id||'')?'/media?item='+id:null;}
 async function initialize(){if(starting)return;starting=true;el("startup-retry").hidden=true;try{const auth=await api("/api/auth/status");if(auth.authenticated){if(mediaReturn()){location.assign(mediaReturn());return;}if(auth.csrf){
       csrf=auth.csrf;connected=true;
-      for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts])store.bind(auth.draft_scope);
+      for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(auth.draft_scope);
       const requested=new URLSearchParams(location.search).get('chat');
       if(initialSelectionPending&&requested&&/^[A-Za-z0-9_-]{1,100}$/.test(requested)){
         initialSelectionPending=false;document.body.classList.remove('booting');document.body.classList.add('ready');

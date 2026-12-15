@@ -7,6 +7,12 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+import time
+import os
+from unittest.mock import patch, Mock
+from concurrent.futures import ThreadPoolExecutor
+from manage import wait_for_replies
+from questions import answer_identity, AnswerReceiver
 
 from companion import CompanionServer, CommandJournal, ControlError
 from questions import answer_envelope, pending_questions, replies, live_question_ids
@@ -121,13 +127,14 @@ class AnswerHttpTests(QuestionTests):
         self.assertEqual(self.calls,[])
 
     def test_reply_targets_question_and_is_deduplicated_across_retries_and_devices(self):
+        self.live_runtime()
         payload=self.payload();self.assertEqual(self.post(payload)[0],200);self.assertEqual(self.post(payload)[0],200)
         self.assertEqual(self.post({**payload,'answer':'Different reply'})[0],409)
-        self.assertEqual(len(self.calls),1);thread,envelope=self.calls[0];self.assertEqual(thread,CHAT)
+        self.assertEqual(len(self.live_calls),1);thread,envelope,_=self.live_calls[0];self.assertEqual(thread,CHAT)
         self.assertEqual(replies(envelope),[{'questionItemId':payload['question_id'],'question':'Where should it work?','answer':'Mobile data please'}])
         # A service restart retains deduplication and does not persist the plaintext answer.
         self.server.journal=CommandJournal(self.root/'journal.sqlite');self.assertEqual(self.post(payload)[0],200)
-        self.assertEqual(len(self.calls),1);self.assertNotIn(b'Mobile data please',(self.root/'journal.sqlite').read_bytes())
+        self.assertEqual(len(self.live_calls),1);self.assertNotIn(b'Mobile data please',(self.root/'journal.sqlite').read_bytes())
 
     def test_already_answered_question_cannot_receive_new_reply(self):
         payload=self.payload();self.add('desktop-answer','userMessage',{'content':[{'type':'text','text':answer_envelope(self.questions()[0],'Already answered on Mac')}]},6)
@@ -144,7 +151,7 @@ class AnswerHttpTests(QuestionTests):
         self.assertEqual(value['questions'],[])
 
     def test_lost_ack_is_never_resent(self):
-        self.fail_delivery=True;payload=self.payload();self.assertEqual(self.post(payload)[1]['state'],'unknown');self.assertEqual(self.post(payload)[1]['state'],'unknown');self.assertEqual(len(self.calls),1)
+        self.live_runtime(fail=True);payload=self.payload();self.assertEqual(self.post(payload)[1]['state'],'unknown');self.assertEqual(self.post(payload)[1]['state'],'unknown');self.assertEqual(len(self.live_calls),1)
 
     def test_read_only_and_archived_chats_cannot_answer(self):
         payload=self.payload();self.available=False;self.assertEqual(self.post(payload)[0],409);self.available=True
@@ -171,7 +178,7 @@ class AnswerHttpTests(QuestionTests):
         self.assertEqual(self.post(self.payload())[0],409);self.assertEqual(self.calls,[])
 
     def test_queue_disappearance_alone_does_not_mark_a_reply_received(self):
-        payload=self.payload();self.assertEqual(self.post(payload)[0],200)
+        self.legacy_queue()
         connection=http.client.HTTPConnection('127.0.0.1',self.server.server_port,timeout=3)
         connection.request('GET','/api/chat?id='+CHAT);response=connection.getresponse();value=json.loads(response.read());connection.close()
         self.assertEqual(value['questions'][0]['delivery'],'queued');self.assertEqual(len(value['questions']),2)
@@ -224,9 +231,14 @@ class AnswerHttpTests(QuestionTests):
         self.assertEqual(self.get('/api/chat?id='+CHAT)[2]['questions'][0]['delivery'], 'unanswered')
         self.assertEqual(self.get('/api/chats')[2]['chats'][0]['question_count'], 1)
 
+    def legacy_queue(self):
+        # Upgrades must preserve outstanding receipts written by prior builds.
+        self.server.journal.execute(answer_identity(CHAT,self.questions()[0]),self.payload(),
+                                    lambda: {'state':'queued','queue_item_id':'fake-queue'})
+
     def test_queued_reply_promotion_retires_only_matching_question_after_ack(self):
         first, second = self.questions()
-        self.assertEqual(self.post(self.payload())[1]['state'], 'queued')
+        self.legacy_queue()
         self.server.journal.execute('promote-other', {}, lambda: {'state':'steered'},
                                     reconcile_queue_id='other-queue')
         self.server.journal.execute('promote-uncertain', {}, lambda: {'state':'unknown'},
@@ -238,6 +250,91 @@ class AnswerHttpTests(QuestionTests):
         self.server.journal.execute('confirmed-promotion', {}, lambda: {'state':'steered'},
                                     reconcile_queue_id='fake-queue')
         self.assertEqual(self.get('/api/chat?id='+CHAT)[2]['questions'], [second])
+
+    def test_disconnected_answer_never_queues_and_can_be_edited_on_reconnect(self):
+        self.server.new_chat=Mock()
+        self.server.new_chat.opener.side_effect=OSError()
+        payload=self.payload()
+        status,receipt=self.post(payload)
+        self.assertEqual(status,409)
+        self.assertTrue(receipt['retryable'])
+        self.assertEqual(self.get('/api/chat?id='+CHAT)[2]['questions'][0]['delivery'],'unanswered')
+        self.server.new_chat.opener.assert_called_once_with(CHAT)
+        self.live_runtime()
+        self.assertEqual(self.post({**payload,'answer':'Changed'})[1]['state'],'steered')
+        self.assertEqual(len(self.live_calls),1)
+        self.assertEqual(self.calls,[])
+
+    def test_open_rechecks_and_dispatches_once_to_original_turn(self):
+        self.server.new_chat=Mock()
+        self.live_runtime()
+        self.server.runtime.capabilities=Mock(side_effect=[{}, {'steer':True,'execution':{'turn_id':'turn-1'}}])
+        payload=self.payload()
+        status,receipt=self.post(payload)
+        self.assertEqual(status,200)
+        self.assertEqual(self.post(payload)[1],receipt)
+        self.server.new_chat.opener.assert_called_once_with(CHAT)
+        self.assertEqual(len(self.live_calls),1)
+        self.assertEqual(self.calls,[])
+
+    def test_changed_question_during_open_is_not_sent(self):
+        self.server.new_chat=Mock()
+        self.server.new_chat.opener.side_effect=lambda _:self.add('answer','userMessage',
+            {'content':[{'type':'text','text':answer_envelope(self.questions()[0],'Other device')}]},6)
+        self.assertEqual(self.post(self.payload())[0],409)
+        self.assertEqual(self.calls,[])
+
+    def test_agent_receives_two_answers_once_with_no_queue_or_plaintext_journal(self):
+        with patch.dict(os.environ,CODEX_THREAD_ID=CHAT),patch('builtins.print') as output,ThreadPoolExecutor(1) as pool:
+            reader=pool.submit(wait_for_replies,5,self.server.server_port)
+            for index,q in enumerate(self.questions()):
+                for _ in range(100):
+                    if self.server.journal.answers.ready(answer_identity(CHAT,q)):break
+                    time.sleep(.01)
+                self.assertTrue(self.get('/api/chat?id='+CHAT)[2]['questions'][0]['receiver_ready'])
+                payload={'thread_id':CHAT,'question_id':q['id'],'revision':q['revision'],'answer':'Test answer '+str(index)}
+                status,result=self.post(payload)
+                self.assertEqual((status,result['state']),(200,'received'))
+                self.assertEqual(self.post(payload)[1],result)
+            reader.result(timeout=3)
+            answers=[json.loads(call.args[0])['mobile_question_reply']['answer'] for call in output.call_args_list]
+            self.assertEqual(answers,['Test answer 0','Test answer 1'])
+        self.assertEqual(self.calls,[])
+        self.assertEqual(self.get('/api/chat?id='+CHAT)[2]['questions'],[])
+        self.assertNotIn(b'Test answer',(self.root/'journal.sqlite').read_bytes())
+
+    def test_reader_timeout_wrong_receipt_and_lost_ack_are_not_success(self):
+        reader=AnswerReceiver()
+        self.assertFalse(reader.deliver('not-waiting',{}))
+        self.assertFalse(reader.acknowledge('unknown'))
+        self.assertEqual(reader.wait(['expired'],timeout=0),{})
+        with ThreadPoolExecutor(1) as pool:
+            waiting=pool.submit(reader.wait,['match'],2)
+            for _ in range(100):
+                if reader.ready('match'):break
+                time.sleep(.01)
+            with self.assertRaises(ValueError):reader.wait(['match'],0)
+            with self.assertRaises(TimeoutError):reader.deliver('match',{'value':'test'},.05)
+            self.assertFalse(reader.acknowledge(waiting.result()['receipt']))
+        with patch.dict(os.environ,CODEX_THREAD_ID=''):
+            with self.assertRaises(ValueError):wait_for_replies(1)
+
+    def test_browser_cannot_register_as_an_agent(self):
+        conn=http.client.HTTPConnection('127.0.0.1',self.server.server_port,timeout=3)
+        for path in ('wait','received'):
+            conn.request('POST','/api/questions/'+path,'{}',{'X-Companion-CSRF':self.server.csrf,
+                         'Origin':'http://127.0.0.1:'+str(self.server.server_port)})
+            response=conn.getresponse()
+            self.assertEqual(response.status,403)
+            response.read()
+        conn.close()
+
+    def test_wrong_active_turn_cannot_receive_answer(self):
+        self.live_runtime()
+        self.server.runtime.capabilities=lambda _: {'steer':True,'execution':{'turn_id':'different'}}
+        self.assertEqual(self.post(self.payload())[0],409)
+        self.assertEqual(self.live_calls,[])
+        self.assertEqual(self.calls,[])
 
     def test_active_question_answer_is_steered_once_without_queueing(self):
         self.live_runtime();payload=self.payload()

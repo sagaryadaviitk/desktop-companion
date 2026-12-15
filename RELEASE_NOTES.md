@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Question replies require a live recipient. The optional local `wait-for-replies` command lets a waiting agent receive ordinary answers without steering or a second chat. Disconnected attempts preserve the draft and leave the follow-up queue empty. Approval handling stays separate.
+- The mobile composer supports full-width drafting, expansion, and model and reasoning selection. When live controls are unavailable, review and explicitly confirm a separate copy of a finished chat.
+- Rename verification accepts the saved desktop title when the native name is empty. Phone access lists every active browser even after the history of inactive browsers reaches its limit.
+
 - Applying a change to closed-lid mode now waits for the previous macOS helper to finish shutting down before loading its replacement.
 
 - Unattended mode adds **Prevent Mac sleep** and an optional 20% cutoff for idle and closed-lid sleep. The original cutoff stays enabled on existing installations until changed. Rebuild the native app, restart the supervisor once and apply settings on the Mac. With the cutoff disabled, the battery can drain completely.

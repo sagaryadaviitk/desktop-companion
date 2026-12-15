@@ -305,3 +305,79 @@ test('a changed draft reconciles the original uncertain send before sending itse
  assert.deepEqual(f.calls.map(c=>c.message),['My photo message','My photo message','Second message']);
  assert.deepEqual(f.calls[0],f.calls[1]);
 });
+
+function modelFixture(direct=false){
+ const doc=document(),el=id=>doc.getElementById(id),calls=[],opened=[];
+ const context={el,Option:class{constructor(name,value){this.name=name;this.value=value;}},
+   selected:'chat',selectedData:{id:'chat',control:{available:true,model_copy:true,live:{model_selection:direct}},
+     details:{model:'a',reasoning_effort:'max'},last_recorded_turn:{turn_id:'turn-1',status:'completed'}},
+   workingChat:()=>false,connected:true,selectionVersion:1,authVersion:1,modelSaving:false,
+   modelAttempts:new Map(),commandAttempts:new Map(),photoUploads:new Map(),drafts:new Map([['chat','text']]),
+   currentStatus:{models:[{name:'A',id:'a',efforts:['high','max']},{name:'B',id:'b',efforts:['high','max']}]},
+   effortLabel:String,crypto:{randomUUID:()=> 'request-'+calls.length},showCommandResult(){},updateComposer(){},
+   selectChat:async id=>{opened.push(id);context.selected=id;},refreshChat:async()=>{},refreshAll:async()=>{},
+   post:async(path,data)=>{calls.push([path,data]);return {...data,thread_id:direct?'chat':'copy',state:direct?'updated':'created'};}};
+ vm.runInNewContext(app.slice(app.indexOf('let modelDialogChat='),app.indexOf('let nextQueuePreparation=')),context);
+ el('model-trigger').emit('click');
+ el('effort-choice').value='high';el('effort-choice').emit('change');
+ el('model-choice').value='b';el('model-choice').emit('change');
+ return {context,calls,opened,el,submit:()=>el('model-form').emit('submit')};
+}
+test('model copy needs explicit review for the current turn and copies only unsent text',async()=>{
+ const f=modelFixture();
+ assert.equal(f.el('effort-choice').value,'high');
+ await f.submit();assert.equal(f.calls.length,0);
+ f.context.selectedData.last_recorded_turn.turn_id='turn-2';
+ await f.submit();assert.equal(f.calls.length,0);
+ assert.equal(f.el('model-apply').textContent,'Confirm & open copy');
+ await f.submit();
+ assert.equal(f.calls.length,1);
+ const [path,data]=f.calls[0];
+ assert.equal(path,'/api/model/copy');
+ assert.deepEqual({...data},{thread_id:'chat',model:'b',effort:'high',command_id:'request-0',turn_id:'turn-2',confirmed:true});
+ assert.deepEqual(f.opened,['copy']);
+ assert.deepEqual([...f.context.drafts],[['chat','text'],['copy','text']]);
+});
+test('direct model setting verifies the result and never creates a chat',async()=>{
+ const f=modelFixture(true);
+ await f.submit();
+ assert.equal(f.calls[0][0],'/api/model');
+ assert.equal(f.el('model-dialog').open,false);
+ assert.equal(f.opened.length,0);
+});
+test('reconnection during copy review cannot silently change the original',async()=>{
+ const f=modelFixture();
+ await f.submit();
+ f.context.selectedData.control.live.model_selection=true;
+ await f.submit();
+ assert.equal(f.calls.length,0);
+ assert.equal(f.el('model-apply').textContent,'Apply to this chat');
+});
+test('model picker guards stale, busy, offline, read-only and queued chats',async()=>{
+ for(const change of [c=>c.selected='other',c=>c.connected=false,c=>c.selectedData.archived=true,
+    c=>c.selectedData.control.available=false,c=>c.selectedData.pending_instructions=[{}],
+    c=>c.commandAttempts.set('chat',{}),c=>c.photoUploads.set('chat',1),c=>c.workingChat=()=>true]){
+  const f=modelFixture();await f.submit();change(f.context);await f.submit();
+  assert.equal(f.calls.length,0);
+ }
+});
+test('lost model receipt reuses the original token and rejects mismatched replies',async()=>{
+ const f=modelFixture(),ids=[];
+ f.context.post=async(path,data)=>{ids.push(data.command_id);if(ids.length===1)throw Error('lost');return {...data,state:'created',model:'wrong',thread_id:'copy'};};
+ let count=0;f.context.crypto.randomUUID=()=>String(++count);
+ for(let i=0;i<4;i++)await f.submit();
+ assert.deepEqual(ids,['1','1']);assert.equal(f.opened.length,0);assert.equal(f.el('model-dialog').open,true);
+});
+test('failed connection preserves the answer, then a waiting agent acknowledges it once',async()=>{
+ const f=questionFixture(),{context:c}=f;
+ const form=()=>walk(c.el('question-cards')).find(n=>n.tag==='form');
+ const textarea=()=>form().children.find(n=>n.tag==='textarea');
+ textarea().value='Keep this answer';await textarea().emit('input');
+ c.api=async()=>{throw Object.assign(Error('No connection'),{result:{retryable:true}});};
+ await form().emit('submit');assert.equal(textarea().value,'Keep this answer');
+ c.selectedData.questions[0].receiver_ready=true;c.renderQuestions();
+ assert.ok(walk(form()).some(n=>n.textContent==='Connected again. Tap Send reply.'));
+ c.api=async(path,opts)=>{assert.equal(JSON.parse(opts.body).answer,'Keep this answer');return {state:'received'};};
+ await form().emit('submit');assert.equal(c.selectedData.questions.length,0);
+ assert.equal(c.el('questions-dialog').open,false);
+});

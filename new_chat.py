@@ -59,7 +59,7 @@ class NewChat:
 
     def metadata(self,thread_id):
         with closing(sqlite3.connect((self.home/'state_5.sqlite').as_uri()+'?mode=ro',uri=True)) as db:
-            row=db.execute('SELECT project_id,name,cwd FROM threads WHERE id=?',(thread_id,)).fetchone()
+            row=db.execute("SELECT project_id,COALESCE(NULLIF(name,''),title),cwd FROM threads WHERE id=?",(thread_id,)).fetchone()
         if row is None:raise RuntimeUnavailable('The created chat has not appeared in desktop history. Check Recent before retrying.')
         return {'project_id':row[0],'name':row[1],'cwd':row[2]}
 
@@ -76,7 +76,13 @@ class NewChat:
         self.metadata(thread_id)
         with self.client_factory([self.executable,'app-server','--stdio'],timeout=10) as client:
             client.call('thread/name/set',{'threadId':thread_id,'name':title})
-        if self.metadata(thread_id)['name']!=title:raise RuntimeUnavailable('The rename could not be verified. Refresh the chat before trying again.')
+            # The CLI can acknowledge before its asynchronous index write.
+            # Keep it alive and poll the index without repeating the write.
+            deadline=time.monotonic()+2
+            while self.metadata(thread_id)['name']!=title:
+                if time.monotonic()>=deadline:
+                    raise RuntimeUnavailable('The rename could not be verified. Refresh the chat before trying again.')
+                time.sleep(.05)
         return {'state':'updated','title':title,'message':'Chat renamed.'}
 
     def archive(self, thread_id):
@@ -86,6 +92,34 @@ class NewChat:
             raise RuntimeUnavailable('The Mac archive service is unavailable.')
         with self.client_factory([self.executable, 'app-server', '--stdio'], timeout=3) as client:
             client.call('thread/archive', {'threadId': thread_id})
+
+    def copy_with_model(self, source, turn_id, model, effort, title):
+        """Create a distinct saved continuation. Never resume or send to either chat."""
+        if not self.executable or not CHAT_ID.fullmatch(source):
+            raise RuntimeUnavailable('This chat cannot be copied by the local Codex client.')
+        original = self.metadata(source)
+        params = {'threadId':source, 'lastTurnId':turn_id, 'model':model,
+                  'config':{'model_reasoning_effort':effort}, 'ephemeral':False,
+                  'excludeTurns':True, 'deferGoalContinuation':True}
+        with self.client_factory([self.executable,'app-server','--stdio'],timeout=10) as client:
+            fork = client.call('thread/fork',params).get('thread',{})
+            identity = fork.get('id')
+            if (not isinstance(identity,str) or not CHAT_ID.fullmatch(identity) or identity == source
+                    or fork.get('forkedFromId') != source or fork.get('ephemeral') is not False
+                    or fork.get('status',{}).get('type') != 'idle' or fork.get('cwd') != original['cwd']):
+                raise RuntimeUnavailable('Could not verify the new conversation. Check Recent before trying again.')
+            name = prompt_title('Copy · '+title)
+            client.call('thread/name/set',{'threadId':identity,'name':name})
+            if fork.get('projectId') != original['project_id']:
+                client.call('thread/metadata/update',{'threadId':identity,'projectId':original['project_id'] or ''})
+            actual = client.call('thread/read',{'threadId':identity,'includeTurns':False}).get('thread',{})
+            stored = self.metadata(identity)
+            if (actual.get('id') != identity or actual.get('forkedFromId') != source
+                    or actual.get('model') != model or actual.get('reasoningEffort') != effort
+                    or stored['project_id'] != original['project_id'] or stored['cwd'] != original['cwd']):
+                raise RuntimeUnavailable('Check the new conversation on your Mac. Its settings could not be verified.')
+        return {'state':'created','thread_id':identity,'model':model,'effort':effort,
+                'message':'Copy created. Your original chat is unchanged.'}
 
     def create(self, target_id, title=''):
         target = next((target for target in self._targets() if target['id']==target_id), None)

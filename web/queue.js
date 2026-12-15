@@ -57,10 +57,11 @@ window.CompanionQueue={install({request,send,refresh,onResult,onDeleted,isConnec
   if(!items.length)return null;
   const details=make('details');details.open=expanded??false;details.addEventListener('toggle',()=>{expanded=details.open;});
   const count=items.reduce((sum,item)=>sum+(item.attachment_count??item.photos?.length??0),0);
-  details.append(make('summary',`${items.length} queued message${items.length===1?'':'s'}${count?' · '+count+' photo'+(count===1?'':'s'):''}`));
+  const answersOnly=items.every(item=>item.answer);
+  details.append(make('summary',answersOnly?(items.length===1?'1 reply awaiting pickup':items.length+' replies awaiting pickup'):`${items.length} queued message${items.length===1?'':'s'}${count?' · '+count+' photo'+(count===1?'':'s'):''}`));
   const content=make('div','','pending-content');
   for(const item of items){
-   const row=make('section','','queued-row');row.append(make('p',display(item),'pending-text'));
+   const row=make('section','','queued-row');row.append(make('p',item.answer&&item.editable_text?'Reply · '+item.editable_text:display(item),'pending-text'));
    if(item.timestamp)row.append(make('small','Queued on Mac · '+formatTime(item.timestamp)));
    if(item.photos?.length)row.append(photos(item.photos));
    const total=item.attachment_count??item.photos?.length??0;

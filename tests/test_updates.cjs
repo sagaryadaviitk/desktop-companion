@@ -35,7 +35,7 @@ test('a fresh status can update an idle phone tab while its chat catalog is stil
  let releaseCatalog;
  const catalog=new Promise(done=>{releaseCatalog=done;}),store={bind(){}};
  const ctx={authVersion:1,catalogLimit:40,catalogRevision:'',refreshing:false,connected:false,csrf:'',currentStatus:null,
-  drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,updater:f,
+  drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,questionDrafts:{bind(){}},modelAttempts:store,updater:f,el:()=>({open:false}),
   api:path=>path==='/api/status'?Promise.resolve({build:'b'.repeat(16)}):catalog};
  vm.runInNewContext(fragment,ctx);
  const refresh=ctx.refreshWorkspace();

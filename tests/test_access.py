@@ -56,6 +56,17 @@ class AccessStoreTests(unittest.TestCase):
                 self.assertEqual(self.store.policy()['default_days'], 0)
                 self.assertEqual(self.store.authenticate(token)['expires'], 0)
 
+    def test_revoke_stays_available_after_more_than_a_hundred_newer_sessions(self):
+        token, active = self.store.exchange(self.store.create_pairing()['code'], 'Phone')
+        with self.store.db() as db:
+            db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?)", [
+                (str(i),str(i),'unused','Old',1001+i,999,1001+i,None) for i in range(105)])
+        devices = self.store.devices(include_history=True)
+        self.assertEqual(len(devices),101)
+        self.assertEqual([d['id'] for d in devices if d['status']=='active'],[active['id']])
+        self.store.revoke(active['id'])
+        self.assertIsNone(self.store.authenticate(token))
+
     def test_never_expiring_browser_survives_time_passage_but_can_be_revoked(self):
         self.store.set_default_days(0)
         token, browser = self.store.exchange(self.store.create_pairing()['code'], 'Phone')
