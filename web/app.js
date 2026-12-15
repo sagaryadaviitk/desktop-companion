@@ -41,33 +41,58 @@ const mobile=()=>window.matchMedia("(max-width:760px)").matches;
 if(new URLSearchParams(location.search).get("embedded")==="1")document.body.classList.add("embedded");
 const shortTime = value => value ? new Date(value).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "Time unavailable";
 
+const refreshReads=new Set(),retryUsed=new Set();
+let chatWarning=null;
 async function api(path, options = {}) {
   const version=authVersion,controller=new AbortController(),reading=!options.method||options.method==='GET',timer=setTimeout(()=>controller.abort(),reading?8000:20000);
+  const endpoint=path.split('?')[0];
+  const refresh=reading&&['/api/status','/api/auth/status','/api/chats','/api/chat'].includes(endpoint);
+  if(refresh)refreshReads.add(controller);
   try{
-    const response=await fetch(path,{cache:"no-store",...options,headers:{...options.headers,'X-Companion-UI':loadedBuild},signal:controller.signal});
+    const request=()=>fetch(path,{cache:"no-store",...options,headers:{...options.headers,'X-Companion-UI':loadedBuild},signal:controller.signal});
+    // One brief edge interruption can otherwise discard the current chat's
+    // validator and force a full history reload. Keep the original deadline.
+    const canRetry=()=>refresh&&!retryUsed.has(endpoint)&&version===authVersion&&!controller.signal.aborted&&!document.hidden&&navigator.onLine!==false&&Date.now()>=readRetryAt;
+    let response;
+    try{response=await request();}
+    catch(error){if(!(error instanceof TypeError)||!canRetry())throw error;}
+    if(!response||([502,504,530].includes(response.status)&&!response.headers.get('Retry-After')&&canRetry())){
+      await new Promise(resolve=>setTimeout(resolve,150+Math.random()*150));
+      if(canRetry()){
+        // A continuing outage must not double traffic on every backoff tick.
+        retryUsed.add(endpoint);
+        response?.body?.cancel().catch(()=>{});
+        response=await request();
+      }else if(!response)throw new TypeError('Connection interrupted');
+    }
+    if(refresh&&controller.signal.aborted)throw new DOMException('Read cancelled','AbortError');
+    if(response.status===304&&refresh&&version===authVersion)retryUsed.delete(endpoint);
     if(response.status===304&&path.startsWith('/api/chat?')){if(version!==authVersion)throw new Error('The browser session changed.');return {unchanged:true,checked_at:Number(response.headers.get('X-Companion-Execution-Checked-At'))};}
     if(response.status===304&&(path==='/api/chats'||path.startsWith('/api/chats?limit='))){if(version!==authVersion)throw new Error('The browser session changed.');return {unchanged:true};}
     const data=await response.json().catch(()=>null);
+    if(refresh&&controller.signal.aborted)throw new DOMException('Read cancelled','AbortError');
     if(version!==authVersion)throw new Error("The browser session changed. Please reconnect.");
     if(!response.ok){
-      if(reading&&[429,503].includes(response.status)){
+      if(reading&&[429,502,503,504,530].includes(response.status)){
         const header=response.headers.get('Retry-After'),seconds=Number(header);
         const wait=header?(Number.isFinite(seconds)?seconds*1000:Date.parse(header)-Date.now()):0;
-        if(Number.isFinite(wait))readRetryAt=Date.now()+Math.max(0,Math.min(60000,wait));
+        if(Number.isFinite(wait)&&wait>0)readRetryAt=Math.max(readRetryAt,Date.now()+Math.min(60000,wait));
       }
       if(response.status===401&&data?.auth_required)lockScreen();throw Object.assign(new Error(data?.error||data?.message||(response.status===429?"Too many attempts. Wait a moment and try again.":`Your Mac could not complete the request (${response.status}). Try again.`)),{result:data,status:response.status});
     }
     if(!data)throw new Error("The connection returned an unexpected response. Try again.");
+    if(refresh)retryUsed.delete(endpoint);
     if(path.startsWith('/api/chat?'))data.view_revision=response.headers.get('ETag')||'';
     return data;
   }catch(error){
-    if(error.name==="AbortError")throw new Error("The connection timed out. Check your connection and try again.");
+    if(error.name==="AbortError")throw new Error(navigator.onLine===false?"Your browser is offline.":"The connection timed out. Check your connection and try again.");
     if(error instanceof TypeError)throw new Error("Your Mac could not be reached. Check your connection and try again.");
     throw error;
-  }finally{clearTimeout(timer);}
+  }finally{clearTimeout(timer);refreshReads.delete(controller);}
 }
 
 function lockScreen(){
+  retryUsed.clear();chatWarning=null;
   renderResponses([]);
   followDesktopSelection=false;connectingChat=false;
   earlierResponses.clear();authVersion++;selectionVersion++;sendingChats.clear();deliveryReceipts.reset();chatRefreshPromise=null;connected=false;currentStatus=null;chatSignature="";pendingSignature="";commandAttempts.clear();
@@ -96,7 +121,10 @@ function lockScreen(){
   setView("conversation");updateComposer();
 }
 
-function showNotice(message){el("notice-text").textContent=message;el("notice").hidden=!message;}
+function showNotice(message){
+  if(!message&&chatWarning?.id===selected&&!document.body.classList.contains('home-open'))message=chatWarning.message;
+  el("notice-text").textContent=message;el("notice").hidden=!message;
+}
 function updateComposer(){
   const sending=sendingChats.has(selected);
   el('chat-options').disabled=!selectedData;
@@ -773,6 +801,7 @@ async function selectChat(id,navigate=true) {
   if(id===selected&&selectedData){document.activeElement?.blur();document.body.classList.add("chat-open");if(reopening){conversationNeedsScroll=true;conversationScroll.open();jumpLatest();}renderQuestions();updateComposer();return refreshChat();}
   document.activeElement?.blur();selectionVersion++;connectingChat=false;
   earlierResponses.clear();renderResponses([]);
+  if(chatWarning){chatWarning=null;showNotice('');}
   selected=id;conversationRevision=''; conversationScroll.open();selectedData=null;displayedRevision=null;deliveryMode='queue'; lastSignature="";panelSignature="";pendingSignature="";conversationNeedsScroll=true; messageMap.clear();nextBefore=null;loadedEarlier=false;loadingEarlier=false;el("command-result").textContent="";
   el("instruction").value=drafts.get(id)||"";
   el("instruction").disabled=true; el("send").disabled=true;
@@ -933,13 +962,17 @@ async function readCurrentChat() {
   try {
     const data=await api(`/api/chat?id=${encodeURIComponent(id)}`,conversationRevision?{headers:{'If-None-Match':conversationRevision}}:{});
     if(id!==selected||version!==selectionVersion||request!==chatRequestVersion||document.body.classList.contains('home-open'))return;
-    if(csrf)connected=true;
+    if(csrf&&!connected){
+      connected=true;
+      showHistoryConnection(true);
+    }
     deliveryReceipts.observed(id,request,data.unchanged?selectedData:data);
     if(data.unchanged&&selectedData){
       if(selectedData.control?.live?.execution&&Number.isFinite(data.checked_at)&&data.checked_at>0)selectedData.control.live.execution.checked_at=data.checked_at;
       renderMessages();if(conversationNeedsScroll&&activeView==='conversation')jumpLatest();return true;
     }
     data.responses=mergeResponses(data.responses);conversationRevision=data.view_revision||'';selectedData=data;
+    chatWarning=null;
     if(connected)showNotice('');
     if(data.control.live?.execution&&currentStatus){currentStatus.execution=currentStatus.execution||{};currentStatus.execution[id]=data.control.live.execution;}
     renderQuestions();
@@ -973,15 +1006,27 @@ async function readCurrentChat() {
     if(el('model-dialog').open)renderModelDialog();
     return true;
   }catch(error){if(id===selected&&version===selectionVersion&&request===chatRequestVersion){
-    if(selectedData)selectedData={...selectedData,control:{...selectedData.control,available:false,reason:'Reconnecting. Your draft is kept; sending resumes after a fresh check.',live:{connected:false,execution:{status:'unknown'}}}};
-    conversationRevision='';displayedRevision=null;
-    if(currentStatus?.execution)currentStatus.execution[id]={status:'unknown'};
-    el('activity').textContent='Reconnecting · showing the last saved update';
-    if(selectedData)renderPanels(selectedData);
-    renderQuestions();renderMessages();updateComposer();
-    el("control-status").textContent='Reconnecting. Your draft is kept; sending resumes after a fresh check.';
-    showNotice(`Showing the last conversation update. ${error.message}`);
+    markChatStale(id,error.message);
   }return false;}
+}
+
+function markChatStale(id,message){
+  if(selectedData)selectedData={...selectedData,control:{...selectedData.control,available:false,reason:'Reconnecting. Your draft is kept; sending resumes after a fresh check.',live:{connected:false,execution:{status:'unknown'}}}};
+  conversationRevision='';displayedRevision=null;
+  if(currentStatus?.execution)currentStatus.execution[id]={status:'unknown'};
+  el('activity').textContent='Reconnecting · showing the last saved update';
+  if(selectedData)renderPanels(selectedData);
+  renderQuestions();renderMessages();updateComposer();
+  el("control-status").textContent='Reconnecting. Your draft is kept; sending resumes after a fresh check.';
+  chatWarning={id,message:`Showing the last conversation update. ${message}`};
+  showNotice(chatWarning.message);
+}
+
+function showHistoryConnection(online){
+  document.body.classList.toggle('disconnected',!online);
+  el('connection').textContent=online?'History connected':'Disconnected';
+  el('connection-dot').className=online?'dot connected':'dot offline';
+  el('footer-connection').textContent=online?'Mac history online':'Connection interrupted';
 }
 
 async function refreshAll(force=false,skipChat=false){
@@ -1016,8 +1061,7 @@ async function refreshWorkspace(skipChat=false){
     el("phone-setup").hidden=!status.phone_setup_available;el('sign-out-area').hidden=status.mode!=="remote";el('account-description').textContent=status.mode==='remote'?'This browser is paired with your Mac.':'You’re viewing Companion on this Mac.';
     el("location-badge").textContent=status.mode==="remote"?"Paired browser":"On this Mac";
     renderPower(status.power||{});
-    el("connection").textContent="History connected";el("connection-dot").className="dot connected";
-    el("footer-connection").textContent="Mac history online";
+    showHistoryConnection(true);
     el("sidebar-retry").hidden=true;
     showNotice("");
     if(status.phone_setup_available&&el("phone-dialog").open)await showDevices();
@@ -1030,7 +1074,7 @@ async function refreshWorkspace(skipChat=false){
     if(selectedData?.control?.available&&connected&&csrf){
       showNotice('Workspace status could not refresh. '+error.message);el('sidebar-retry').hidden=false;return false;
     }
-    connected=false;renderChats();renderQuestions();renderPower(currentStatus?.power||{},true);if(currentStatus?.usage){currentStatus.usage.stale=true;renderUsage();}document.body.classList.add("disconnected");el("footer-connection").textContent="Connection interrupted";el("sidebar-retry").hidden=false;el("connection").textContent="Disconnected";el("connection-dot").className="dot offline";showNotice(`Updates paused. ${error.message}`);el("control-status").textContent="You can keep drafting. Reconnect to queue your follow-up.";updateComposer();if(document.body.classList.contains("booting")){el("startup-message").textContent=error.message;el("startup-retry").hidden=false;}return false;}
+    connected=false;renderChats();renderQuestions();renderPower(currentStatus?.power||{},true);if(currentStatus?.usage){currentStatus.usage.stale=true;renderUsage();}showHistoryConnection(false);el("sidebar-retry").hidden=false;showNotice(`Updates paused. ${error.message}`);el("control-status").textContent="You can keep drafting. Reconnect to queue your follow-up.";updateComposer();if(document.body.classList.contains("booting")){el("startup-message").textContent=error.message;el("startup-retry").hidden=false;}return false;}
   finally{refreshing=false;}
 }
 
@@ -1238,7 +1282,18 @@ function wakeReads(){workspacePoll.wake();conversationPoll.wake();}
 function pauseReads(){workspacePoll.pause();conversationPoll.pause();}
 document.addEventListener("visibilitychange",()=>{if(document.hidden)pauseReads();else if(!document.body.classList.contains("signed-out")){scheduleMarkViewed();wakeReads();}});
 window.addEventListener('online',wakeReads);
-window.addEventListener('offline',pauseReads);
+function goOffline(){
+  pauseReads();
+  if(document.body.classList.contains('signed-out'))return;
+  // Invalidate only reads. A pending command must still receive its receipt.
+  for(const controller of refreshReads)controller.abort();
+  connected=false;chatRequestVersion++;
+  showHistoryConnection(false);
+  el('new-chat').disabled=true;
+  if(selected)markChatStale(selected,'Your browser is offline.');
+  else showNotice('Your browser is offline. Updates will resume when you reconnect.');
+}
+window.addEventListener('offline',goOffline);
 const pollingEnabled=()=>!document.hidden&&navigator.onLine!==false&&!document.body.classList.contains('signed-out');
 const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?15000:inboxView==='working'?2000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
 const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>{

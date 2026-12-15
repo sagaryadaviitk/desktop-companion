@@ -300,3 +300,110 @@ test('message times keep the local date at rollover and show only recorded preci
   for(const t of [null,0,NaN,Infinity])assert.equal(ui.messageTime(t),'Time unavailable');
   assert.equal(ui.messageTime(first,'unknown'),'Time unavailable');
 });
+
+function networkFixture(fetch){
+ const source=fs.readFileSync(__dirname+'/../web/app.js','utf8'),timers=[];
+ const ctx={fetch,authVersion:1,readRetryAt:0,loadedBuild:'fixture',AbortController,TypeError,DOMException,
+  document:{hidden:false},navigator:{onLine:true},clearTimeout(){},
+  setTimeout(fn,ms){timers.push(ms);if(ms<1000)queueMicrotask(fn);},
+  lockScreen(){ctx.authVersion++;}};
+ vm.runInNewContext(source.slice(source.indexOf('const refreshReads='),source.indexOf('function lockScreen(')),ctx);
+ return {ctx,timers};
+}
+function reply(status,body={},retry=null){
+ return {status,ok:status===200,headers:{get:name=>name==='Retry-After'?retry:null},json:async()=>body};
+}
+test('one short retry recovers a dropped or failed gateway read under the original timeout',async()=>{
+ for(const path of ['/api/chat?id=A','/api/chats?limit=40','/api/status','/api/auth/status']){
+  for(const error of [502,504,530,'reset']){
+   const calls=[];
+   const {ctx,timers}=networkFixture(async(url,opts)=>{
+    calls.push({url,opts});
+    if(calls.length===1){if(error==='reset')throw new TypeError('reset');return reply(error);}
+    return reply(200,{title:'Recovered'});
+   });
+   const data=await ctx.api(path,{headers:{'If-None-Match':'saved'}});
+   assert.equal(data.title,'Recovered');assert.equal(calls.length,2);
+   assert.equal(calls[0].opts.signal,calls[1].opts.signal);
+   assert.equal(calls[1].opts.headers['If-None-Match'],'saved');
+   assert.equal(timers[0],8000);assert.ok(timers[1]>0&&timers[1]<500);
+  }
+ }
+});
+test('no additional attempt for writes, authentication errors, busy servers or changed sessions',async()=>{
+ for(const [status,path,options,change] of [[502,'/api/command',{method:'POST'}],[502,'/api/chat?id=A',{method:'POST'}],
+  [502,'/api/chat/connection?id=A'],[401,'/api/status'],[429,'/api/status'],[503,'/api/status'],
+  [502,'/api/status',{},'hidden'],[502,'/api/status',{},'offline'],[502,'/api/status',{},'auth'],[502,'/api/status',{},'timeout']]){
+  let calls=0;
+  const {ctx}=networkFixture(async()=>{
+   calls++;
+   if(change==='auth')ctx.authVersion++;
+   if(change==='hidden')ctx.document.hidden=true;
+   if(change==='offline')ctx.navigator.onLine=false;
+   return reply(status,{auth_required:status===401},change==='timeout'?'5':null);
+  });
+  await assert.rejects(ctx.api(path,options));assert.equal(calls,1);
+ }
+});
+test('a second gateway failure returns to normal polling and a concurrent rate limit cannot be shortened',async()=>{
+ let calls=0;
+ const {ctx}=networkFixture(async()=>{calls++;return reply(502);});
+ await assert.rejects(ctx.api('/api/status'));assert.equal(calls,2);
+ ctx.readRetryAt=Date.now()+15000;const deadline=ctx.readRetryAt;
+ ctx.fetch=async()=>reply(503,{},'1');await assert.rejects(ctx.api('/api/status'));
+ assert.equal(ctx.readRetryAt,deadline);
+ ctx.fetch=async()=>reply(503);await assert.rejects(ctx.api('/api/status'));
+ assert.equal(ctx.readRetryAt,deadline);
+});
+
+test('offline cancels an old chat refresh, keeps the draft and lets the outstanding send settle',async()=>{
+ const source=fs.readFileSync(__dirname+'/../web/app.js','utf8');
+ let resolveChat,resolveSend,pauses=0,composerAvailable=true;
+ const {ctx}=networkFixture((url,opts)=>new Promise(resolve=>{
+  if(opts.method==='POST')resolveSend=resolve;else resolveChat=resolve;
+ }));
+ const nodes={instruction:{value:'draft text'}};
+ Object.assign(ctx,{connected:true,selected:'A',selectedData:{control:{available:true,live:{connected:true}}},
+  chatRequestVersion:5,selectionVersion:1,conversationRevision:'saved',displayedRevision:'rev',currentStatus:{execution:{}},
+  el:id=>nodes[id]??={},renderPanels(){},renderQuestions(){},renderMessages(){},showNotice(){},
+  updateComposer(){composerAvailable=ctx.connected&&ctx.selectedData.control.available;},pauseReads(){pauses++;}});
+ ctx.document.body={classList:{contains:()=>false,toggle(){}}};
+ vm.runInNewContext(source.slice(source.indexOf('async function readCurrentChat('),source.indexOf('async function refreshAll('))+
+  source.slice(source.indexOf('function goOffline('),source.indexOf("window.addEventListener('offline'")),ctx);
+ const pending=ctx.readCurrentChat(),delivery=ctx.api('/api/command',{method:'POST'});
+ ctx.goOffline();
+ assert.equal(nodes.connection.textContent,'Disconnected');assert.equal(nodes['new-chat'].disabled,true);
+ assert.equal(pauses,1);assert.equal(composerAvailable,false);assert.equal(ctx.selectedData.control.live.connected,false);
+ assert.equal(ctx.conversationRevision,'');assert.equal(ctx.displayedRevision,null);assert.equal(nodes.instruction.value,'draft text');
+ resolveChat(reply(304));resolveSend(reply(200,{state:'sent'}));
+ await pending;assert.equal((await delivery).state,'sent');
+ assert.equal(ctx.connected,false);assert.equal(composerAvailable,false);assert.equal(vm.runInNewContext('refreshReads.size',ctx),0);
+});
+test('authentication change while waiting for a retry cancels the second read',async()=>{
+ let calls=0;
+ const {ctx}=networkFixture(async()=>{calls++;return reply(502);});
+ ctx.setTimeout=(fn,ms)=>{if(ms<500){ctx.authVersion++;fn();}};
+ await assert.rejects(ctx.api('/api/status'),/session changed/);assert.equal(calls,1);
+});
+test('a sustained outage spends one fast retry per endpoint and rearms only after a good read',async()=>{
+ let calls=0,status=502;
+ const {ctx}=networkFixture(async()=>{calls++;return reply(status);});
+ const read=()=>ctx.api('/api/chat?id=A');
+ await assert.rejects(read());await assert.rejects(read());assert.equal(calls,3);
+ await assert.rejects(ctx.api('/api/status'));assert.equal(calls,5);
+ status=304;assert.equal((await read()).unchanged,true);
+ status=502;await assert.rejects(read());assert.equal(calls,8);
+ status=200;await read();
+ status=502;await assert.rejects(read());assert.equal(calls,11);
+});
+test('workspace success leaves the selected chat retry visible until chat recovery',()=>{
+ const source=fs.readFileSync(__dirname+'/../web/app.js','utf8'),nodes={};
+ const ctx={chatWarning:null,el:id=>nodes[id]??={},selected:'A',selectedData:null,currentStatus:null,renderQuestions(){},
+  renderMessages(){},updateComposer(){},document:{body:{classList:{contains:()=>false}}}};
+ vm.runInNewContext(source.slice(source.indexOf('function showNotice('),source.indexOf('function updateComposer('))+
+  source.slice(source.indexOf('function markChatStale('),source.indexOf('function showHistoryConnection(')),ctx);
+ ctx.markChatStale('A','Service interrupted');
+ ctx.showNotice('');
+ assert.equal(nodes.notice.hidden,false);assert.match(nodes['notice-text'].textContent,/Service interrupted/);
+ ctx.selected='B';ctx.showNotice('');assert.equal(nodes.notice.hidden,true);
+});

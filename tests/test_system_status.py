@@ -20,6 +20,36 @@ class TunnelStatusTests(unittest.TestCase):
         reporter.log('Lost connection with the edge connIndex=0');reporter.checked(530)
         self.assertFalse(tunnel_snapshot(self.state)['public_ready'])
 
+    def test_connector_logs_cannot_extend_last_successful_probe_freshness(self):
+        with patch('system_status.time.time',return_value=100):
+            reporter=TunnelReporter(self.state);reporter.log('Registered tunnel connection connIndex=1');reporter.checked(401)
+        with patch('system_status.time.time',return_value=199):
+            reporter.log('Lost connection with the edge connIndex=1')
+        self.assertEqual(read_record(self.state)['checked_at'],199)
+        self.assertFalse(tunnel_snapshot(self.state,now=200)['public_ready'])
+
+    def test_unchanged_connector_noise_does_not_rewrite_health_file(self):
+        reporter=TunnelReporter(self.state)
+        with patch('system_status.publish') as write:
+            for _ in range(8):
+                reporter.log('INF Retrying connection connIndex=3')
+                reporter.log('WRN Serve tunnel error connection with edge closed connIndex=3')
+            write.assert_called_once()
+        with patch('system_status.time.time',return_value=100):
+            publish(self.state,'retrying',reason='network_offline',edge_dns_ready=False,retry_at=130)
+        snapshot=tunnel_snapshot(self.state,now=110)
+        self.assertIn('no active network',snapshot['detail'])
+        self.assertIn('Checking again in 20 seconds',snapshot['detail'])
+
+    def test_dns_discovery_failure_is_retained_without_resolver_details(self):
+        reporter=TunnelReporter(self.state)
+        reporter.log('ERR edge discovery: error looking up Cloudflare edge IPs: the DNS query failed PRIVATE')
+        reporter.checked(None)
+        self.assertEqual(read_record(self.state)['reason'],'edge_dns_failed')
+        self.assertNotIn('PRIVATE',(self.state/'tunnel-status.json').read_text())
+        reporter.checked(401)
+        self.assertNotIn('reason',read_record(self.state))
+
     def test_transport_failure_is_kept_without_leaking_raw_log_details(self):
         reporter=TunnelReporter(self.state)
         reporter.log('ERR read PRIVATE_IP:7844 connection reset by peer SECRET_TOKEN connIndex=0')

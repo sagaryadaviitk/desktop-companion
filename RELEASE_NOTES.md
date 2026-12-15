@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- During an offline period the supervisor checks for network recovery before relaunching the connector. DNS recovery clears the previous outage’s retry delay. The first missed public check is rechecked after three seconds. Connector logs cannot extend a successful check’s freshness.
+- The mobile app retries a transient gateway read once within the existing timeout. Going offline disables the chat’s send controls immediately, preserves drafts, and lets pending writes settle without replay.
+- Applying these changes requires one coordinated full service restart for the supervisor and a browser refresh for the web update. Existing pairing and native builds can stay in place. [Update instructions](README.md#after-pulling-an-update)
+
 ## Current main
 
 GitHub `main` includes the changes in this section. The newest published ZIP is the earlier prerelease `v2026.12.03-rc.4`. Use the current source for the complete feature set. [Install and upgrade instructions](SETUP.md) · [Published packages](https://github.com/sagaryadaviitk/desktop-companion/releases)

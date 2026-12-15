@@ -12,6 +12,16 @@ from remote_access import monitor_tunnel
 
 
 class HealthMonitorTests(unittest.TestCase):
+    def test_first_missed_public_check_rechecks_early_then_returns_to_normal_interval(self):
+        process=Mock();process.poll.side_effect=[None]*8+[0]
+        reporter=Mock();reporter.value={'connections':2}
+        waits=[]
+        with patch('remote_access.public_status',side_effect=[URLError('dns'),502,401,401]):
+            monitor_tunnel(process,'https://phone.example',wait=waits.append,reporter=reporter)
+        self.assertEqual(waits,[20,3,20,20])
+        self.assertEqual([call.args[0] for call in reporter.checked.call_args_list],[None,502,401,401])
+        process.terminate.assert_not_called()
+
     def test_stuck_tunnel_without_edges_recovers_only_after_failure_grace(self):
         process = Mock()
         process.poll.return_value = None
@@ -135,6 +145,13 @@ class LaunchAgentTests(unittest.TestCase):
             service.recover_tunnel(children,retry,130);start.assert_called_once()
         server.send_signal.assert_not_called();awake.send_signal.assert_not_called()
 
+    def test_controller_exit_records_only_the_current_failure_and_ignores_old_status(self):
+        for pid,expected in [(1,'edge_dns_failed'),(2,None)]:
+            failed=Mock(pid=1);failed.poll.return_value=1
+            with patch('service.write_runtime'),patch('service.publish'),patch('service.read_record',return_value={'controller_pid':pid,'reason':'edge_dns_failed'}):
+                service.recover_tunnel({'tunnel':failed},0,100)
+            self.assertEqual(self.events.call_args.kwargs['reason'],expected)
+
     def test_network_recovery_is_debounced_and_does_not_restart_while_offline(self):
         recovery=service.NetworkRecovery()
         self.assertFalse(recovery.observe((True,'office'),0))
@@ -169,6 +186,78 @@ class LaunchAgentTests(unittest.TestCase):
         stop.assert_not_called();start.assert_not_called();self.assertIs(children['tunnel'],tunnel)
         self.assertEqual(retry,130);self.assertEqual(self.events.call_args.args[1],'network_change_preserved')
 
+    def test_dns_recovery_does_not_carry_hours_of_failures_into_first_handshake(self):
+        budget=service.RecoveryBudget(initial_delay=30,max_delay=300,max_failures=None)
+        for i in range(10):budget.failed(i)
+        children={};controller=Mock(pid=123);controller.poll.return_value=1
+        with patch('service.write_runtime'),patch('service.publish'),patch('service.read_record',return_value={}),patch('service.start_tunnel',return_value=controller):
+            retry=service.recover_tunnel(children,400,100,True,'edge_dns_recovered',budget)
+            self.assertEqual(retry,103)
+            service.recover_tunnel(children,retry,103,budget=budget)
+            self.assertEqual(service.recover_tunnel(children,retry,105,budget=budget),135)
+
+    def test_offline_deadlines_wait_for_network_without_launching_a_connector(self):
+        budget=service.RecoveryBudget(initial_delay=30,max_delay=300,max_failures=None)
+        children={'server':Mock()};retry=100
+        with patch('service.write_runtime'),patch('service.publish') as publish,patch('service.read_record',return_value={}),patch('service.start_tunnel') as start:
+            for now in range(100,7300,5):
+                retry=service.recover_tunnel(children,retry,now,budget=budget,offline=True)
+            start.assert_not_called()
+            self.assertEqual(budget.failures,0)
+            self.assertEqual(publish.call_args.kwargs['reason'],'network_offline')
+            self.assertFalse(publish.call_args.kwargs['edge_dns_ready'])
+            publish.side_effect=OSError('diagnostics unavailable')
+            retry=service.recover_tunnel(children,retry,retry,budget=budget,offline=True)
+            start.assert_not_called()
+            service.recover_tunnel(children,retry,retry,budget=budget,offline=False)
+            start.assert_called_once()
+
+    def test_reconnect_racing_permanent_exit_preserves_repair_pause(self):
+        budget=service.RecoveryBudget(max_failures=None)
+        controller=Mock(pid=123);controller.poll.return_value=78
+        with patch('service.write_runtime'),patch('service.publish'),patch('service.read_record',return_value={}):
+            retry=service.recover_tunnel({'tunnel':controller},0,100,True,'network_changed',budget)
+        self.assertTrue(budget.blocked)
+        self.assertEqual(retry,float('inf'))
+
+    def test_supervisor_waits_offline_then_recovers_after_dns_and_one_reset(self):
+        import contextlib
+        import io
+        from system_status import read_record
+        with tempfile.TemporaryDirectory() as folder,contextlib.ExitStack() as stack:
+            root=Path(folder)
+            stop=Mock();stop.is_set.return_value=False
+            now=[0];launches=[];observed=[]
+            ticks=iter([1,6,35,66,300,305,308,309,310,340])
+            def tick(_):
+                observed.append(read_record(root))
+                now[0]=next(ticks,None)
+                return now[0] is None
+            stop.wait.side_effect=tick
+            def launch():
+                launches.append(now[0])
+                process=Mock(pid=100+len(launches))
+                process.poll.return_value=1 if len(launches)<3 else None
+                return process
+            web=Mock(pid=22);web.poll.return_value=None
+            response=Mock()
+            response.__enter__=Mock(return_value=io.StringIO(json.dumps({'gateway_port':8766,'authentication_required':True})))
+            response.__exit__=Mock(return_value=False)
+            fixtures={'STATE':root,'CONFIG':Mock(remote_enabled=True),'threading.Event':Mock(return_value=stop),
+                      'signal.signal':Mock(),'os.umask':Mock(),'start_server':Mock(return_value=web),
+                      'urlopen':Mock(return_value=response),'time.monotonic':lambda:now[0],
+                      'read_battery_state':Mock(return_value={'source':'battery','battery_percent':10}),
+                      'server_healthy':Mock(return_value=True),'write_runtime':Mock(),'consume_web_restart':Mock(return_value=False),
+                      'network_state':lambda:(now[0]>=305,'fixture'),'edge_dns_available':lambda:now[0]>=305,
+                      'start_tunnel':launch,'stop_children':Mock()}
+            for name,value in fixtures.items():stack.enter_context(patch('service.'+name,value))
+            service.supervise()
+            self.assertEqual(launches,[0,308,340])
+            self.assertTrue(any(row.get('reason')=='network_offline' for row in observed))
+            self.assertTrue(any(row.get('reason')=='edge_dns_recovered' for row in observed))
+            fixtures['stop_children'].assert_called_once()
+            web.send_signal.assert_not_called()
+
     def test_dns_and_long_backoff_visible_separately_from_public_readiness(self):
         import system_status
         with tempfile.TemporaryDirectory() as folder,patch('system_status.time.time',return_value=1000):
@@ -186,6 +275,7 @@ class LaunchAgentTests(unittest.TestCase):
         self.assertFalse(service.edge_dns_available(Mock(side_effect=subprocess.TimeoutExpired('dig',2))))
 
     def test_network_detector_returns_no_network_details(self):
+        self.assertIsNone(service.network_state(Mock(return_value=subprocess.CompletedProcess([],0,''))))
         raw='IPv4 network interface information\n en0: flags : Reachable\n address: PRIVATE_IP\nNetwork interfaces: en0\n'
         value=service.network_state(Mock(return_value=subprocess.CompletedProcess([],0,raw)))
         self.assertTrue(value[0]);self.assertEqual(len(value[1]),64);self.assertNotIn('PRIVATE_IP',str(value))

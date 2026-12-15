@@ -121,7 +121,8 @@ def monitor_tunnel(process, origin, address=None, interval=20, wait=time.sleep,
     failures = 0
     failure_since = None
     while process.poll() is None:
-        wait(interval)
+        # Confirm a brief wake or edge transition early, then resume normal cadence.
+        wait(min(interval,3) if failures==1 else interval)
         if process.poll() is not None:
             return
         try:
