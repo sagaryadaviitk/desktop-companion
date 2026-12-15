@@ -9,29 +9,45 @@ import time
 from xml.parsers.expat import ExpatError
 
 
+IDLE_POLICY = Path.home() / "Library/Application Support/Desktop Companion/idle-sleep-policy"
 AWAKE_COMMAND = ["/usr/bin/caffeinate", "-is"]
 _cache_lock = threading.Lock()
 _cached = None
 _cached_at = 0.0
 
 
+def read_idle_policy():
+    """The native app saves this preference only after Apply succeeds."""
+    try:
+        mode = IDLE_POLICY.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return "cutoff"
+    return mode if mode in ("off", "always") else "cutoff"
+
+
 def should_keep_awake(state):
+    mode = state.get("idle_policy")
+    if mode in ("off", "always"):
+        return mode == "always"
     percent = state.get("battery_percent")
     return state.get("source") == "adapter" or (
         state.get("source") == "battery" and type(percent) is int and 20 <= percent <= 100)
 
 
 def managed_cutoff(path=None, now=None):
-    """Only a recent, root-owned helper heartbeat proves the cutoff is active."""
+    """20 for the original cutoff, 0 for verified always-on, None if unverified."""
     path = path or Path("/var/run/me.sagaryadav.desktop-companion.power.status")
     try:
         metadata = path.lstat()
         if not path.is_file() or path.is_symlink() or metadata.st_uid != 0 or metadata.st_mode & 0o022:
             return None
-        stamp, target = path.read_text().split()
+        stamp, target, *flags = path.read_text().split()
         age = (time.time() if now is None else now) - int(stamp)
         if target in ("0", "1") and 0 <= age <= 45:
-            return 20
+            if not flags:
+                return 20
+            if flags == ["always"] and target == "1":
+                return 0
     except (OSError, ValueError):
         pass
     return None
@@ -39,7 +55,7 @@ def managed_cutoff(path=None, now=None):
 
 def read_battery_state(runner=None):
     runner = runner or subprocess.run
-    state = {"source": "unknown", "battery_percent": None, "charging": None}
+    state = {"idle_policy": read_idle_policy(), "source": "unknown", "battery_percent": None, "charging": None}
     try:
         result = runner(["/usr/bin/pmset", "-g", "batt"], capture_output=True, text=True, timeout=3)
         if result.returncode == 0 and isinstance(result.stdout, str):

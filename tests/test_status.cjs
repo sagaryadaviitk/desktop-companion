@@ -24,3 +24,11 @@ test('map reflects a tunnel failure between healthy endpoints and retains unchan
 test('logout clears component data and ignores an old in-flight reply',async()=>{
  const f=fixture();let finish;f.pending(new Promise(resolve=>finish=resolve));const opening=f.flow.open();f.signOut();f.flow.reset();finish();await opening;assert.equal(f.nodes['system-components'].children.length,0);assert.equal(f.nodes['system-summary-title'].textContent,'Checking your Mac');assert.equal(f.nodes['system-refresh'].disabled,false);
 });
+
+test('Mac sleep preferences distinguish the local guard from the installed lid helper',()=>{
+ const status=fixture().context.window.CompanionStatus;
+ assert.equal(status.sleepPolicy({}), '');
+ assert.match(status.sleepPolicy({idle_policy:'off'}),/Normal idle sleep/);
+ assert.match(status.sleepPolicy({idle_policy:'always',low_battery_cutoff_percent:20}),/any battery level.*pauses below 20%/);
+ assert.match(status.sleepPolicy({idle_policy:'cutoff',low_battery_cutoff_percent:0}),/below 20%.*no battery cutoff/);
+});

@@ -35,8 +35,15 @@ struct PowerSnapshot: Decodable {
     let lid_closed, closed_lid_enabled: Bool?
     let lock_immediate: Bool?
     let display_sleep_battery_minutes, display_sleep_adapter_minutes: Int?
+    let idle_policy: String?
     let low_battery_cutoff_percent: Int?
     let idle_guard_active: Bool
+
+    func matches(_ settings: UnattendedSettings) -> Bool {
+        settings.matches(keepWorking: closed_lid_enabled, battery: display_sleep_battery_minutes,
+                         adapter: display_sleep_adapter_minutes, cutoff: low_battery_cutoff_percent,
+                         source: source, percent: battery_percent, policy: idle_policy)
+    }
 }
 struct ComputerUseSnapshot: Decodable {
     let state: String
@@ -110,7 +117,7 @@ final class ControlModel: ObservableObject {
         let url = URL(string: "http://127.0.0.1:8765/api/control/status")!
         statusSession.dataTask(with: url) { [weak self] data, response, _ in
             if let data = data, (response as? HTTPURLResponse)?.statusCode == 200,
-               let reply = try? JSONDecoder().decode(Reply.self, from: data), reply.ok, reply.snapshot != nil {
+               let reply = try? JSONDecoder().decode(Reply.self, from: data), reply.ok, reply.snapshot?.power?.idle_policy != nil {
                 DispatchQueue.main.async { completion(reply) }
             } else {
                 // Recovery remains usable when the web service is stopped or an
@@ -163,9 +170,9 @@ final class ControlModel: ObservableObject {
                 if self.statusReadFailed { self.notice = "Connection restored. Status is current."; self.error = false }
                 self.statusReadFailed = false
                 self.statusClock = Date()
-                if let expected = self.expectedPowerSettings, expected.matches(keepWorking: value.power?.closed_lid_enabled, battery: value.power?.display_sleep_battery_minutes, adapter: value.power?.display_sleep_adapter_minutes, cutoff: value.power?.low_battery_cutoff_percent, source: value.power?.source, percent: value.power?.battery_percent) {
+                if let expected = self.expectedPowerSettings, value.power?.matches(expected) == true {
                     self.expectedPowerSettings = nil
-                    self.notice = "Settings verified: screen off after \(expected.batteryMinutes) min on battery and \(expected.adapterMinutes) min on power. " + (expected.keepWorking ? "Closed-lid mode is managed with a 20% battery cutoff." : "Normal lid-close sleep is restored.")
+                    self.notice = "Power preferences verified. " + expected.summary
                     self.error = false
                 } else if self.expectedPowerSettings != nil {
                     self.expectedPowerSettings = nil
@@ -225,7 +232,7 @@ final class ControlModel: ObservableObject {
         actionGeneration += 1
         busy = true
         error = false
-        notice = "Authenticate with macOS to apply screen timeouts and lid behavior."
+        notice = "Authenticate with macOS to apply sleep, lid and display settings."
         // Fixed system commands only. macOS owns the password prompt; no password is read or stored by this app.
         let source = "do shell script \"" + command + "\" with administrator privileges"
         DispatchQueue.global(qos: .userInitiated).async {
@@ -234,9 +241,13 @@ final class ControlModel: ObservableObject {
                 script.executeAndReturnError(&failure)
             } else { failure = [NSAppleScript.errorNumber: -1] }
             let code = failure?[NSAppleScript.errorNumber] as? Int
+            let saved = failure == nil && (try? settings.savePolicy()) != nil
             DispatchQueue.main.async {
                 self.busy = false
-                if failure == nil {
+                if failure == nil && !saved {
+                    self.error = true
+                    self.notice = "macOS changed lid and display settings, but the idle preference could not be saved."
+                } else if saved {
                     self.expectedPowerSettings = settings
                     self.notice = "macOS accepted the change. Checking the actual sleep setting…"
                 } else {
@@ -423,8 +434,15 @@ struct ControlView: View {
     @AppStorage("unattended-battery-minutes") private var batteryMinutes = UnattendedSettings.defaultBattery
     @AppStorage("unattended-adapter-minutes") private var adapterMinutes = UnattendedSettings.defaultAdapter
     @AppStorage("unattended-keep-working") private var keepWorking = true
-    private var selectedPowerSettings: UnattendedSettings { UnattendedSettings(keepWorking: keepWorking, batteryMinutes: batteryMinutes, adapterMinutes: adapterMinutes) }
-    private var powerSettingsApplied: Bool { !model.statusStale && selectedPowerSettings.matches(keepWorking: model.snapshot?.power?.closed_lid_enabled, battery: model.snapshot?.power?.display_sleep_battery_minutes, adapter: model.snapshot?.power?.display_sleep_adapter_minutes, cutoff: model.snapshot?.power?.low_battery_cutoff_percent, source: model.snapshot?.power?.source, percent: model.snapshot?.power?.battery_percent) }
+    @AppStorage("unattended-prevent-sleep") private var preventSleep = UnattendedSettings.savedPolicy != "off"
+    @AppStorage("unattended-battery-cutoff") private var cutoffEnabled = UnattendedSettings.savedPolicy != "always"
+    private var selectedPowerSettings: UnattendedSettings {
+        UnattendedSettings(keepWorking: keepWorking, batteryMinutes: batteryMinutes, adapterMinutes: adapterMinutes,
+                           preventSleep: preventSleep, cutoffEnabled: cutoffEnabled)
+    }
+    private var powerSettingsApplied: Bool {
+        !model.statusStale && model.snapshot?.power?.matches(selectedPowerSettings) == true
+    }
     private var attentionCount: Int { model.components.filter { $0.state == "warning" || $0.state == "stopped" }.count }
     private var overviewTitle: String {
         guard model.snapshot != nil else { return "Checking your system" }
@@ -605,17 +623,22 @@ struct ControlView: View {
                 HStack {
                     Text("Keep your Mac working").font(.system(size: 19, weight: .semibold))
                     Spacer()
-                    StatusPill(state: model.statusStale ? "unknown" : model.snapshot?.power?.closed_lid_enabled == true ? "ready" : "disabled")
+                    StatusPill(state: model.statusStale ? "unknown" : model.snapshot?.power?.idle_guard_active == true ? "ready" : "disabled")
                 }
-                Toggle("Keep working when the lid is closed", isOn: $keepWorking).font(.system(size: 14, weight: .medium)).disabled(model.busy)
-                Text(keepWorking ? "Your screen can turn off while chats continue on battery or power. Below 20% on battery, Companion releases its keep-awake guard and restores normal sleep." : "Closing the lid will use normal macOS sleep behavior. Phone access pauses while the Mac sleeps.").font(.system(size: 13)).foregroundStyle(.secondary).lineSpacing(3)
+                Toggle("Prevent Mac sleep", isOn: $preventSleep)
+                    .font(.system(size: 14, weight: .semibold)).disabled(model.busy)
+                VStack(alignment: .leading, spacing: 12) {
+                    Toggle("Allow sleep below 20% on battery", isOn: $cutoffEnabled)
+                    Toggle("Keep working when the lid is closed", isOn: $keepWorking)
+                }.font(.system(size: 14, weight: .medium)).padding(.leading, 20).disabled(model.busy || !preventSleep)
+                Text(selectedPowerSettings.summary).font(.system(size: 13)).foregroundStyle(.secondary).lineSpacing(3)
                 Divider()
                 Text("Screen off & lock").font(.system(size: 15, weight: .semibold))
                 HStack(spacing: 24) {
                     timeoutPicker("On battery", selection: $batteryMinutes, icon: "battery.50")
                     timeoutPicker("Plugged in", selection: $adapterMinutes, icon: "powerplug")
                 }.disabled(model.busy)
-                Text("Defaults: 5 min on battery · 10 min plugged in. These are screen timeouts, not a timer for stopping background work.").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("The screen can turn off and lock while your Mac stays awake.").font(.system(size: 12)).foregroundStyle(.secondary)
                 Button("Use default timers") { batteryMinutes = UnattendedSettings.defaultBattery; adapterMinutes = UnattendedSettings.defaultAdapter }.font(.system(size: 12)).disabled(model.busy)
                 if model.snapshot?.power?.lock_immediate != true {
                     Label("Immediate password lock is not confirmed. Check macOS Lock Screen settings.", systemImage: "lock.trianglebadge.exclamationmark").font(.system(size: 12)).foregroundStyle(CompanionTheme.warning)
@@ -624,14 +647,15 @@ struct ControlView: View {
                     Button(powerSettingsApplied ? "Settings applied" : "Apply settings…") { model.applyPowerSettings(selectedPowerSettings) }.companionControl(prominent: true).controlSize(.large).disabled(model.busy || powerSettingsApplied || selectedPowerSettings.command == nil)
                     Button("Lock screen now") { model.lockNow() }.controlSize(.large).disabled(model.busy || model.statusStale || model.snapshot?.power?.lock_immediate != true)
                 }
-                Text("macOS asks for administrator authentication on each Mac. A local power helper checks every 15 seconds, including after the control app closes. Below 20% on battery, or if power cannot be read, normal sleep is restored. Switch this off and apply to remove the helper.").font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(3)
+                Text("Apply requires macOS administrator authentication. Closed-lid mode uses a system helper and also prevents manual sleep while active. Turn it off and apply to remove the helper.").font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(3)
                 if let power = model.snapshot?.power {
+                    Text("Idle policy · " + (["off": "Normal sleep", "always": "Stay awake at any battery level", "cutoff": "Allow sleep below 20%"][power.idle_policy ?? ""] ?? "Unverified")).font(.system(size: 12)).foregroundStyle(.secondary)
                     Text("\(model.statusStale ? "Last known" : "Currently applied"): battery \(power.display_sleep_battery_minutes.map { "\($0) min" } ?? "unknown") · plugged in \(power.display_sleep_adapter_minutes.map { "\($0) min" } ?? "unknown")").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }.padding(22).companionCard()
             VStack(alignment: .leading, spacing: 12) {
                 Text("Ready for unattended work?").font(.system(size: 16, weight: .semibold))
-                readinessRow("Background work", ready: model.components.first(where: { $0.id == "awake" })?.state == "ready", detail: "Companion releases its idle-sleep guard below 20% on battery.")
+                readinessRow("Background work", ready: model.components.first(where: { $0.id == "awake" })?.state == "ready", detail: model.components.first(where: { $0.id == "awake" })?.detail ?? "Checking idle sleep…")
                 readinessRow("Phone connection", ready: model.components.first(where: {$0.id == "phone"})?.state == "ready", detail: "Checks the route from your phone to this Mac.")
                 Button("View system status") { model.page = "overview" }.controlSize(.large)
             }.padding(22).companionCard()

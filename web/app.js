@@ -420,6 +420,8 @@ function renderHostStatus(){
   const add=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;panel.append(node);return node;};
   add('h3','Background work');
   add('p',CompanionStatus.power(power).title);
+  const sleep=CompanionStatus.sleepPolicy(power);
+  if(sleep)add('p',sleep);
   add('p',power.closed_lid_enabled===true?'Closed-lid background operation is enabled. Shell work and connected tools can continue while the screen locks.':'Closed-lid background operation could not be verified.');
   add('h3','Desktop apps while locked');
   if(check.update_available)add('p',`Locked Use update available: ${check.installed_version||'not detected'} → ${check.available_version}. On your Mac, open Raycast → Desktop Companion → Unattended mode → Update Locked Use… and complete the macOS prompt.`);

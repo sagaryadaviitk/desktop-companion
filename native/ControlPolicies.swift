@@ -17,15 +17,42 @@ struct UnattendedSettings: Equatable {
     let keepWorking: Bool
     let batteryMinutes: Int
     let adapterMinutes: Int
+    var preventSleep = true
+    var cutoffEnabled = true
+
+    var lidEnabled: Bool { preventSleep && keepWorking }
+    var idlePolicy: String { preventSleep ? (cutoffEnabled ? "cutoff" : "always") : "off" }
+
+    var summary: String {
+        guard preventSleep else { return "Companion allows normal idle and lid-close sleep." }
+        let lid = lidEnabled ? "This includes a closed lid." : "Closing the lid can still put your Mac to sleep."
+        return (cutoffEnabled
+            ? "Companion allows sleep below 20% on battery or if power cannot be read. "
+            : "Your Mac stays awake even below 20%. The battery can drain completely. ") + lid
+    }
+
+    static var policyFile: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Desktop Companion/idle-sleep-policy")
+    }
+
+    static var savedPolicy: String {
+        (try? String(contentsOf: policyFile, encoding: .ascii))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "cutoff"
+    }
+
+    func savePolicy(to url: URL = Self.policyFile) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(idlePolicy.utf8).write(to: url, options: .atomic)
+    }
 
     var command: String? {
         guard Self.timeouts.contains(batteryMinutes), Self.timeouts.contains(adapterMinutes) else { return nil }
-        return PowerGuard.installCommand(enabled: keepWorking, battery: batteryMinutes, adapter: adapterMinutes)
+        return PowerGuard.installCommand(enabled: lidEnabled, battery: batteryMinutes, adapter: adapterMinutes, cutoffEnabled: cutoffEnabled)
     }
-    func matches(keepWorking: Bool?, battery: Int?, adapter: Int?, cutoff: Int? = nil, source: String? = nil, percent: Int? = nil) -> Bool {
-        let awake = source == "adapter" || (source == "battery" && (percent.map { (20...100).contains($0) } ?? false))
-        return keepWorking == (self.keepWorking && awake) &&
-            (self.keepWorking ? cutoff == 20 : cutoff == nil) &&
+    func matches(keepWorking: Bool?, battery: Int?, adapter: Int?, cutoff: Int? = nil, source: String? = nil, percent: Int? = nil, policy: String? = "cutoff") -> Bool {
+        let awake = !cutoffEnabled || source == "adapter" || (source == "battery" && (percent.map { (20...100).contains($0) } ?? false))
+        return policy == idlePolicy && keepWorking == (lidEnabled && awake) &&
+            (lidEnabled ? cutoff == (cutoffEnabled ? 20 : 0) : cutoff == nil) &&
             battery == batteryMinutes && adapter == adapterMinutes
     }
 }
@@ -43,6 +70,7 @@ export PATH
 LC_ALL=C
 export LC_ALL
 desired() {
+    if [ "${3-}" = always ]; then echo 1; return; fi
     case "$1" in
         adapter) echo 1 ;;
         battery)
@@ -51,7 +79,9 @@ desired() {
         *) echo 0 ;;
     esac
 }
-if [ "${1-}" = --decide ]; then desired "${2-}" "${3-}"; exit; fi
+if [ "${1-}" = --decide ]; then desired "${2-}" "${3-}" "${4-}"; exit; fi
+mode=''
+if [ "${1-}" = --always ]; then mode=always; fi
 status=/var/run/me.sagaryadav.desktop-companion.power.status
 cleanup() {
     /usr/bin/pmset -a disablesleep 0 || :
@@ -67,19 +97,19 @@ while :; do
         "Now drawing from 'Battery Power'"*) source=battery ;;
     esac
     percent=$(printf '%s\n' "$snapshot" | /usr/bin/sed -nE 's/.*[[:space:]]([0-9]{1,3})%;.*/\1/p' | /usr/bin/head -1)
-    target=$(desired "$source" "$percent")
+    target=$(desired "$source" "$percent" "$mode")
     current=$(/usr/bin/pmset -g | /usr/bin/awk '$1 == "SleepDisabled" {print $2; exit}')
     if [ "$current" != "$target" ]; then /usr/bin/pmset -a disablesleep "$target"; fi
     temporary=$(/usr/bin/mktemp "$status.XXXXXX")
-    printf '%s %s\n' "$(/bin/date +%s)" "$target" > "$temporary"
+    printf '%s %s%s\n' "$(/bin/date +%s)" "$target" "${mode:+ always}" > "$temporary"
     /bin/chmod 644 "$temporary"
     /bin/mv -f "$temporary" "$status"
     /bin/sleep 15
 done
 """#
 
-    static func installCommand(enabled: Bool, battery: Int, adapter: Int) -> String {
-        let definition: [String: Any] = ["Label": label, "ProgramArguments": [helper], "RunAtLoad": true,
+    static func installCommand(enabled: Bool, battery: Int, adapter: Int, cutoffEnabled: Bool) -> String {
+        let definition: [String: Any] = ["Label": label, "ProgramArguments": cutoffEnabled ? [helper] : [helper, "--always"], "RunAtLoad": true,
                                        "KeepAlive": true, "ThrottleInterval": 10, "ExitTimeOut": 20]
         let plistData = try! PropertyListSerialization.data(fromPropertyList: definition, format: .xml, options: 0)
         let enable = """

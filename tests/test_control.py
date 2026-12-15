@@ -121,6 +121,30 @@ class NativeControlTests(unittest.TestCase):
                     value=control.read_snapshot(self.root)
                 self.assertEqual(next(item for item in value['components'] if item['id']=='lid')['state'],expected)
 
+    def test_sleep_policy_distinguishes_requested_mode_from_actual_guard_and_lid(self):
+        running=subprocess.CompletedProcess([],0,'state = running\npid = 42\n','')
+        for mode,guard,lid,cutoff,expected,detail,lid_state in [
+            ('always',True,True,0,'ready','including below 20%','ready'),
+            ('always',True,True,20,'ready','including below 20%','warning'),
+            ('always',False,False,0,'warning','Waiting','warning'),
+            ('off',False,False,None,'ready','off','disabled'),
+            ('off',True,True,0,'warning','Waiting','warning'),
+            ('cutoff',False,False,20,'ready','allowed','ready'),
+            ('cutoff',True,True,20,'ready','blocked until','ready'),
+        ]:
+            state={'source':'battery','battery_percent':20 if mode=='cutoff' and guard else 5,'idle_policy':mode,'closed_lid_enabled':lid,'low_battery_cutoff_percent':cutoff}
+            with (self.subTest(mode=mode,guard=guard,lid=lid,cutoff=cutoff),
+                  patch('control.service.launchctl',return_value=running),patch('control.local_json',return_value=None),
+                  patch('control.read_guard',return_value={'running':guard,'battery_covered':guard}),
+                  patch('control.subprocess.run',return_value=subprocess.CompletedProcess([],1,'','')),
+                  patch('control.read_power_state',return_value=state)):
+                result=control.read_snapshot(self.root)
+                components={item['id']:item for item in result['components']}
+                self.assertEqual(components['awake']['state'],expected)
+                self.assertIn(detail,components['awake']['detail'])
+                self.assertEqual(components['lid']['state'],lid_state)
+                self.assertIs(result['power']['idle_guard_active'],guard)
+
     def test_snapshot_omits_session_tokens_and_local_csrf(self):
         store=AccessStore(self.root/'.state'/'access.sqlite')
         token,session=store.exchange(store.create_pairing()['code'],'Fixture phone')

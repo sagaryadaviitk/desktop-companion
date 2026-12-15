@@ -79,14 +79,28 @@ def read_snapshot(root=ROOT):
     guard = read_guard(supervisor[1]) if running and supervisor else {"running":False,"battery_covered":False}
     awake = guard["battery_covered"]
     power["idle_guard_active"]=awake
-    awake_detail=("Idle sleep is blocked on battery and charger power." if awake else "Restart the guard to cover battery and charger power." if guard["running"] else "Starts with the background service.")
-    sleep_allowed = not should_keep_awake(power)
-    if sleep_allowed:
-        awake_detail = "Normal idle sleep is allowed below 20% on battery, or when the power source cannot be read."
-    cutoff = power.get("low_battery_cutoff_percent") == 20
-    policy_ready = cutoff and power["closed_lid_enabled"] is should_keep_awake(power)
-    lid_detail = ("Managed cutoff is active. Normal sleep is allowed below 20% on battery; physical lid-close verification is still required." if policy_ready else
-                  "Battery cutoff is not verified. Apply Unattended settings to install or repair the managed power helper.")
+    mode = power.get("idle_policy", "cutoff")
+    desired = should_keep_awake(power)
+    awake_ready = running and (awake if desired else not guard["running"])
+    if not awake_ready:
+        awake_detail = "Waiting for the background service to apply the idle sleep preference."
+    elif mode == "off":
+        awake_detail = "Keep awake is off. Normal idle sleep is allowed."
+    elif mode == "always":
+        awake_detail = "Idle sleep is blocked on battery and charger power, including below 20%."
+    elif desired:
+        awake_detail = "Idle sleep is blocked until the battery drops below 20% while unplugged."
+    else:
+        awake_detail = "Idle sleep is allowed while the battery is below 20% or power cannot be read."
+    cutoff = power.get("low_battery_cutoff_percent")
+    if mode == "off" and cutoff is None and power["closed_lid_enabled"] is False:
+        lid_state, lid_detail = "disabled", "Normal lid-close sleep is enabled."
+    elif cutoff == {"always": 0, "cutoff": 20}.get(mode, -1) and power["closed_lid_enabled"] is desired:
+        lid_state = "ready"
+        lid_detail = ("Closed-lid mode stays on below 20%." if mode == "always" else
+                      "Closed-lid mode pauses below 20% on battery or when power cannot be read.")
+    else:
+        lid_state, lid_detail = "warning", "Closed-lid mode is off or differs from the idle policy. Check Unattended mode."
     background_action = "restart" if loaded.returncode == 0 else "start"
     components = [
         component("background","Automatic recovery","ready" if running else "stopped","Starts at login and repairs stopped services." if running else "Start the system to enable recovery.","arrow.triangle.2.circlepath",background_action,"Restart" if running else "Start"),
@@ -94,8 +108,8 @@ def read_snapshot(root=ROOT):
         component("phone","Public phone access","ready" if phone_ready else "warning" if running else "stopped","Protected HTTPS is reachable; unpaired chats are blocked." if phone_ready else tunnel['detail'],"iphone.radiowaves.left.and.right","restart_tunnel","Reconnect tunnel"),
         component("desktop","ChatGPT app","ready" if desktop else "stopped","The desktop app is running." if desktop else "Open ChatGPT to process chat instructions.","bubble.left.and.bubble.right","open_desktop","Open app"),
         component("queue","Instruction delivery","ready" if queue_ready else "warning","Ready to queue follow-ups for existing chats." if queue_ready else "Start the desktop service and check ChatGPT.","text.bubble","open_dashboard","Open conversations"),
-        component("awake","Keep Mac awake","ready" if awake or (running and sleep_allowed) else "warning" if guard["running"] else "stopped",awake_detail,"battery.100","restart","Restart guard"),
-        component("lid","Closed-lid mode","ready" if policy_ready else "warning",lid_detail,"laptopcomputer","open_power","Manage power"),
+        component("awake","Keep Mac awake","ready" if awake_ready else "warning" if running else "stopped",awake_detail,"battery.100","restart","Restart guard"),
+        component("lid","Closed-lid mode",lid_state,lid_detail,"laptopcomputer","open_power","Manage power"),
         component('gateway','Protected phone gateway','ready' if gateway_ready else 'stopped','Authentication gateway is responding on this Mac.' if gateway_ready else 'The separate authentication gateway is not responding.','lock.shield','restart_web' if running else 'start','Restart service' if running else 'Start system'),
         component('tunnel','Cloudflare tunnel',tunnel['state'],tunnel['detail']+((' '+str(tunnel['connections'])+' edge connections.') if tunnel.get('connections') else ''),'network','restart_tunnel','Reconnect tunnel'),
         component('cloudflare','Cloudflare edge','ready' if not tunnel['stale'] and tunnel.get('public_http_status',0)>=100 else 'warning','Cloudflare is answering HTTPS. The connection back to this Mac is checked separately.' if not tunnel['stale'] and tunnel.get('public_http_status',0)>=100 else 'No fresh HTTPS response from Cloudflare. Check the Mac’s network connection.','cloud'),
