@@ -82,3 +82,23 @@ test('keyboard dismissal cannot also soft refresh or reload; the next separate p
  assert.equal(f.state.blurs,1);assert.equal(soft,0);assert.equal(reloads,0);
  f.fire('touchstart');f.fire('touchmove',f.event(10,130));await Promise.all(f.fire('touchend'));assert.equal(soft,1);assert.equal(reloads,0);
 });
+
+test('an expanded draft uses the visible viewport and returns to compact height without losing the selection',()=>{
+ const {ui}=fixture();
+ const input={clientWidth:300,value:'Long draft',scrollHeight:500,style:{},selectionStart:3,selectionEnd:5};
+ ui.sizeInput(input,280,true);
+ assert.equal(input.style.height,'280px');
+ input.scrollHeight=64;
+ ui.sizeInput(input,140,true);
+ assert.equal(input.style.height,'140px');
+ ui.sizeInput(input,140,false);
+ assert.equal(input.style.height,'64px');
+ assert.deepEqual([input.selectionStart,input.selectionEnd],[3,5]);
+});
+test('the composer has a full-width text row and model controls before typing',()=>{
+ const markup=fs.readFileSync(__dirname+'/../web/index.html','utf8');
+ const form=markup.match(/<form id="composer".*?<\/form>/s)[0];
+ assert.ok(form.indexOf('id="instruction"')<form.indexOf('id="add-photo"'));
+ for(const id of ['model-trigger','expand-draft','add-photo'])assert.match(form,new RegExp('id="'+id+'" type="button"'));
+ assert.doesNotMatch(fs.readFileSync(__dirname+'/../web/style.css','utf8'),/not\(\.has-draft\) \.composer-tools/);
+});

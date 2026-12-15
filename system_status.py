@@ -16,6 +16,9 @@ import time
 
 PHASES={'starting','verifying','ready','degraded','failed','retrying','stopped'}
 REASONS={
+    'edge_dns_failed':'The connector could not resolve Cloudflare tunnel addresses.',
+    'edge_dns_recovered':'Cloudflare tunnel addresses are resolving again. Reconnecting.',
+    'network_offline':'The Mac has no active network. Waiting for connectivity.',
     'edge_connection_closed':'The connection to Cloudflare was closed. Check whether the current network allows Cloudflare Tunnel.',
     'edge_handshake_timeout':'Cloudflare’s tunnel handshake timed out. The current network may block its connection.',
     'edge_tls_inspection':'Zscaler TLS inspection is present, and fresh tunnel connections are failing. Check the approved Cloudflare Tunnel policy on port 7844 with IT. Recovery will keep retrying.',
@@ -113,7 +116,10 @@ class TunnelReporter:
             if 'Registered tunnel connection' in line and index:self.connected.add(index[1])
             elif index and any(text in line for text in ('Lost connection with the edge','Serve tunnel error','Unregistered tunnel connection')):self.connected.discard(index[1])
             reason='edge_connection_closed' if 'connection reset by peer' in line or 'connection with edge closed' in line else 'edge_handshake_timeout' if 'handshake did not complete' in line else None
-            if index or reason:self.update(connections=len(self.connected),**({'reason':reason} if reason else {}))
+            if 'edge discovery: error looking up' in line and 'DNS query failed' in line:
+                reason='edge_dns_failed'
+            if len(self.connected)!=self.value['connections'] or (reason and reason!=self.value.get('reason')):
+                self.update(connections=len(self.connected),**({'reason':reason} if reason else {}))
 
     def checked(self,status):
         if status==200:self.update('failed',public_http_status=200,reason='authentication_bypass')
@@ -125,6 +131,8 @@ def tunnel_snapshot(state,configured=True,now=None):
     now=time.time() if now is None else now
     if not configured:return {'state':'disabled','phase':'not_configured','detail':'Local-only setup. Phone access has not been configured.','public_ready':False,'stale':False}
     record=read_record(state);phase=record.get('phase','unknown');age=now-record.get('checked_at',0)
+    # Connector log activity is independent of public HTTPS verification.
+    if phase=='ready':age=now-record.get('last_ready_at',record.get('checked_at',0))
     retrying=phase=='retrying' and 0<=record.get('retry_at',0)-now<=301
     stale=not record or age<0 or age>90 and not retrying
     ready=not stale and phase=='ready' and record.get('public_http_status')==401
@@ -136,6 +144,6 @@ def tunnel_snapshot(state,configured=True,now=None):
     remaining=max(0,int(record.get('retry_at',0)-now))
     if retrying and 'edge_dns_ready' in record:
         detail+=' Edge DNS is responding.' if record['edge_dns_ready'] else ' Waiting for edge DNS.'
-    if retrying:detail+=' Retrying in '+str(remaining)+' seconds.'
+    if retrying:detail+=(' Checking again in ' if record.get('reason')=='network_offline' else ' Retrying in ')+str(remaining)+' seconds.'
     return {**{key:record[key] for key in ('checked_at','last_ready_at','connections','transport','public_http_status','edge_dns_ready') if key in record},
             'state':'ready' if ready else 'warning','phase':phase,'detail':detail,'public_ready':ready,'stale':stale,'retry_in_seconds':remaining if retrying else None}

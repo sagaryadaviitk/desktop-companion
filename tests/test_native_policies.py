@@ -55,6 +55,37 @@ print("Native chat navigation checks passed")
             result=subprocess.run([str(binary)],check=True,capture_output=True,text=True,timeout=10)
             self.assertIn('Native chat navigation checks passed',result.stdout)
 
+    def check_power_helper_shutdown(self, command):
+        # Only exercise the shutdown portion with shell fakes. No host writes.
+        prefix=command.split('/usr/bin/pmset -a disablesleep 0',1)[0]
+        self.assertNotIn('/bin/rm',prefix)
+        self.assertNotIn('bootstrap',prefix)
+        prefix=prefix.replace('/bin/launchctl','fake_launchctl').replace('/bin/sleep','fake_sleep')
+        fixture="""
+fake_launchctl() {
+    case "$1" in
+        print) [ "$remaining" -gt 0 ] ;;
+        bootout) echo bootout; stopping=1 ;;
+        *) exit 88 ;;
+    esac
+}
+fake_sleep() {
+    [ "$stopping" = 1 ] && [ "$1" = 1 ] || exit 89
+    remaining=$((remaining-1))
+}
+stopping=0
+"""
+        for delay in [0,13,100]:
+            with self.subTest(delay=delay):
+                script=fixture+f'remaining={delay}\n'+prefix+'echo "apply $remaining"\n'
+                result=subprocess.run(['/bin/sh'],input=script,text=True,capture_output=True,timeout=3)
+                if delay==100:
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertEqual(result.stdout.strip(),'bootout')
+                else:
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertEqual(result.stdout.splitlines(),(['bootout'] if delay else [])+['apply 0'])
+
     def test_timeout_defaults_validation_readback_and_stale_health(self):
         source=Path(__file__).resolve().parents[1]/'native'/'ControlPolicies.swift'
         with tempfile.TemporaryDirectory() as temp:
@@ -62,6 +93,30 @@ print("Native chat navigation checks passed")
             main.write_text('''import Foundation
 let settings=UnattendedSettings(keepWorking:true,batteryMinutes:UnattendedSettings.defaultBattery,adapterMinutes:UnattendedSettings.defaultAdapter)
 assert(settings.command != nil)
+let always=UnattendedSettings(keepWorking:true,batteryMinutes:5,adapterMinutes:10,preventSleep:true,cutoffEnabled:false)
+assert(always.idlePolicy == "always")
+let file = URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("local/idle-sleep-policy")
+try! always.savePolicy(to:file)
+let saved = try! String(contentsOf:file,encoding:.utf8)
+assert(saved == "always")
+assert(always.summary.contains("drain"))
+assert(settings.summary.contains("20%"))
+assert(always.matches(keepWorking:true,battery:5,adapter:10,cutoff:0,source:"battery",percent:1,policy:"always"))
+assert(!always.matches(keepWorking:true,battery:5,adapter:10,cutoff:20,source:"battery",percent:80,policy:"always"))
+assert(!always.matches(keepWorking:true,battery:5,adapter:10,cutoff:nil,source:"battery",percent:80,policy:"always"))
+assert(!always.matches(keepWorking:true,battery:5,adapter:10,cutoff:0,policy:"cutoff"))
+let off=UnattendedSettings(keepWorking:true,batteryMinutes:5,adapterMinutes:10,preventSleep:false,cutoffEnabled:false)
+assert(off.idlePolicy == "off")
+try! off.savePolicy(to:file)
+let switched = try! String(contentsOf:file,encoding:.utf8)
+assert(switched == "off")
+assert(off.summary.contains("normal"))
+assert(off.matches(keepWorking:false,battery:5,adapter:10,policy:"off"))
+assert(!off.matches(keepWorking:true,battery:5,adapter:10,cutoff:0,policy:"off"))
+let idle=UnattendedSettings(keepWorking:false,batteryMinutes:5,adapterMinutes:10,preventSleep:true,cutoffEnabled:false)
+assert(idle.matches(keepWorking:false,battery:5,adapter:10,policy:"always"))
+assert(off.command == idle.command)
+print("ALWAYS=" + always.command!)
 assert(settings.matches(keepWorking:true,battery:5,adapter:10,cutoff:20,source:"battery",percent:20))
 assert(settings.matches(keepWorking:true,battery:5,adapter:10,cutoff:20,source:"adapter",percent:1))
 assert(settings.matches(keepWorking:false,battery:5,adapter:10,cutoff:20,source:"battery",percent:19))
@@ -90,7 +145,10 @@ print("Native policy checks passed")
             subprocess.run(['xcrun','swiftc',str(source),str(main),'-o',str(binary)],check=True,capture_output=True,timeout=60)
             result=subprocess.run([str(binary)],check=True,capture_output=True,text=True,timeout=10)
             self.assertIn('Native policy checks passed',result.stdout)
-            commands = dict(line.split('=', 1) for line in result.stdout.splitlines() if line.startswith(('INSTALL=', 'REMOVE=')))
+            commands = dict(line.split('=', 1) for line in result.stdout.splitlines() if line.startswith(('INSTALL=', 'REMOVE=', 'ALWAYS=')))
+            always = base64.b64decode(re.search(r"printf '%s' '([^']+)'", commands['ALWAYS'])[1]).decode()
+            always_plist = plistlib.loads(base64.b64decode(re.findall(r"printf '%s' '([^']+)'", always)[1]))
+            self.assertEqual(always_plist['ProgramArguments'], ['/Library/PrivilegedHelperTools/me.sagaryadav.desktop-companion.power','--always'])
             install = base64.b64decode(re.search(r"printf '%s' '([^']+)'", commands['INSTALL'])[1]).decode()
             remove = base64.b64decode(re.search(r"printf '%s' '([^']+)'", commands['REMOVE'])[1]).decode()
             payloads = re.findall(r"printf '%s' '([^']+)'", install)
@@ -107,4 +165,6 @@ print("Native policy checks passed")
             self.assertIn('/bin/launchctl bootout system/me.sagaryadav.desktop-companion.power', remove)
             self.assertIn('/usr/bin/pmset -a disablesleep 0', remove)
             self.assertIn('/bin/rm -f /Library/PrivilegedHelperTools/', remove)
+            for command in (install,remove,always):
+                self.check_power_helper_shutdown(command)
             self.assertNotIn('/bin/launchctl bootstrap', remove)

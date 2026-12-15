@@ -74,17 +74,26 @@ def queue_photo_message(thread_id,message,photos,executable=None,client_factory=
     """The CLI queue subcommand rejects images; the queue API accepts localImage input."""
     executable=executable or shutil.which('codex')
     if not executable:raise RuntimeUnavailable('The photo queue service is unavailable.')
-    identity=str(uuid.uuid4());inputs=[{'type':'text','text':message,'text_elements':[]}]+[{'type':'localImage','path':path} for path in photos]
     with client_factory([executable,'app-server','--stdio'],timeout=10) as client:
-        response=client.call('thread/queue/add',{'threadId':thread_id,'clientUserMessageId':identity,'input':inputs})
-        result=response.get('queuedSubmission') if isinstance(response,dict) else None
-    if not isinstance(result,dict):raise RuntimeUnavailable('Photo queue acknowledgement could not be verified. Check the queue before resending.')
+        return submit_queue(client,thread_id,message,photos)
+
+
+def submit_queue(client,thread_id,message,photos):
+    """One submission. Only a matching acknowledgement permits reporting success."""
+    identity=str(uuid.uuid4())
+    inputs=[{'type':'text','text':message,'text_elements':[]}]+[{'type':'localImage','path':path} for path in photos]
+    response=client.call('thread/queue/add',{'threadId':thread_id,'clientUserMessageId':identity,'input':inputs})
+    result=response.get('queuedSubmission') if isinstance(response,dict) else None
+    if not isinstance(result,dict):
+        raise RuntimeUnavailable('Queue acknowledgement could not be verified. Check the queue before resending.')
     queued_id=result.get('id');accepted=result.get('input',[])
     if not isinstance(queued_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',queued_id) or result.get('clientUserMessageId')!=identity:
-        raise RuntimeUnavailable('Photo queue acknowledgement could not be verified. Check the queue before resending.')
+        raise RuntimeUnavailable('Queue acknowledgement could not be verified. Check the queue before resending.')
     if not queue_input_matches(accepted,message,photos):
-        raise RuntimeUnavailable('Photo queue content acknowledgement changed. Check the queue before resending.')
-    return {'state':'queued','queue_item_id':queued_id,'message':'Message and photos queued for this desktop chat. They will wait until its active turn finishes.'}
+        raise RuntimeUnavailable('Queue content acknowledgement changed. Check the queue before resending.')
+    return {'state':'queued','queue_item_id':queued_id,'message':(
+        'Message and photos queued for this desktop chat. They will wait until its active turn finishes.' if photos
+        else 'Queued for the existing desktop chat. Execution has not been confirmed.')}
 
 
 class SendNotDispatched(RuntimeUnavailable):

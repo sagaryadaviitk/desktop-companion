@@ -26,9 +26,9 @@ from urllib.parse import parse_qs, quote, urlsplit
 from access import AccessStore, COOKIE_NAME, DAY_SECONDS, MAX_SESSION_DAYS, PairingError, RemoteSettings
 from power import cached_power_state
 from inbox import Inbox
-from runtime import AccountMonitor, SharedRuntime, RuntimeUnavailable, RpcRejected
-from questions import pending_questions, answer_envelope, answer_identity, queued_question_answers, replies as question_replies
-from desktop_runtime import DesktopRuntime,DesktopSnapshotTooLarge,EarlierWorkPending,SendNotDispatched,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
+from runtime import RpcClient, AccountMonitor, SharedRuntime, RuntimeUnavailable, RpcRejected
+from questions import AnswerReceiver, pending_questions, answer_envelope, answer_identity, queued_question_answers, replies as question_replies
+from desktop_runtime import DesktopRuntime,DesktopSnapshotTooLarge,EarlierWorkPending,SendNotDispatched,submit_queue,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
 from approvals import ApprovalChanged, digest as approval_digest
 from computer_use import computer_use_snapshot
 from read_cache import ReadCache
@@ -407,8 +407,19 @@ class History:
                 'SELECT status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',
                 (thread_id,),
             ).fetchone()
-        if turn and turn['status']=='inProgress':
-            return True
+        return bool(turn and turn['status']=='inProgress') or self.has_queued_input(thread_id)
+
+    def action_context(self, thread_id):
+        # Live controls need only these fields. Never parse a whole transcript
+        # or skip opaque queued items while deciding whether to start a turn.
+        with readonly_db(self.state) as db:
+            row = db.execute('SELECT archived,cwd FROM threads WHERE id=?', (thread_id,)).fetchone()
+        if row is None:
+            raise KeyError(thread_id)
+        return {'archived': bool(row['archived']), 'details': {'folder': redact(row['cwd'] or '')},
+                'pending_instructions': self.has_queued_input(thread_id)}
+
+    def has_queued_input(self, thread_id):
         path = self.home / 'queue_1.sqlite'
         if not path.exists():
             return False
@@ -624,6 +635,10 @@ class Bridge:
         self.runner = runner
         self.queue_supported = False
         self.photos_supported = None
+        self.prepare_lock = threading.Lock()
+        self.standby = None
+        self.next_prepare = 0
+        self.preparing = False
         if self.executable:
             try:
                 result = runner([self.executable, "queue", "--help"], capture_output=True, text=True, timeout=3)
@@ -643,6 +658,58 @@ class Bridge:
     def describe(self, thread_id):
         return self.availability()
 
+    def prepare_queue(self):
+        """Start at most one empty, single-use CLI client. Never load or resume a chat."""
+        if not self.availability()['available']:
+            return False
+        with self.prepare_lock:
+            if self.preparing or self.standby or time.monotonic() < self.next_prepare:
+                return False
+            self.preparing = True
+        try:
+            return self._prepare_client()
+        finally:
+            with self.prepare_lock:
+                self.preparing = False
+                self.next_prepare = time.monotonic() + 10
+
+    def _prepare_client(self):
+        # Keep slow schema and process startup outside the send path and lock.
+        try:
+            if self.photos_supported is None:
+                self.photos_supported = photo_queue_supported(self.executable, self.runner)
+            if not self.photos_supported:
+                return False
+            client = RpcClient([self.executable, 'app-server', '--stdio'], timeout=5)
+        except (OSError, RuntimeUnavailable):
+            return False
+
+        def expire():
+            with self.prepare_lock:
+                if not self.standby or self.standby[0] is not client:
+                    return
+                self.standby = None
+            client.close()
+
+        timer = threading.Timer(60, expire)
+        timer.daemon = True
+        with self.prepare_lock:
+            self.standby = (client, timer)
+            timer.start()
+        return True
+
+    def take_prepared(self):
+        with self.prepare_lock:
+            if not self.standby:
+                return None
+            client, timer = self.standby
+            self.standby = None
+            timer.cancel()
+        if client.process.poll() is not None:
+            client.close()
+            return None
+        return client
+
     def send(self, thread_id, message, photos=None):
         availability = self.availability()
         if not availability["available"]:
@@ -653,6 +720,16 @@ class Bridge:
             if not self.photos_supported:raise ControlError('The installed app-server does not advertise photo queue support. Text queueing remains available.')
             try:return queue_photo_message(thread_id,message,photos,self.executable)
             except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
+        client = self.take_prepared()
+        if client is not None:
+            # Once the RPC starts, even a disconnect can mean the item was saved.
+            # Never retry through the CLI after dispatch.
+            try:
+                return submit_queue(client, thread_id, message, [])
+            except RuntimeUnavailable as error:
+                raise ControlError(str(error), uncertain=True) from error
+            finally:
+                client.close()
         command=[self.executable,"queue","--thread",thread_id,"--message",message]
         try:
             result = self.runner(
@@ -675,6 +752,7 @@ class CommandJournal:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.clock = clock
+        self.answers = AnswerReceiver()
         self.tails = {}
         self.active = {}
         with closing(sqlite3.connect(self.path)) as connection, connection:
@@ -728,8 +806,10 @@ class CommandJournal:
                 row = db.execute('SELECT result FROM commands WHERE id=?', (key,)).fetchone()
                 result = json.loads(row[0]) if row else {}
                 state = result.get('state')
-                if state in ('sent', 'steered'):
+                if state in ('sent', 'steered', 'received'):
                     continue
+                if state=='rejected' and result.get('retryable'):
+                    state=None
                 delivery = question['delivery']
                 if state=='queued' and delivery!='queued' and queue_contains and result.get('queue_item_id'):
                     if queue_contains(thread_id,result['queue_item_id']) is False:
@@ -764,9 +844,11 @@ class CommandJournal:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute("SELECT fingerprint,result FROM commands WHERE id=?", (command_id,)).fetchone()
             if row:
-                if row[0] != fingerprint:
-                    raise ValueError("This command ID was already used for a different instruction.")
                 previous=json.loads(row[1])
+                editable = (command_id.startswith('answer-') and 'question_id' in payload
+                            and previous.get('state')=='rejected' and previous.get('retryable') is True)
+                if row[0] != fingerprint and not editable:
+                    raise ValueError("This command ID was already used for a different instruction.")
                 if not (previous.get('state')=='rejected' and previous.get('retryable') is True):return previous
             # Persist intent before sending. A crash or lost acknowledgement must never auto-resend.
             pending = {"state": "unknown", "message": "Delivery is unconfirmed. Check the desktop before resending."}
@@ -1181,6 +1263,10 @@ class Handler(BaseHTTPRequestHandler):
                 value['queue_recovery']=self.server.runtime.queue_recovery(thread_id,redact) if self.server.runtime and hasattr(self.server.runtime,'queue_recovery') else []
                 value['questions'] = self.server.journal.question_status(thread_id, value['questions'], self.server.history.queue_contains)
                 value["control"] = self.server.bridge.describe(thread_id)
+                for question in value['questions']:
+                    if self.server.journal.answers.ready(answer_identity(thread_id,question)):
+                        question['receiver_ready']=True
+                value['control']['model_copy']=bool(self.server.new_chat and value['control']['available'] and not value['subagent'])
                 value['control']['queue_and_open']=bool(self.server.new_chat and value['control']['available'])
                 runtime=self.server.runtime
                 if runtime and value['control']['available'] and not value['archived']:
@@ -1241,6 +1327,13 @@ class Handler(BaseHTTPRequestHandler):
             client_build=self.headers.get('X-Companion-UI')
             if client_build and client_build!=web_build():
                 return self.reply(409,{'error':'Companion was updated. Reload this tab before sending. Your instruction has not been submitted.','update_required':True})
+            if self.path == '/api/command/prepare':
+                self._invalidate_reads = False
+                if self.read_payload() != {}:
+                    raise ValueError('Preparation takes no message or chat data.')
+                if not self.server.bridge.availability()['available']:
+                    return self.reply(409, {'error':'Queueing is unavailable.'})
+                return self.reply(200, {'prepared': self.server.bridge.prepare_queue()})
             if self.path=='/api/chat/connect':
                 payload=self.read_payload();thread=self.server.history.read_thread(payload['thread_id'])
                 if thread['archived'] or not self.server.new_chat or not self.server.bridge.availability()['available']:
@@ -1348,6 +1441,28 @@ class Handler(BaseHTTPRequestHandler):
                 try:result=self.server.journal.execute('approval-'+approval_digest([thread_id,identity,revision]),canonical,respond)
                 except ValueError:return self.reply(409,{'error':'A response was already submitted for this request. Refresh and check its status.'})
                 return self.reply(200 if result['state']=='answered' else 409,result)
+            if self.path in ('/api/questions/wait','/api/questions/received'):
+                # Local command-line reader only. A paired browser can submit
+                # an answer but can never subscribe to or acknowledge it.
+                self._invalidate_reads=False
+                if self.server.remote or self.headers.get('Origin') or self.headers.get('Sec-Fetch-Site'):
+                    return self.reply(403,{'error':'Local reader only.'})
+                payload=self.read_payload()
+                journal=self.server.journal
+                if self.path.endswith('/received'):
+                    return self.reply(200,{'received':journal.answers.acknowledge(payload['receipt'])})
+                thread_id=payload['thread_id']
+                if not isinstance(thread_id,str) or not THREAD_ID.fullmatch(thread_id):raise ValueError()
+                thread=self.server.history.read_thread(thread_id)
+                turn=(thread.get('last_recorded_turn') or {}).get('turn_id')
+                if not turn or thread['archived'] or thread['subagent'] or payload.get('turn_id',turn)!=turn:
+                    return self.reply(200,{'done':True})
+                questions=journal.question_status(thread_id,thread['questions'])
+                ids=[answer_identity(thread_id,q) for q in questions if q['delivery']=='unanswered']
+                if not ids:return self.reply(200,{'done':True})
+                seconds=payload.get('seconds',8)
+                if not isinstance(seconds,(float,int)) or not 0<seconds<=8:raise ValueError()
+                return self.reply(200,{'turn_id':turn,'remaining':len(ids),**journal.answers.wait(ids,seconds)})
             if self.path == '/api/questions/answer':
                 payload=self.read_payload()
                 thread_id=payload.get('thread_id');question_id=payload.get('question_id');revision=payload.get('revision');answer=payload.get('answer')
@@ -1368,25 +1483,51 @@ class Handler(BaseHTTPRequestHandler):
                         raise ControlError('A reply to this question is already in the desktop queue. Check the chat before replying again.')
                     envelope=answer_envelope(question,canonical['answer'])
                     live=self.server.runtime.capabilities(thread_id) if self.server.runtime else {}
-                    active_questions=live.get('execution',{}).get('async_question_ids')
-                    if isinstance(active_questions,list) and question_id not in active_questions:
-                        raise ControlError('This question is no longer open on your Mac. Refresh the chat; no reply was sent.')
+                    turn=thread['last_recorded_turn']['turn_id']
+                    receiver=self.server.journal.answers
+                    if not (live.get('steer') or live.get('send_now') or receiver.ready(identity)) and self.server.new_chat:
+                        # Try loading the exact chat before dispatch. Never put a
+                        # blocking answer behind the turn that needs it.
+                        try:self.server.new_chat.opener(thread_id)
+                        except (OSError,subprocess.SubprocessError):pass
+                        else:
+                            deadline=time.monotonic()+.8
+                            while time.monotonic()<deadline:
+                                if receiver.ready(identity) or not self.server.runtime:break
+                                time.sleep(.15)
+                                live=self.server.runtime.capabilities(thread_id)
+                                if live.get('steer') or live.get('send_now') or live.get('connected'):break
+                            latest=self.server.history.read_thread(thread_id)
+                            if (latest['archived'] or (latest.get('last_recorded_turn') or {}).get('turn_id')!=turn
+                                    or not any(q['id']==question_id and q['revision']==revision and q['delivery']=='unanswered'
+                                               for q in latest['questions'])):
+                                raise ControlError('The question changed. Refresh before replying.')
+                    execution=live.get('execution') or {}
+                    active_questions=execution.get('async_question_ids')
+                    if (isinstance(active_questions,list) and question_id not in active_questions
+                            or execution.get('turn_id') and execution['turn_id']!=turn):
+                        raise ControlError('This question is no longer open on your Mac. Refresh before replying.')
                     try:
                         if live.get('steer'):
-                            result=self.server.runtime.steer(thread_id,envelope,(live.get('execution') or thread['last_recorded_turn'])['turn_id'])
+                            result=self.server.runtime.steer(thread_id,envelope,turn)
+                            if result.get('turn_id')!=turn or result.get('state')!='steered':
+                                raise ControlError('The active turn changed. Check your Mac before trying again.',uncertain=True)
                             result['message']='Your answer was accepted by the active desktop turn.'
                         elif live.get('send_now'):
                             result=self.server.runtime.send_now(thread_id,envelope)
                             result['message']='Your answer was sent and the next desktop turn started.'
+                        elif receiver.deliver(identity,question_replies(envelope)[0]):
+                            result={'state':'received','message':'The waiting agent received your reply on the Mac.'}
                         else:
-                            result=self.server.bridge.send(thread_id,envelope)
-                            result['message']='Reply queued. Direct delivery to this active turn is unavailable; it may wait until the turn finishes.'
+                            raise ControlError('Your Mac has no live connection to this question. Nothing was queued. Retry when connected or answer on the Mac.',retryable=True)
+                    except TimeoutError as error:
+                        raise ControlError('Receipt unconfirmed. Check your Mac before trying again.',uncertain=True) from error
                     except QueueNotClaimed as error:raise ControlError(str(error),retryable=True) from error
                     except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
                     return result
                 try:result=self.server.journal.execute(identity,canonical,send_answer)
                 except ValueError:return self.reply(409,{'error':'A different reply was already submitted for this question. Check the chat before sending again.'})
-                return self.reply(200 if result['state'] in ('queued','steered','sent') else 409,result)
+                return self.reply(200 if result['state'] in ('received','steered','sent') else 409,result)
             if self.path in ('/api/queue/edit','/api/queue/delete'):
                 payload=self.read_payload();thread=self.server.history.read_thread(payload['thread_id']);identity=payload.get('queue_id');revision=payload.get('revision');request_id=payload.get('command_id')
                 if not isinstance(identity,str) or not THREAD_ID.fullmatch(identity) or not isinstance(revision,str) or not re.fullmatch(r'[a-f0-9]{64}',revision) or not isinstance(request_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',request_id):raise ValueError('Invalid queue request.')
@@ -1439,21 +1580,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.server.runtime or not getattr(self.server.runtime,'promotions',None):return self.reply(409,{'error':'Recovery controls are unavailable.'})
                 self.server.runtime.promotions.dismiss(thread['id'],identity)
                 return self.reply(200,{'dismissed':True})
-            if self.path == '/api/model':
-                payload=self.read_payload();thread=self.server.history.read_thread(payload['thread_id'])
-                if thread['archived'] or not self.server.runtime or not self.server.bridge.availability()['available']:
-                    return self.reply(409,{'error':SharedRuntime.REASON})
-                models=self.server.account.snapshot()['models'] if self.server.account else []
-                choice=next((model for model in models if model['id']==payload.get('model')),None)
-                effort=payload.get('effort')
-                if not choice or effort is not None and effort not in choice['efforts']:raise ValueError('Unknown model or reasoning effort.')
-                identity=payload.get('command_id')
-                if not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',identity):raise ValueError('Invalid request ID.')
-                def update_model():
-                    try:return self.server.runtime.set_model(thread['id'],choice['id'],effort)
-                    except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
-                result=self.server.journal.execute(identity,payload,update_model)
-                return self.reply(200 if result['state']=='updated' else 409,result)
+            if self.path in ('/api/model','/api/model/copy'):
+                return self.change_chat_model(self.read_payload(),copying=self.path.endswith('/copy'))
             if self.path not in ("/api/command", "/api/command/receipt"):
                 return self.reply(404, {"error": "Not found."})
             payload = self.read_payload()
@@ -1473,6 +1601,49 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.invalidate_reads()
 
+
+    def change_chat_model(self, payload, *, copying):
+        fields = {'thread_id','command_id','model','effort'}
+        if copying:
+            fields.update(('turn_id','confirmed'))
+            turn_id = payload.get('turn_id')
+            if payload.get('confirmed') is not True or not isinstance(turn_id,str) or not THREAD_ID.fullmatch(turn_id):
+                raise ValueError('Confirm the conversation to copy.')
+        identity, thread_id = payload.get('command_id'), payload.get('thread_id')
+        if (set(payload)-fields or not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',identity)
+                or not isinstance(thread_id,str) or not THREAD_ID.fullmatch(thread_id)):
+            raise ValueError('Invalid model request.')
+        if not self.server.bridge.availability()['available'] or not (self.server.new_chat if copying else self.server.runtime):
+            return self.reply(409,{'error':'Model changes are unavailable in this viewer.'})
+        models = self.server.account.snapshot()['models'] if self.server.account else []
+        model, effort = payload.get('model'), payload.get('effort')
+        choice = next((item for item in models if item['id']==model),None)
+        if not choice or (copying or effort is not None) and effort not in choice['efforts']:
+            raise ValueError('Unknown model or reasoning effort.')
+
+        def change():
+            history = self.server.history
+            thread = history.read_thread(thread_id)
+            if thread['archived'] or thread['subagent']:
+                raise ControlError('Choose an active main chat to change the model.')
+            if copying:
+                turn = thread.get('last_recorded_turn') or {}
+                if (turn.get('turn_id') != turn_id or turn.get('status') != 'completed'
+                        or history.recorded_work_pending(thread_id)):
+                    raise ControlError('The chat changed or has pending work. Refresh before copying.')
+                try:
+                    return self.server.new_chat.copy_with_model(thread_id,turn_id,model,effort,thread['title'])
+                except (RuntimeUnavailable,OSError,sqlite3.Error,ValueError,KeyError,TypeError,AttributeError) as error:
+                    raise ControlError('Copy unconfirmed. Check Recent on your Mac before trying again.',uncertain=True) from error
+            try:
+                return self.server.runtime.set_model(thread_id,model,effort)
+            except (RuntimeUnavailable,OSError,ValueError,TypeError,AttributeError) as error:
+                raise ControlError('Could not verify this change. Check the model on your Mac.',uncertain=True) from error
+
+        canonical = {'operation':'model_copy',**payload} if copying else payload
+        result = self.server.journal.execute(identity,canonical,change)
+        expected = 'created' if copying else 'updated'
+        return self.reply(200 if result['state']==expected else 409,result)
 
     def archive_chat(self, payload):
         identity, thread_id = payload.get('command_id'), payload.get('thread_id')
@@ -1550,7 +1721,8 @@ class Handler(BaseHTTPRequestHandler):
         message=message.strip() or 'Photo attached.'
         mode=payload.get('mode','queue')
         if mode not in ('auto','queue','steer','send','queue_and_open'):raise ValueError('Invalid instruction mode.')
-        if mode in ('auto','queue','queue_and_open'):
+        if mode in ('auto','queue','queue_and_open') or (mode=='steer' and hasattr(self.server.runtime,'execution_state')):
+            thread={'id':thread_id}
             archived=self.server.history.is_archived(thread_id)
         else:
             thread=self.server.history.read_thread(thread_id)
@@ -1646,7 +1818,7 @@ def main():
     initialize_remote_origin(settings,ROOT/'.state',load_configuration())
     inbox=Inbox(ROOT/'.state'/'inbox.sqlite')
     account=AccountMonitor()
-    runtime=DesktopRuntime(args.codex_home,history.read_thread,queue_reader=history.queue_item,receipt_reader=history.has_client_receipt,promotions=QueuePromotions(ROOT/'.state'/'promotions.sqlite'),approval_redactor=redact)
+    runtime=DesktopRuntime(args.codex_home,history.action_context,queue_reader=history.queue_item,receipt_reader=history.has_client_receipt,promotions=QueuePromotions(ROOT/'.state'/'promotions.sqlite'),approval_redactor=redact)
     new_chat=NewChat(args.codex_home,PERSONAL_WORKSPACE)
     account.snapshot()
     reads = ReadCache()

@@ -51,6 +51,30 @@ class NewChatTests(unittest.TestCase):
         self.opener=Mock()
         self.creator=NewChat(self.root,self.root/'personal',Client,'/test/codex',self.opener)
 
+    def test_model_copy_verifies_lineage_scope_and_settings_without_submitting(self):
+        source='abcdabcd-1234-1234-1234-123456789abc'
+        info={'id':IDENTITY,'forkedFromId':source,'model':'chosen','reasoningEffort':'max',
+              'ephemeral':False,'cwd':str(self.folder),'projectId':'project-1','status':{'type':'idle'}}
+        client=Mock()
+        def rpc(method,params):
+            if method=='thread/fork':return {'thread':dict(info)}
+            if method=='thread/name/set':return {}
+            if method=='thread/read':return {'thread':dict(info)}
+            self.fail('Unexpected RPC '+method)
+        client.call.side_effect=rpc
+        self.creator.client_factory=Mock(return_value=closing(client))
+        self.creator.metadata=Mock(return_value={'project_id':'project-1','cwd':str(self.folder)})
+        result=self.creator.copy_with_model(source,'turn-1','chosen','max','A conversation')
+        self.assertEqual(result['thread_id'],IDENTITY)
+        self.assertEqual(client.call.call_args_list[0].args,('thread/fork',{'threadId':source,'lastTurnId':'turn-1',
+            'model':'chosen','config':{'model_reasoning_effort':'max'},'ephemeral':False,'excludeTurns':True,'deferGoalContinuation':True}))
+        self.opener.assert_not_called()
+        for field,value in [('id',source),('forkedFromId','another'),('model','wrong'),('reasoningEffort','low'),
+                            ('cwd','/different'),('ephemeral',True),('status',{'type':'active'})]:
+            with self.subTest(field=field),patch.dict(info,{field:value}),self.assertRaises(RuntimeUnavailable):
+                self.creator.copy_with_model(source,'turn-1','chosen','max','Chat')
+        self.opener.assert_not_called()
+
     def test_open_uses_configured_app_and_preserves_its_launch_mode(self):
         app = Path('/Applications/Chosen Desktop.app')
         with patch('new_chat.load', return_value=SimpleNamespace(app_path=lambda: app)), patch('new_chat.subprocess.run') as run:
@@ -91,6 +115,20 @@ class NewChatTests(unittest.TestCase):
         self.assertEqual(self.calls,[('thread/name/set',{'threadId':IDENTITY,'name':'Updated name'})])
         for value in ['', '  ', 'bad\nname', 'x'*121]:
             with self.assertRaises(ValueError):self.creator.rename(IDENTITY,value)
+
+    def test_cli_writes_title_when_native_name_is_blank(self):
+        self.creator.create('personal')
+        with closing(sqlite3.connect(self.root/'state_5.sqlite')) as db,db:
+            db.execute("UPDATE threads SET name='',title='Updated title' WHERE id=?",(IDENTITY,))
+        self.assertEqual(self.creator.metadata(IDENTITY)['name'],'Updated title')
+
+    def test_rename_waits_for_index_lag_without_repeating_write(self):
+        self.creator.metadata=Mock(side_effect=[{'name':name} for name in ('old','old','new')])
+        self.assertEqual(self.creator.rename(IDENTITY,'new')['state'],'updated')
+        self.assertEqual([method for method,_ in self.calls],['thread/name/set'])
+        self.creator.metadata=Mock(return_value={'name':'old'})
+        with patch('new_chat.time.monotonic',side_effect=[1,4]),self.assertRaises(RuntimeUnavailable):
+            self.creator.rename(IDENTITY,'new')
 
     def test_missing_path_unknown_target_and_invalid_title_do_not_create(self):
         for target,title in [('../../repo','Title'),('personal','a'*121),('personal','line\nbreak'),('personal',{})]:

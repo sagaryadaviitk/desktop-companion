@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import secrets
+import threading
 
 
 OPEN = '<send_user_message_question_reply>'
@@ -97,3 +99,61 @@ def answer_identity(thread_id, question):
 
 def queued_question_answers(instructions):
     return {reply['questionItemId']: reply['answer'] for item in instructions for reply in replies(item['text'])}
+
+
+class AnswerReceiver:
+    """Short-lived local reader shared by the loopback and paired servers.
+
+    An agent can explicitly wait for answers in its current turn when its
+    desktop has no writable owner. Only the exact question revision can wake
+    it. Nothing is enqueued or saved here, and approvals never enter this path.
+    """
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.waiting = {}
+        self.pending = {}
+        self.readers = 0
+
+    def ready(self, identity):
+        with self.lock:
+            return identity in self.waiting
+
+    def wait(self, identities, timeout=8):
+        slot = {}
+        with self.lock:
+            if self.readers >= 8 or len(self.waiting) + len(identities) > 128 or any(i in self.waiting for i in identities):
+                raise ValueError('A reader is already waiting.')
+            self.readers += 1
+            self.waiting.update(dict.fromkeys(identities, slot))
+            try:
+                self.lock.wait_for(lambda: bool(slot), timeout)
+                return dict(slot)
+            finally:
+                self.readers -= 1
+                for identity in identities:
+                    self.waiting.pop(identity, None)
+
+    def deliver(self, identity, reply, timeout=3):
+        with self.lock:
+            slot = self.waiting.get(identity)
+            if slot is None or slot:
+                return False
+            receipt = secrets.token_hex(24)
+            event = self.pending[receipt] = threading.Event()
+            slot.update(reply=reply,receipt=receipt)
+            self.lock.notify_all()
+        try:
+            if not event.wait(timeout):
+                raise TimeoutError('Local reader did not acknowledge the answer.')
+            return True
+        finally:
+            with self.lock:
+                self.pending.pop(receipt,None)
+
+    def acknowledge(self, receipt):
+        with self.lock:
+            event = self.pending.get(receipt)
+            if not event or event.is_set():
+                return False
+            event.set()
+            return True

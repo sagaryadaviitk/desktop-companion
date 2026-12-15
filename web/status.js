@@ -9,6 +9,13 @@ window.CompanionStatus={
   const lid=power.lid_closed===true?'Lid closed':power.lid_closed===false?'Lid open':'';
   return {battery:'Mac '+(percent===null?'—':percent+'%'),percent,lid,tone,charging:charging&&!stale,title:(stale?'Last known: ':'')+source+(percent===null?'':' · '+percent+'%')+(lid?' · '+lid:'')};
  },
+ sleepPolicy(power={}){
+  const policy={off:'Normal idle sleep',always:'Prevent idle sleep at any battery level',cutoff:'Allow idle sleep below 20% on battery'}[power.idle_policy];
+  if(!policy)return '';
+  const lid=power.low_battery_cutoff_percent===0?'Closed-lid mode has no battery cutoff.':
+    power.low_battery_cutoff_percent===20?'Closed-lid mode pauses below 20% on battery.':'';
+  return ['Mac preference · '+policy+'.',lid].filter(Boolean).join(' ');
+ },
  allowance(percent,stale=false){
   const valid=Number.isFinite(percent)&&percent>=0&&percent<=100;
   return {value:valid?percent:null,tone:!valid||stale?'neutral':percent<=10?'danger':percent<=25?'warning':'positive'};

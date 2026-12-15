@@ -12,6 +12,11 @@ def result(stdout="",stderr="",returncode=0):
 
 
 class PowerStateTests(unittest.TestCase):
+    def setUp(self):
+        policy=patch('power.read_idle_policy',return_value='cutoff')
+        policy.start()
+        self.addCleanup(policy.stop)
+
     def reader(self,source="Battery Power",percent=63,lid=False,disabled=False,timeout=1):
         return Mock(side_effect=[
             result(f"Now drawing from '{source}'\n -InternalBattery-0 (id=1)\t{percent}%; discharging; 2:00 remaining present: true\n"),

@@ -144,11 +144,18 @@ class AccessStore:
     def devices(self, include_history=False):
         with self.db() as connection:
             query = "SELECT id,name,created,expires,last_seen,revoked_at FROM sessions"
-            rows = connection.execute(query + (" ORDER BY created DESC LIMIT 100" if include_history else " WHERE (expires=0 OR expires>?) AND revoked_at IS NULL ORDER BY created DESC"),() if include_history else (self.clock(),)).fetchall()
+            now = self.clock()
+            # Bound old records only. Even the oldest active browser must
+            # remain visible and revocable when many short sessions expire.
+            active = " WHERE (expires=0 OR expires>?) AND revoked_at IS NULL"
+            rows = connection.execute(query + active + " ORDER BY created DESC", (now,)).fetchall()
+            if include_history:
+                previous = " WHERE revoked_at IS NOT NULL OR (expires!=0 AND expires<=?)"
+                rows += connection.execute(query + previous + " ORDER BY created DESC LIMIT 100", (now,)).fetchall()
         values = []
         for row in rows:
             value = dict(row)
-            value["status"] = "revoked" if row["revoked_at"] is not None else "expired" if row["expires"] != 0 and row["expires"] <= self.clock() else "active"
+            value["status"] = "revoked" if row["revoked_at"] is not None else "expired" if row["expires"] != 0 and row["expires"] <= now else "active"
             values.append(value)
         return values
 

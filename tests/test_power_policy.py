@@ -32,7 +32,34 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(state=state):
                 self.assertEqual(power.should_keep_awake(state), expected)
 
-    def test_failed_battery_reads_and_foreign_headers_never_request_keep_awake(self):
+    def test_explicit_idle_modes_and_legacy_default(self):
+        for mode,expected in [('always',[True]*5),('cutoff',[True,True,False,False,False]),('off',[False]*5)]:
+            for state,want in zip([{'source':'adapter'},{'source':'battery','battery_percent':20},
+                                    {'source':'battery','battery_percent':19},{'source':'battery','battery_percent':0},
+                                    {'source':'unknown'}],expected):
+                self.assertEqual(power.should_keep_awake({**state,'idle_policy':mode}),want,(state,mode))
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'policy'
+            with patch.object(power,'IDLE_POLICY',path):
+                self.assertEqual(power.read_idle_policy(),'cutoff')
+                for value in ['always','off','cutoff','other','always extra']:
+                    path.write_text(value)
+                    self.assertEqual(power.read_battery_state(Mock(side_effect=OSError()))['idle_policy'],
+                                     value if value in ('always','off') else 'cutoff')
+
+    def test_policy_changes_start_and_release_only_the_idle_guard(self):
+        with patch('service.write_runtime'),patch('service.stop_children') as stop,patch('service.start_awake') as start:
+            start.return_value.poll.return_value=None
+            children={}
+            budget=service.RecoveryBudget()
+            for mode,count in [('always',1),('cutoff',0),('always',1),('off',0)]:
+                service.recover_awake(children,0,10,budget,{'source':'battery','battery_percent':5,'idle_policy':mode})
+                self.assertEqual(len(children),count)
+            self.assertEqual(start.call_count,2)
+            self.assertEqual(stop.call_count,2)
+
+    @patch('power.read_idle_policy',return_value='cutoff')
+    def test_failed_battery_reads_and_foreign_headers_release_guard_with_cutoff(self,policy):
         for failure in [OSError("unavailable"), subprocess.TimeoutExpired("pmset", 3)]:
             state = power.read_battery_state(Mock(side_effect=failure))
             self.assertFalse(power.should_keep_awake(state))
@@ -103,6 +130,8 @@ class PolicyTests(unittest.TestCase):
             root_owned = Mock(st_uid=0, st_mode=metadata.st_mode)
             with patch.object(Path, 'lstat', return_value=root_owned):
                 self.assertEqual(power.managed_cutoff(path, now=130), 20)
+                path.write_text('100 1 always')
+                self.assertEqual(power.managed_cutoff(path,now=130),0)
                 for now in [99, 146]:
                     self.assertIsNone(power.managed_cutoff(path, now=now))
                 for contents in ['100 2', 'not a heartbeat', '100 1 extra']:
@@ -134,6 +163,12 @@ class HelperTests(unittest.TestCase):
                     expected = power.should_keep_awake({'source': source, 'battery_percent': int(percent) if percent.isdigit() else None})
                     self.assertEqual(result.stdout.strip(), '1' if expected else '0')
 
+    def test_always_mode_keeps_lid_override_even_with_unknown_battery(self):
+        for source,percent in [('battery','19'),('battery','0'),('unknown',''),('adapter','1')]:
+            result=subprocess.run(['/bin/sh','-s','--','--decide',source,percent,'always'],input=self.script,
+                                  text=True,capture_output=True,check=True,timeout=5)
+            self.assertEqual(result.stdout.strip(),'1')
+
     def test_helper_transitions_low_battery_reconnect_and_read_failure_then_cleans_up(self):
         samples = ["Now drawing from 'Battery Power'\n -InternalBattery-0\t20%; discharging;",
                    "Now drawing from 'Battery Power'\n -InternalBattery-0\t19%; discharging;",
@@ -154,7 +189,7 @@ elif args == ['-g']:
 elif args[:2] == ['-a','disablesleep']:
     state['disabled']=int(args[2]);state['writes'].append(int(args[2]))
 elif args == ['15']:
-    state['heartbeats'].append((root/'heartbeat').read_text().split()[1])
+    state['heartbeats'].append(' '.join((root/'heartbeat').read_text().split()[1:]))
     state['index']+=1
     if state['index']>=len(state['samples']):code=1
 else:raise ValueError(args)
@@ -170,6 +205,14 @@ sys.exit(code)
             self.assertEqual(state['writes'], [1, 0, 1, 0, 0])
             self.assertFalse((root / 'heartbeat').exists())
             self.assertFalse(list(root.glob('heartbeat.*')))
+            state.update(index=0,disabled=0,writes=[],heartbeats=[])
+            (root/'state').write_text(json.dumps(state))
+            result=subprocess.run(['/bin/sh','-s','--','--always'],input=script,text=True,capture_output=True,timeout=15)
+            self.assertEqual(result.returncode,1,result.stderr)
+            state=json.loads((root/'state').read_text())
+            self.assertEqual(state['heartbeats'],['1 always']*4)
+            self.assertEqual(state['writes'],[1,0])
+            self.assertFalse((root/'heartbeat').exists())
 
 
 if __name__ == '__main__':
