@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Applying a change to closed-lid mode now waits for the previous macOS helper to finish shutting down before loading its replacement.
+
 - Unattended mode adds **Prevent Mac sleep** and an optional 20% cutoff for idle and closed-lid sleep. The original cutoff stays enabled on existing installations until changed. Rebuild the native app, restart the supervisor once and apply settings on the Mac. With the cutoff disabled, the battery can drain completely.
 
 - The mobile composer shows Steer during active work and explains when live steering is unavailable. Live actions check chat metadata without rendering a second transcript.

@@ -55,6 +55,37 @@ print("Native chat navigation checks passed")
             result=subprocess.run([str(binary)],check=True,capture_output=True,text=True,timeout=10)
             self.assertIn('Native chat navigation checks passed',result.stdout)
 
+    def check_power_helper_shutdown(self, command):
+        # Only exercise the shutdown portion with shell fakes. No host writes.
+        prefix=command.split('/usr/bin/pmset -a disablesleep 0',1)[0]
+        self.assertNotIn('/bin/rm',prefix)
+        self.assertNotIn('bootstrap',prefix)
+        prefix=prefix.replace('/bin/launchctl','fake_launchctl').replace('/bin/sleep','fake_sleep')
+        fixture="""
+fake_launchctl() {
+    case "$1" in
+        print) [ "$remaining" -gt 0 ] ;;
+        bootout) echo bootout; stopping=1 ;;
+        *) exit 88 ;;
+    esac
+}
+fake_sleep() {
+    [ "$stopping" = 1 ] && [ "$1" = 1 ] || exit 89
+    remaining=$((remaining-1))
+}
+stopping=0
+"""
+        for delay in [0,13,100]:
+            with self.subTest(delay=delay):
+                script=fixture+f'remaining={delay}\n'+prefix+'echo "apply $remaining"\n'
+                result=subprocess.run(['/bin/sh'],input=script,text=True,capture_output=True,timeout=3)
+                if delay==100:
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertEqual(result.stdout.strip(),'bootout')
+                else:
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertEqual(result.stdout.splitlines(),(['bootout'] if delay else [])+['apply 0'])
+
     def test_timeout_defaults_validation_readback_and_stale_health(self):
         source=Path(__file__).resolve().parents[1]/'native'/'ControlPolicies.swift'
         with tempfile.TemporaryDirectory() as temp:
@@ -134,4 +165,6 @@ print("Native policy checks passed")
             self.assertIn('/bin/launchctl bootout system/me.sagaryadav.desktop-companion.power', remove)
             self.assertIn('/usr/bin/pmset -a disablesleep 0', remove)
             self.assertIn('/bin/rm -f /Library/PrivilegedHelperTools/', remove)
+            for command in (install,remove,always):
+                self.check_power_helper_shutdown(command)
             self.assertNotIn('/bin/launchctl bootstrap', remove)

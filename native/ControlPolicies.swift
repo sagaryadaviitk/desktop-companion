@@ -130,6 +130,7 @@ for attempt in 1 2 3 4 5; do
     /bin/sleep 1
 done
 test -f /var/run/\(label).status
+/bin/launchctl print system/\(label) >/dev/null
 """
         let disable = "/bin/rm -f \(helper) \(plist)"
         let install = """
@@ -137,6 +138,14 @@ set -eu
 # Replace the legacy permanent override with the managed policy.
 if /bin/launchctl print system/\(label) >/dev/null 2>&1; then
     /bin/launchctl bootout system/\(label)
+    # bootout returns before the old helper finishes its EXIT cleanup.
+    # Wait beyond its 20 second launchd ExitTimeOut before replacing files.
+    waited=0
+    while /bin/launchctl print system/\(label) >/dev/null 2>&1; do
+        if [ "$waited" -ge 25 ]; then exit 1; fi
+        /bin/sleep 1
+        waited=$((waited+1))
+    done
 fi
 /usr/bin/pmset -a disablesleep 0
 /bin/rm -f /var/run/\(label).status
