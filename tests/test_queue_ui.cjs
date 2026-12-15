@@ -86,12 +86,12 @@ test('a lost archive response checks the original request without sending anothe
  assert.deepEqual(f.calls.map(call=>[call.command_id,call.check_only]),[['archive-id',false],['archive-id',true],['archive-id',true]]);
 });
 function queueFixture(){
- let latest,steered;
+ let latest,sent;
  const doc=document(),calls=[],results=[];let refreshes=0,fail=false;const item={id:'queue-1',revision:'a'.repeat(64),text:'Original',editable_text:'Original',can_steer:true,can_edit:true,can_delete:true,attachment_count:1,photos:[{id:'photo-1',name:'Screenshot',url:'/api/photos/photo-1'}]};
  const data={id:'chat-1',control:{live:{queue_steer:true,execution:{turn_id:'turn-1'}}},pending_instructions:[item]},context={window:{},document:doc,crypto:{randomUUID:()=>`request-${calls.length+1}`}};
  vm.runInNewContext(fs.readFileSync(__dirname+'/../web/queue.js','utf8'),context);
- const ui=context.window.CompanionQueue.install({document:doc,formatTime:String,getChat:()=>latest||data,isConnected:()=>true,request:async(path,payload)=>{calls.push({path,payload});if(fail)throw Error('Acknowledgement lost');return {state:path.endsWith('edit')?'updated':'deleted',message:'Saved'};},steer:async(item,chat,turnId)=>{steered={item,chat,turnId};if(fail)throw Error('Connection refused');},refresh:async()=>refreshes++,onResult:(...args)=>results.push(args)});
- const rendered=ui.render(data);return {ui,doc,calls,results,data,item,rendered,setChat:chat=>latest=chat,steered:()=>steered,setFail:value=>fail=value,refreshes:()=>refreshes};
+ const ui=context.window.CompanionQueue.install({document:doc,formatTime:String,getChat:()=>latest||data,isConnected:()=>true,request:async(path,payload)=>{calls.push({path,payload});if(fail)throw Error('Acknowledgement lost');return {state:path.endsWith('edit')?'updated':'deleted',message:'Saved'};},send:async(item,chat)=>{sent={item,chat};if(fail)throw Error('Connection refused');},refresh:async()=>refreshes++,onResult:(...args)=>results.push(args)});
+ const rendered=ui.render(data);return {ui,doc,calls,results,data,item,rendered,setChat:chat=>latest=chat,sent:()=>sent,setFail:value=>fail=value,refreshes:()=>refreshes};
 }
 test('a queued row shows the time recorded by the Mac',()=>{
  const f=queueFixture();
@@ -118,7 +118,7 @@ test('a failed edit retains the draft and reuses its request identity on an expl
 const app=fs.readFileSync(__dirname+'/../web/app.js','utf8');
 test('finishing a queue edit rebuilds both row presentations even if a poll saw the edit first',async()=>{
  const setup=app.slice(app.indexOf('queueUI=CompanionQueue.install('),app.indexOf('onResult:showCommandResult});')+'onResult:showCommandResult});'.length);
- const ctx={CompanionQueue:{install:options=>options},CompanionConversation:{messageTime:String},steerQueued(){},showCommandResult(){},
+ const ctx={CompanionQueue:{install:options=>options},CompanionConversation:{messageTime:String},sendQueued(){},showCommandResult(){},
   pendingSignature:'disabled queued row',lastSignature:'disabled receipt',conversationRevision:'already-polled-edit'};
  let refreshed=false;
  ctx.refreshChat=async fresh=>{
@@ -132,7 +132,7 @@ test('finishing a queue edit rebuilds both row presentations even if a poll saw 
 });
 function composerFixture(result){
  const doc=document(),drafts=new Map([['chat-1','My photo message']]),photos=new Map([['chat-1',[{id:'one'},{id:'two'}]]]);doc.getElementById('instruction').value='My photo message';const calls=[];
- const context={el:id=>doc.getElementById(id),selected:'chat-1',selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sendingChats:new Set(),connected:true,csrf:'test',chatRequestVersion:2,CompanionConversation:{pickupAnchor:()=>'',queueKey:()=>'[]'},document:doc,conversationPoll:{wake(){}},photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{calls.push(JSON.parse(options.body));return result(context,doc);}};
+ const context={el:id=>doc.getElementById(id),selected:'chat-1',selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sendingChats:new Set(),connected:true,csrf:'test',chatRequestVersion:2,CompanionConversation:{pickupAnchor:()=>'',queueKey:()=>'[]'},document:doc,conversationPoll:{wake(){}},photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{(context.paths??=[]).push(path);calls.push(JSON.parse(options.body));return result(context,doc);}};
  vm.runInNewContext(app.slice(app.indexOf('el("composer").addEventListener("submit"'),app.indexOf("el('connect-chat').addEventListener")),context);
  return {doc,context,calls,drafts,photos,submit:()=>doc.getElementById('composer').emit('submit')};
 }
@@ -145,7 +145,7 @@ test('uncertain submission keeps its draft and never retries without another use
 });
 function questionFixture(count=1,fail=false){
  const doc=document();doc.getElementById('questions-dialog').open=true;const questions=Array.from({length:count},(_,i)=>({id:'q'+i,revision:'r'+i,title:'Question '+i,options:[],delivery:'unanswered'}));
- const context={document:doc,el:id=>doc.getElementById(id),note:(tag,text,cls)=>{const n=new Element(tag);n.textContent=text;n.className=cls;return n;},selected:'chat',selectedData:{questions,control:{available:true,live:{}}},renderApprovals(){},connected:true,authVersion:0,csrf:'test',chatRequestVersion:0,questionSignature:'',questionDrafts:new Map(),questionBusy:new Set(),questionErrors:new Map(),queueSteering:new Set(),queueUI:queueFixture().ui,showCommandResult(){},refreshChat:async()=>{},api:async()=>{if(fail)throw Error('Unconfirmed');return {state:'steered',message:'Accepted'};}};
+ const context={document:doc,el:id=>doc.getElementById(id),note:(tag,text,cls)=>{const n=new Element(tag);n.textContent=text;n.className=cls;return n;},selected:'chat',selectedData:{questions,control:{available:true,live:{}}},renderApprovals(){},connected:true,authVersion:0,csrf:'test',chatRequestVersion:0,questionSignature:'',questionDrafts:new Map(),questionBusy:new Set(),questionErrors:new Map(),showCommandResult(){},refreshChat:async()=>{},api:async()=>{if(fail)throw Error('Unconfirmed');return {state:'steered',message:'Accepted'};}};
  vm.runInNewContext(app.slice(app.indexOf('function renderQuestions(){'),app.indexOf("el('questions-banner').addEventListener")),context);context.renderQuestions();return {context,doc};
 }
 test('accepted final answers close the question panel; remaining questions and errors keep it open',async()=>{
@@ -159,10 +159,35 @@ test('accepted final answers close the question panel; remaining questions and e
  const f=questionFixture();f.context.selectedData.questions=[];f.context.questionSignature='';f.context.renderQuestions();assert.equal(f.doc.getElementById('questions-dialog').open,false);
 });
 
-test('an explicit unchanged retry retains its original request, mode and turn after live state changes',async()=>{
- const f=composerFixture(async()=>{throw Error('Lost response');});f.context.deliveryMode='steer';f.context.selectedData.control.live={steer:true,execution:{turn_id:'original-turn'}};await f.submit();
- f.context.deliveryMode='queue';f.context.selectedData.control.live={send_now:true,execution:{turn_id:'another-turn'}};await f.submit();
- assert.equal(f.calls.length,2);assert.deepEqual(f.calls[1],f.calls[0]);assert.equal(f.calls[1].mode,'steer');assert.equal(f.calls[1].expected_turn_id,'original-turn');
+test('an unconfirmed legacy request only checks the original receipt even if the turn changes',async()=>{
+ const f=composerFixture(async()=>{throw Error('Lost response');});
+ f.context.commandAttempts.set('chat-1',{id:'previous',retrying:true,mode:'steer',turn:'original-turn',message:'My photo message',photos:['one','two']});
+ await f.submit();f.context.selectedData.control.live={send_now:true,execution:{turn_id:'another-turn'}};await f.submit();
+ assert.deepEqual([...f.context.paths],['/api/command/receipt','/api/command/receipt']);
+ assert.deepEqual(f.calls[1],f.calls[0]);assert.equal(f.calls[1].mode,'steer');assert.equal(f.calls[1].expected_turn_id,'original-turn');
+});
+test('a missing legacy receipt keeps the draft and requires a new explicit send',async()=>{
+ const f=composerFixture(async()=>({state:'missing'}));
+ let notice;f.context.showCommandResult=value=>notice=value;
+ f.context.commandAttempts.set('chat-1',{id:'old',retrying:true,mode:'steer',turn:'original-turn',message:'My photo message',photos:['one','two']});
+ await f.submit();
+ assert.deepEqual([...f.context.paths],['/api/command/receipt']);
+ assert.match(notice,/Check your Mac/);assert.equal(f.context.commandAttempts.size,0);
+ assert.equal(f.doc.getElementById('instruction').value,'My photo message');assert.equal(f.photos.get('chat-1').length,2);
+ await f.submit();assert.equal(f.context.paths[1],'/api/command');assert.notEqual(f.calls[1].command_id,'old');
+ assert.equal(f.calls[1].mode,'auto');assert.ok(!('expected_turn_id' in f.calls[1]));
+});
+test('idle Send now only submits the displayed queue revision to the send endpoint',async()=>{
+ const calls=[],ctx={authVersion:1,selected:'chat-1',csrf:'fake',deliveryReceipts:{begin(){},settle(){}},
+  renderMessages(){},showCommandResult(){},api:async(path,options)=>{calls.push([path,JSON.parse(options.body)]);return {state:'sent'};}};
+ vm.runInNewContext(app.slice(app.indexOf('async function sendQueued('),app.indexOf('queueUI=CompanionQueue.install(')),ctx);
+ await ctx.sendQueued({id:'entry',revision:'revision',text:'Draft'},{id:'chat-1'});
+ assert.deepEqual(calls,[['/api/queue/send',{thread_id:'chat-1',queue_id:'entry',revision:'revision',expected_turn_id:null}]]);
+});
+test('new messages use automatic delivery even if the desktop advertises steering',async()=>{
+ const f=composerFixture(async()=>({state:'queued'}));
+ f.context.selectedData.control.live={steer:true,execution:{turn_id:'active'}};
+ await f.submit();assert.equal(f.calls[0].mode,'auto');assert.ok(!('expected_turn_id' in f.calls[0]));
 });
 
 test('photo-only queued captions can be saved without losing their photos',async()=>{
@@ -170,12 +195,12 @@ test('photo-only queued captions can be saved without losing their photos',async
  f.doc.getElementById('queue-message').value='';await f.doc.getElementById('queue-form').emit('submit');
  assert.equal(f.calls.length,1);assert.equal(f.calls[0].payload.message,'');assert.equal(f.calls[0].payload.queue_id,'queue-1');
 });
-test('a known rejected Steer gets a fresh explicit attempt against the refreshed turn',async()=>{
+test('a known rejection gets a fresh identity on explicit resubmission',async()=>{
  let count=0,fail=true;
- const f=composerFixture(async()=>{if(fail)throw Object.assign(Error('No message submitted'),{status:409,result:{state:'rejected',retryable:true}});return {state:'steered'};});
- f.context.crypto.randomUUID=()=>`new-request-${++count}`;f.context.deliveryMode='steer';f.context.selectedData.control.live={steer:true,execution:{turn_id:'old-turn'}};
+ const f=composerFixture(async()=>{if(fail)throw Object.assign(Error('No message submitted'),{status:409,result:{state:'rejected',retryable:true}});return {state:'queued'};});
+ f.context.crypto.randomUUID=()=>`new-request-${++count}`;f.context.selectedData.control.live={steer:true,execution:{turn_id:'old-turn'}};
  await f.submit();assert.equal(f.context.commandAttempts.size,0);fail=false;f.context.selectedData.control.live.execution.turn_id='new-turn';await f.submit();
- assert.equal(f.calls[1].expected_turn_id,'new-turn');assert.notEqual(f.calls[0].command_id,f.calls[1].command_id);
+ assert.equal(f.calls[1].mode,'auto');assert.notEqual(f.calls[0].command_id,f.calls[1].command_id);
 });
 test('a read-only viewer never enables restored queue mutations',async()=>{
  const f=queueFixture();f.data.control.available=false;const rendered=f.ui.render(f.data);
@@ -216,12 +241,19 @@ test('a waiting bubble keeps its photo and offers the same edit control as the q
  assert.equal(f.calls.length,0);
 });
 
-test('a queued action stays bound to the displayed turn even if the Mac advances or becomes idle',async()=>{
- for(const live of [{queue_steer:true,execution:{turn_id:'turn-1'}},{queue_steer:true,execution:{turn_id:'next-turn'}},{send_now:true},{}]){
+test('working chats only offer Edit and Delete even with live access',()=>{
+ const f=queueFixture();
+ for(const row of [f.rendered,f.ui.waitingMessage(f.item,f.data,'Waiting')]){
+  assert.deepEqual(walk(row).map(n=>n.dataset.action).filter(Boolean),['edit','delete']);
+ }
+});
+test('Send now requires the displayed chat to still be idle',async()=>{
+ for(const live of [{queue_steer:true,execution:{turn_id:'turn-1'}},{send_now:true},{}]){
   const f=queueFixture(),current={...f.data,control:{available:true,live}};
+  const idle=f.ui.render({...f.data,control:{live:{send_now:true}}});
   f.setChat(current);
-  await walk(f.rendered).find(n=>n.dataset.action==='steer').emit('click');
-  assert.equal(f.steered()?.turnId,live.execution?.turn_id==='turn-1'?'turn-1':undefined);
+  await walk(idle).find(n=>n.dataset.action==='send').emit('click');
+  assert.equal(f.sent()?.item,live.send_now?f.item:undefined);
   assert.equal(f.refreshes(),1);
  }
 });
@@ -236,21 +268,14 @@ test('recorded activity after a refused connection exposes Edit and Delete but d
  }
 });
 
-test('a queued question offers live steering only for its confirmed turn',async()=>{
+test('a queued question displays delivery status without offering another send or steer',()=>{
  const f=questionFixture(),ctx=f.context,chat=ctx.selectedData;
- chat.id='chat';chat.last_recorded_turn={status:'inProgress',turn_id:'turn-1'};
- chat.control.live={stage:'listener_refused'};
- const item={id:'queued-answer',revision:'rev',can_steer:true};
- Object.assign(chat.questions[0],{delivery:'queued',queued_message:item});
- const calls=[];ctx.steerQueued=async(...args)=>{calls.push(args);};
+ chat.control.live={queue_steer:true,execution:{turn_id:'turn-1'}};
+ Object.assign(chat.questions[0],{delivery:'queued',queued_message:{id:'queued-answer',revision:'rev',can_steer:true}});
  ctx.renderQuestions();
- assert.ok(!walk(f.doc.getElementById('question-cards')).some(node=>node.textContent.includes('Steer')));
- chat.control.live={queue_steer:true,execution:{turn_id:'turn-1'}};ctx.questionSignature='';ctx.renderQuestions();
- const button=walk(f.doc.getElementById('question-cards')).find(node=>node.textContent==='Steer now');
- assert.ok(button);
- chat.control.live.execution.turn_id='next-turn';await button.emit('click');assert.equal(calls.length,0);
- chat.control.live.execution.turn_id='turn-1';await Promise.all([button.emit('click'),button.emit('click')]);
- assert.deepEqual(calls,[[item,chat,'turn-1']]);
+ const nodes=walk(f.doc.getElementById('question-cards'));
+ assert.ok(nodes.some(n=>n.textContent==='Your reply is queued.'));
+ assert.ok(!nodes.some(n=>/Steer|Send reply/.test(n.textContent)));
 });
 
 test('a chat waiting for acknowledgement leaves another chat able to send',async()=>{

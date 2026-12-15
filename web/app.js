@@ -31,7 +31,6 @@ const workingChat=chat=>['working','recordedWorking'].includes(executionStatus(c
 const questionDrafts=new Map(),questionBusy=new Set();
 const questionErrors=new Map();
 let questionSignature='';
-const queueSteering=new Set();
 const photoDrafts=CompanionConversation.draftMap('photos'),photoUploads=new Map();
 let resultTimer=null;
 let desktopOpenRequest=null;
@@ -99,7 +98,7 @@ function lockScreen(){
   inboxView="recent";homeSignature="";deliveryMode="queue";readAcknowledgements.clear();modelAttempts.clear();
   displayedRevision=null;readRequests.clear();refreshPromise=null;cancelAnimationFrame(readFrame);el('pull-refresh').hidden=true;
   catalogRevision='';conversationRevision='';catalogLimit=40;
-  photoDrafts.clear();photoUploads.clear();queueSteering.clear();clearTimeout(resultTimer);renderPhotoDrafts();questionDrafts.clear();questionBusy.clear();questionErrors.clear();questionSignature='';el('questions-banner').hidden=true;el('question-cards').replaceChildren();
+  photoDrafts.clear();photoUploads.clear();clearTimeout(resultTimer);renderPhotoDrafts();questionDrafts.clear();questionBusy.clear();questionErrors.clear();questionSignature='';el('questions-banner').hidden=true;el('question-cards').replaceChildren();
   for(const id of ['usage-dialog','model-dialog','phone-dialog','photo-storage-dialog','questions-dialog','host-dialog','new-chat-dialog','account-dialog','chat-actions-dialog','system-dialog'])if(el(id).open)el(id).close();
   newChatFlow?.reset();newChatDrafts.clear();el('new-chat').disabled=true;
   if(el('archive-dialog').open)el('archive-dialog').close();
@@ -141,27 +140,22 @@ function updateComposer(){
     for(const button of document.querySelectorAll('.queue-action'))button.disabled=true;
   }
   el('queue-save').disabled=!available||!connected||Boolean(queueUI?.isBusy());
-  const live=selectedData?.control?.live||{},canSteer=live.steer===true,canSend=live.send_now===true;
+  const live=selectedData?.control?.live||{},canSend=live.send_now===true;
   const refused=live.stage==='listener_refused';
   if(selectedData)input.placeholder=!available?'Draft a message…':'Message or paste a photo…';
-  const active=Boolean(available&&(canSteer||workingChat(selectedData)));
-  document.querySelector('.composer-area').classList.toggle('active-turn',active||deliveryMode==='steer');
-  if(deliveryMode!=='steer'){
-    deliveryMode=canSend?'send':selectedData?.control.queue_and_open&&!active&&!canSteer?'queue_and_open':'queue';
-  }
-  const chooseQueue=deliveryMode==='send'&&!canSend||deliveryMode==='steer'&&!canSteer;
+  const active=Boolean(available&&!canSend&&workingChat(selectedData));
+  deliveryMode=canSend?'send':selectedData?.control?.queue_and_open&&!active?'queue_and_open':'queue';
   const retrying=Boolean(commandAttempts.get(selected)?.retrying);
-  el("send").disabled=!available||!connected||chooseQueue&&!retrying||sending||uploading>0||!retrying&&!input.value.trim()&&!photoCount||deliveryMode==='steer'&&!canSteer&&!retrying;
-  const label=retrying?'Check previous send':deliveryMode==='steer'?'Steer active turn':deliveryMode==='send'?'Send message':deliveryMode==='queue_and_open'?'Send via Mac queue':'Queue follow-up';
+  el("send").disabled=!available||!connected||sending||uploading>0||!retrying&&!input.value.trim()&&!photoCount;
+  const label=retrying?'Check previous send':deliveryMode==='send'?'Send message':deliveryMode==='queue_and_open'?'Send via Mac queue':'Queue follow-up';
   el("send").setAttribute("aria-label",sending?'Sending…':label);el('send').querySelector('.send-label').textContent=label;
-  el('mode-steer').disabled=!canSteer||!connected||sending;el('mode-steer').title=canSteer?'Send to the active turn':live.steer_reason||live.reason||'Live steering needs a shared desktop connection.';
-  el('mode-queue').disabled=sending;
-  el('mode-queue').textContent=canSend||deliveryMode==='queue_and_open'?'Send':'Queue';
-  el('mode-steer').hidden=!active&&deliveryMode!=='steer';
-  el('mode-steer').parentElement.hidden=el('mode-steer').hidden;
-  for(const mode of ['queue','steer'])el('mode-'+mode).setAttribute('aria-pressed',String(mode==='queue'?deliveryMode!=='steer':deliveryMode==='steer'));
-  el('control-status').classList.toggle('desktop-unavailable',(refused||active&&!canSteer)&&available&&connected);
-  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Sync with Mac to send now, or choose Queue.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':active&&!canSteer?'Steer needs a live turn. Queue waits until this turn ends.':deliveryMode==='queue_and_open'?'':refused?'Messages stay queued until the Mac picks them up.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
+  const status=el('control-status');
+  status.classList.toggle('desktop-unavailable',(refused||active)&&available&&connected);
+  if(selectedData)status.textContent=!connected?'You can keep drafting. Reconnect to send your message.':
+    !available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):
+    retrying?'Check the previous request before sending a new message.':
+    active?'Follow-ups wait until the current reply finishes.':
+    deliveryMode==='queue_and_open'?'':canSend?'Send a new message to this desktop chat.':'Messages stay queued until the Mac picks them up.';
   el('connect-chat').hidden=!available||!connected||live.connected===true||live.model_selection===true;
   el('connect-chat').disabled=connectingChat||sending;
   el('connect-chat').textContent=connectingChat?'Syncing with Mac…':'Sync with Mac';
@@ -444,24 +438,25 @@ function renderModelDialog(){
   if(!choice.value&&models.length)choice.value=models[0].id;
   const available=Boolean(live.model_selection&&connected&&!selectedData?.archived&&models.length);
   choice.disabled=!available;el('effort-choice').disabled=!available;el('model-apply').disabled=!available||modelSaving;
-  el('live-control-help').textContent=!models.length?'Loading the models available to your account…':available?'Model changes are connected to this desktop chat. '+(live.steer?'Steer can send a correction to its active turn.':'Steer becomes available when the chat is running.'):(live.model_reason||live.reason||'Live model changes need the shared desktop connection.')+' The model shown is the saved selection; this dialog cannot change it while disconnected.';
+  el('live-control-help').textContent=!models.length?'Loading the models available to your account…':available?'Model changes apply to subsequent turns in this desktop chat.':(live.model_reason||live.reason||'Live model changes need the shared desktop connection.')+' The model shown is the saved selection; this dialog cannot change it while disconnected.';
   renderEfforts();
 }
 
-async function steerQueued(instruction,data,expectedTurnId){
-  if(!connected||queueSteering.has(instruction.id))return;
-  const target=data.id,version=authVersion;queueSteering.add(instruction.id);renderQuestions();
-  try{
-    const result=await api(expectedTurnId===null?'/api/queue/send':'/api/queue/steer',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:target,queue_id:instruction.id,revision:instruction.revision,expected_turn_id:expectedTurnId})});
-    if(version===authVersion){deliveryReceipts.begin(target,'queue:'+instruction.id,instruction.text,instruction.photos||[]);deliveryReceipts.settle(target,'queue:'+instruction.id,result);if(target===selected){renderMessages();showCommandResult(result.message,true);}}
-    return result;
-  }finally{queueSteering.delete(instruction.id);pendingSignature='';questionSignature='';}
+async function sendQueued(instruction,data){
+  const target=data.id,version=authVersion;
+  const result=await api('/api/queue/send',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:target,queue_id:instruction.id,revision:instruction.revision,expected_turn_id:null})});
+  if(version===authVersion){
+    deliveryReceipts.begin(target,'queue:'+instruction.id,instruction.text,instruction.photos||[]);
+    deliveryReceipts.settle(target,'queue:'+instruction.id,result);
+    if(target===selected){renderMessages();showCommandResult(result.message,true);}
+  }
+  return result;
 }
 
 queueUI=CompanionQueue.install({formatTime:CompanionConversation.messageTime,getChat:()=>selectedData,isConnected:()=>Boolean(connected&&selectedData?.control?.available),
  request:(path,payload)=>api(path,{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)}),
  onDeleted:(thread,id)=>deliveryReceipts.withdrawn(thread,id),
- steer:steerQueued,refresh:async()=>{
+ send:sendQueued,refresh:async()=>{
   // A poll can render the edited row while its acknowledgement is still in flight.
   pendingSignature='';lastSignature='';conversationRevision='';
   await refreshChat(true);
@@ -552,8 +547,7 @@ function renderQuestions(){
   banner.dataset.state=questions.some(q=>q.delivery==='unknown')?'warning':'normal';
   if(!el('questions-dialog').open)return;
   const available=Boolean(connected&&selectedData?.control?.available&&!selectedData.archived);
-  const offer=queueUI.promotion(selectedData),chat=selectedData;
-  const signature=JSON.stringify([selected,questions,available,offer,[...queueSteering],[...questionBusy],[...questionErrors]]);
+  const signature=JSON.stringify([selected,questions,available,[...questionBusy],[...questionErrors]]);
   if(signature===questionSignature)return;questionSignature=signature;
   const panel=el('question-cards'),position=el('questions-dialog').scrollTop;
   // Keep the user's input node and selection intact when a five-second poll changes nothing.
@@ -608,16 +602,6 @@ function renderQuestions(){
     });
     if(!submitted)form.append(label,textarea,submit);
     form.append(feedback);
-    if(question.delivery==='queued'&&question.queued_message?.can_steer&&offer?.turnId){
-      const instruction=question.queued_message,button=note('button',queueSteering.has(instruction.id)?'Checking Mac…':offer.label,'quiet-button');
-      button.type='button';button.disabled=!available||queueSteering.has(instruction.id);
-      button.addEventListener('click',async()=>{
-        if(button.disabled||selectedData?.id!==chat.id||queueUI.promotion(selectedData)?.turnId!==offer.turnId)return;
-        button.disabled=true;questionErrors.delete(key);
-        try{await steerQueued(instruction,chat,offer.turnId);}catch(error){questionErrors.set(key,error.message);renderQuestions();}
-        finally{if(selected===chat.id){await refreshChat();renderQuestions();}}
-      });form.append(button);
-    }
     card.append(form);panel.append(card);update();
   }
   el('questions-dialog').scrollTop=position;
@@ -770,7 +754,7 @@ function renderPanels(data){
   for(const plan of data.plans||[]){details.append(text('h4','Saved plan'));const body=document.createElement('div');ChatMarkdown.render(body,plan.text);details.append(body);}
   details.append(text('h4','Questions for you'),text('p','Assistant questions include the same saved choices and a free-text answer. Replies use the desktop question format and go directly to a connected active chat. When live controls are disconnected, a reply is explicitly queued. An acknowledged answer clears its question. Queued and unconfirmed replies show delivery status. Live approvals have a separate Review panel. Secure macOS dialogs and sign-ins require your Mac.','panel-help'));
   details.append(text("h4","Your drafts and privacy"),text("p","This tab restores saved message text and uploaded photo selections when you reload. Signing out clears these drafts. Unsubmitted question and approval answers may need to be entered again after a reload.","panel-help"));
-  details.append(text('h4','Live controls'),text('p',data.control?.live?.model_selection?'The shared desktop connection can change this chat’s model for subsequent turns. Steer is available while an accepted active turn is running.':data.control?.live?.reason||'The shared desktop control connection is unavailable.','panel-help'));
+  details.append(text('h4','Live controls'),text('p',data.control?.live?.model_selection?'The shared desktop connection can change this chat’s model for subsequent turns.':data.control?.live?.reason||'The shared desktop control connection is unavailable.','panel-help'));
   details.append(text('h4','Desktop apps while locked'),text('p',currentStatus?.computer_use?.state==='blocked'?'The last native Chrome test could not unlock the locked Mac, even though Locked Use was installed. Background work and direct message delivery are separate. Tap Mac battery above for the check details.':'Tap Mac battery above to see the last locked-screen desktop-app check.','panel-help'));
   details.append(text("h4","Continue in the desktop app"),text("p","Use the desktop app to attach other file types, manage worktrees, or work in chats hosted elsewhere.","panel-help"));
   if(previous.length){
@@ -828,7 +812,7 @@ function renderMessages(preservePosition=false){
   const working=CompanionConversation.working(selectedData?.control?.live?.execution,connected);
   const waiting=selectedData?.waitingForPickup||[];
   const signature=JSON.stringify([messages,selectedData?.responses,nextBefore,loadingEarlier,receipts,waiting,working,
-    waiting.length&&[connected,selectedData.control.available,queueUI.promotion(selectedData)],
+    waiting.length&&[connected,selectedData.control.available,queueUI.canSendNow(selectedData)],
     selectedData?.control?.live?.execution?.approval_count]);
   if(signature===lastSignature)return;
   const panel=el("messages"),nearBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
@@ -992,8 +976,7 @@ async function readCurrentChat() {
     const latest=Math.max(data.updated_at||0,...timestamps);
     el("activity").textContent=`${sync} · ${status} · ${shortTime(latest)}`;
     const available=data.control.available;
-    el("control-status").textContent=available?(deliveryMode==='steer'?(data.control.live?.steer?'Send a correction to the active turn.':data.control.live?.reason||'Steering is unavailable. Choose Queue to send later.'):'Follow-ups wait in this chat’s desktop queue.'):data.control.reason;
-    const signature=JSON.stringify([queue.queued,available,queueUI.promotion(data),data.queue_recovery,[...queueSteering]]);
+    const signature=JSON.stringify([queue.queued,available,queueUI.canSendNow(data),data.queue_recovery]);
     if(signature!==pendingSignature){pendingSignature=signature;el("pending").replaceChildren();
       const queued=queueUI.render(data,queue.queued);if(queued)el('pending').append(queued);
       for(const item of data.queue_recovery||[])if(!item.confirmed)el('pending').append(recoveryCard(data,item));
@@ -1099,7 +1082,6 @@ el('mark-all-read').addEventListener('click',async()=>{
   catch(error){if(version===authVersion)el('inbox-message').textContent=error.message;}
   finally{markingAll=false;renderHome();}
 });
-for(const mode of ['queue','steer'])el('mode-'+mode).addEventListener('click',()=>{if(mode==='steer'&&!selectedData?.control?.live?.steer)return;deliveryMode=mode;el('control-status').textContent=mode==='steer'?'Send a correction to the active turn.':'Follow-ups wait in this chat’s desktop queue.';el('command-result').textContent='';updateComposer();});
 el('model-trigger').addEventListener('click',()=>{el('model-choice').replaceChildren();el('effort-choice').replaceChildren();el('model-result').textContent='';renderModelDialog();el('model-dialog').showModal();});
 el('model-close').addEventListener('click',()=>el('model-dialog').close());el('model-choice').addEventListener('change',()=>renderEfforts(true));
 el('model-form').addEventListener('submit',async event=>{
@@ -1206,27 +1188,31 @@ el("composer").addEventListener("submit",async event=>{
   const draftPhotos=(photoDrafts.get(selected)||[]).map(photo=>photo.id);
   const prior=commandAttempts.get(selected);
   if((!prior?.retrying&&!message&&!draftPhotos.length)||sendingChats.has(selected)||photoUploads.get(selected)||!connected||!selectedData?.control.available)return;
-  const turn=selectedData?.control.live?.execution||selectedData?.last_recorded_turn;
   const target=selected,version=authVersion,original=el("instruction").value;
   let attempt=prior;
-  if(!attempt||!attempt.retrying&&(attempt.message!==message||JSON.stringify(attempt.photos)!==JSON.stringify(draftPhotos))){
-    attempt={message,mode:deliveryMode==='steer'?'steer':'auto',pickup:deliveryMode==='queue_and_open',photos:draftPhotos,turn:turn?.turn_id,id:crypto.randomUUID()};
+  if(!attempt||!attempt.retrying&&(attempt.mode!=='auto'||attempt.message!==message||JSON.stringify(attempt.photos)!==JSON.stringify(draftPhotos))){
+    attempt={message,mode:'auto',pickup:deliveryMode==='queue_and_open',photos:draftPhotos,id:crypto.randomUUID()};
   }
-  const photos=attempt.photos;
-  const mode=attempt.mode;
-  if(!attempt.retrying&&((mode==='steer'&&!selectedData.control.live?.steer)||(mode==='send'&&!selectedData.control.live?.send_now)))return;
+  const {photos,mode}=attempt;
   commandAttempts.set(target,attempt);
   const checking=Boolean(attempt.retrying);
   const pickup=attempt.pickup??(mode==='queue_and_open');
   deliveryReceipts.begin(target,attempt.id,attempt.message,(photoDrafts.get(target)||[]).filter(photo=>photos.includes(photo.id)),pickup&&!checking?CompanionConversation.queueKey(selectedData):null,pickup?CompanionConversation.pickupAnchor(selectedData):'');
   sendingChats.add(target);renderMessages();jumpLatest();updateComposer();
-  el("command-result").textContent=pickup?'':mode==='steer'?'Sending to the active desktop turn…':mode==='send'?'Starting the next desktop turn…':"Queueing for the selected desktop chat…";
+  el("command-result").textContent=checking?'Checking previous send…':pickup?'':deliveryMode==='send'?'Starting the next desktop turn…':'Queueing for the selected desktop chat…';
   try{
-    const payload={command_id:attempt.id,thread_id:target,message:attempt.message,mode,photos};if(mode==='steer')payload.expected_turn_id=attempt.turn;
+    const payload={command_id:attempt.id,thread_id:target,message:attempt.message,mode,photos};
+    // Older tabs saved the turn as part of the receipt fingerprint.
+    if(checking&&mode==='steer')payload.expected_turn_id=attempt.turn;
     const result=await api(checking?"/api/command/receipt":"/api/command",{method:"POST",headers:{"Content-Type":"application/json","X-Companion-CSRF":csrf},body:JSON.stringify(payload)});
     if(version!==authVersion)return;
     if(checking&&!['sent','steered','queued'].includes(result.state)){
       deliveryReceipts.remove(attempt.id);
+      if(result.state==='missing'&&mode!=='auto'){
+        commandAttempts.delete(target);
+        if(selected===target)showCommandResult('No receipt found. Check your Mac before sending this draft as a new message.');
+        return;
+      }
       if(result.state==='missing'){attempt.retrying=false;commandAttempts.set(target,attempt);}
       if(result.state==='rejected')commandAttempts.delete(target);
       if(selected===target)showCommandResult(result.message||'Delivery is still unconfirmed. Check again before sending.');

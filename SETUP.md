@@ -55,7 +55,7 @@ A clean copy is configured **locally only**; after explicit service installation
 
 ## Shared desktop connection
 
-Keep the normal desktop launch for everyday use. It supports saved history and queued delivery on the tested build. Live Send and Steer require a writable desktop owner. The shared app-server setup below is experimental. The trial restored same-turn steering but broke desktop and browser tools, so it was rolled back. [Compatibility evidence](COMPATIBILITY.md#december-3-standard-desktop-check)
+Keep the normal desktop launch for everyday use. It supports saved history and queued delivery on the tested build. Live Send requires a writable desktop owner. The shared app-server setup below is experimental. The trial restored same-turn steering but broke desktop and browser tools, so it was rolled back. [Compatibility evidence](COMPATIBILITY.md#december-3-standard-desktop-check)
 
 For a controlled test on a compatible ChatGPT build, prepare the private client and start the daemon using the CLI bundled with the selected desktop app. These commands run from the permanent Companion checkout and require Python 3.11 or later.
 
@@ -66,7 +66,7 @@ cli_path=$("$COMPANION_PYTHON" -c 'from configuration import load; print(load().
 "$cli_path" app-server daemon version
 ```
 
-Save active work and quit ChatGPT normally. On the next launch run `/usr/bin/open --env CODEX_APP_SERVER_USE_LOCAL_DAEMON=1 -a /Applications/ChatGPT.app` (adjust the app path if configured elsewhere). This setting applies to that launch. Companion also supplies it when you use **Sync with Mac** with the prepared client and running daemon. Open the intended chat on the Mac. Companion checks the exact chat identity and the server's direct-input capability before offering immediate Send or Steer. Some desktop configurations keep the local chat server on private stdio even with this launch setting. A running daemon alone cannot confirm a chat connection. The daemon uses a private Unix socket. The phone continues to use the existing paired HTTPS gateway. In a disposable chat, verify steering and both desktop and browser tools. If a check fails, quit ChatGPT and return to its normal launch.
+Save active work and quit ChatGPT normally. On the next launch run `/usr/bin/open --env CODEX_APP_SERVER_USE_LOCAL_DAEMON=1 -a /Applications/ChatGPT.app` (adjust the app path if configured elsewhere). This setting applies to that launch. Companion also supplies it when you use **Sync with Mac** with the prepared client and running daemon. Open the intended chat on the Mac. Companion checks the exact chat identity and the server's direct-input capability before offering immediate Send. Some desktop configurations keep the local chat server on private stdio even with this launch setting. A running daemon alone cannot confirm a chat connection. The daemon uses a private Unix socket. The phone continues to use the existing paired HTTPS gateway. In a disposable chat, verify idle Send, queued follow-ups and both desktop and browser tools. If a check fails, quit ChatGPT and return to its normal launch.
 
 ## Background installation and security recovery
 

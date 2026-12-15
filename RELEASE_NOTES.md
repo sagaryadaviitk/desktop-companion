@@ -6,7 +6,7 @@
 
 - Unattended mode adds **Prevent Mac sleep** and an optional 20% cutoff for idle and closed-lid sleep. The original cutoff stays enabled on existing installations until changed. Rebuild the native app, restart the supervisor once and apply settings on the Mac. With the cutoff disabled, the battery can drain completely.
 
-- The mobile composer shows Steer during active work and explains when live steering is unavailable. Live actions check chat metadata without rendering a second transcript.
+- Removed Steer from the mobile composer, queued messages and question replies. The composer now explains that follow-ups wait for the current reply to finish. Live actions check chat metadata without rendering a second transcript.
 - While drafting a queued message, the browser can request one short-lived, empty CLI client. It sends no draft content. A prepared text submission skips CLI startup and still waits for Codex to pick up the queued message.
 
 - During an offline period the supervisor checks for network recovery before relaunching the connector. DNS recovery clears the previous outage’s retry delay. The first missed public check is rechecked after three seconds. Connector logs cannot extend a successful check’s freshness.
@@ -79,7 +79,7 @@ This candidate packages the mobile chat and Mac service fixes for installation o
 
 ## December 2 maintenance history
 
-These entries describe the older build. Current releases omit the mobile Stop action and require confirmed live capability before offering Steer.
+These entries describe the older build. The current mobile interface omits Stop and Steer.
 
 - If the web service restarts and clears the configured phone hostname, the named tunnel now runs its authentication checks again. Previously the phone could keep receiving HTTP 403 while the tunnel still reported connected.
 
