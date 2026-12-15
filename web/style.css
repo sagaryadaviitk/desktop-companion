@@ -390,7 +390,7 @@ select:focus-visible,summary:focus-visible {outline:2px solid #7db796;outline-of
   .sidebar-footer br,.sidebar-footer>span:not(#footer-connection):not(.footer-dot) {display:none}
   .keyboard-open .browse-toolbar {display:none}
 }
-.composer-area:not(.has-draft) .composer-tools,.composer-area:not(.has-draft) .control-status {display:none}
+.composer-area:not(.has-draft):not(.active-turn) .composer-tools,.composer-area:not(.has-draft):not(.active-turn) .control-status {display:none}
 
 #add-photo {flex:none;align-self:center;width:44px;height:44px;border:1px solid var(--border);border-radius:11px;background:var(--panel,#fff);color:var(--accent);font-size:27px;line-height:1;padding:0}
 #add-photo:disabled {opacity:.45}

@@ -26,9 +26,9 @@ from urllib.parse import parse_qs, quote, urlsplit
 from access import AccessStore, COOKIE_NAME, DAY_SECONDS, MAX_SESSION_DAYS, PairingError, RemoteSettings
 from power import cached_power_state
 from inbox import Inbox
-from runtime import AccountMonitor, SharedRuntime, RuntimeUnavailable, RpcRejected
+from runtime import RpcClient, AccountMonitor, SharedRuntime, RuntimeUnavailable, RpcRejected
 from questions import pending_questions, answer_envelope, answer_identity, queued_question_answers, replies as question_replies
-from desktop_runtime import DesktopRuntime,DesktopSnapshotTooLarge,EarlierWorkPending,SendNotDispatched,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
+from desktop_runtime import DesktopRuntime,DesktopSnapshotTooLarge,EarlierWorkPending,SendNotDispatched,submit_queue,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
 from approvals import ApprovalChanged, digest as approval_digest
 from computer_use import computer_use_snapshot
 from read_cache import ReadCache
@@ -407,8 +407,19 @@ class History:
                 'SELECT status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',
                 (thread_id,),
             ).fetchone()
-        if turn and turn['status']=='inProgress':
-            return True
+        return bool(turn and turn['status']=='inProgress') or self.has_queued_input(thread_id)
+
+    def action_context(self, thread_id):
+        # Live controls need only these fields. Never parse a whole transcript
+        # or skip opaque queued items while deciding whether to start a turn.
+        with readonly_db(self.state) as db:
+            row = db.execute('SELECT archived,cwd FROM threads WHERE id=?', (thread_id,)).fetchone()
+        if row is None:
+            raise KeyError(thread_id)
+        return {'archived': bool(row['archived']), 'details': {'folder': redact(row['cwd'] or '')},
+                'pending_instructions': self.has_queued_input(thread_id)}
+
+    def has_queued_input(self, thread_id):
         path = self.home / 'queue_1.sqlite'
         if not path.exists():
             return False
@@ -624,6 +635,10 @@ class Bridge:
         self.runner = runner
         self.queue_supported = False
         self.photos_supported = None
+        self.prepare_lock = threading.Lock()
+        self.standby = None
+        self.next_prepare = 0
+        self.preparing = False
         if self.executable:
             try:
                 result = runner([self.executable, "queue", "--help"], capture_output=True, text=True, timeout=3)
@@ -643,6 +658,58 @@ class Bridge:
     def describe(self, thread_id):
         return self.availability()
 
+    def prepare_queue(self):
+        """Start at most one empty, single-use CLI client. Never load or resume a chat."""
+        if not self.availability()['available']:
+            return False
+        with self.prepare_lock:
+            if self.preparing or self.standby or time.monotonic() < self.next_prepare:
+                return False
+            self.preparing = True
+        try:
+            return self._prepare_client()
+        finally:
+            with self.prepare_lock:
+                self.preparing = False
+                self.next_prepare = time.monotonic() + 10
+
+    def _prepare_client(self):
+        # Keep slow schema and process startup outside the send path and lock.
+        try:
+            if self.photos_supported is None:
+                self.photos_supported = photo_queue_supported(self.executable, self.runner)
+            if not self.photos_supported:
+                return False
+            client = RpcClient([self.executable, 'app-server', '--stdio'], timeout=5)
+        except (OSError, RuntimeUnavailable):
+            return False
+
+        def expire():
+            with self.prepare_lock:
+                if not self.standby or self.standby[0] is not client:
+                    return
+                self.standby = None
+            client.close()
+
+        timer = threading.Timer(60, expire)
+        timer.daemon = True
+        with self.prepare_lock:
+            self.standby = (client, timer)
+            timer.start()
+        return True
+
+    def take_prepared(self):
+        with self.prepare_lock:
+            if not self.standby:
+                return None
+            client, timer = self.standby
+            self.standby = None
+            timer.cancel()
+        if client.process.poll() is not None:
+            client.close()
+            return None
+        return client
+
     def send(self, thread_id, message, photos=None):
         availability = self.availability()
         if not availability["available"]:
@@ -653,6 +720,16 @@ class Bridge:
             if not self.photos_supported:raise ControlError('The installed app-server does not advertise photo queue support. Text queueing remains available.')
             try:return queue_photo_message(thread_id,message,photos,self.executable)
             except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
+        client = self.take_prepared()
+        if client is not None:
+            # Once the RPC starts, even a disconnect can mean the item was saved.
+            # Never retry through the CLI after dispatch.
+            try:
+                return submit_queue(client, thread_id, message, [])
+            except RuntimeUnavailable as error:
+                raise ControlError(str(error), uncertain=True) from error
+            finally:
+                client.close()
         command=[self.executable,"queue","--thread",thread_id,"--message",message]
         try:
             result = self.runner(
@@ -1241,6 +1318,13 @@ class Handler(BaseHTTPRequestHandler):
             client_build=self.headers.get('X-Companion-UI')
             if client_build and client_build!=web_build():
                 return self.reply(409,{'error':'Companion was updated. Reload this tab before sending. Your instruction has not been submitted.','update_required':True})
+            if self.path == '/api/command/prepare':
+                self._invalidate_reads = False
+                if self.read_payload() != {}:
+                    raise ValueError('Preparation takes no message or chat data.')
+                if not self.server.bridge.availability()['available']:
+                    return self.reply(409, {'error':'Queueing is unavailable.'})
+                return self.reply(200, {'prepared': self.server.bridge.prepare_queue()})
             if self.path=='/api/chat/connect':
                 payload=self.read_payload();thread=self.server.history.read_thread(payload['thread_id'])
                 if thread['archived'] or not self.server.new_chat or not self.server.bridge.availability()['available']:
@@ -1550,7 +1634,8 @@ class Handler(BaseHTTPRequestHandler):
         message=message.strip() or 'Photo attached.'
         mode=payload.get('mode','queue')
         if mode not in ('auto','queue','steer','send','queue_and_open'):raise ValueError('Invalid instruction mode.')
-        if mode in ('auto','queue','queue_and_open'):
+        if mode in ('auto','queue','queue_and_open') or (mode=='steer' and hasattr(self.server.runtime,'execution_state')):
+            thread={'id':thread_id}
             archived=self.server.history.is_archived(thread_id)
         else:
             thread=self.server.history.read_thread(thread_id)
@@ -1646,7 +1731,7 @@ def main():
     initialize_remote_origin(settings,ROOT/'.state',load_configuration())
     inbox=Inbox(ROOT/'.state'/'inbox.sqlite')
     account=AccountMonitor()
-    runtime=DesktopRuntime(args.codex_home,history.read_thread,queue_reader=history.queue_item,receipt_reader=history.has_client_receipt,promotions=QueuePromotions(ROOT/'.state'/'promotions.sqlite'),approval_redactor=redact)
+    runtime=DesktopRuntime(args.codex_home,history.action_context,queue_reader=history.queue_item,receipt_reader=history.has_client_receipt,promotions=QueuePromotions(ROOT/'.state'/'promotions.sqlite'),approval_redactor=redact)
     new_chat=NewChat(args.codex_home,PERSONAL_WORKSPACE)
     account.snapshot()
     reads = ReadCache()

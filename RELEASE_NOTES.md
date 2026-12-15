@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The mobile composer shows Steer during active work and explains when live steering is unavailable. Live actions check chat metadata without rendering a second transcript.
+- While drafting a queued message, the browser can request one short-lived, empty CLI client. It sends no draft content. A prepared text submission skips CLI startup and still waits for Codex to pick up the queued message.
+
 - During an offline period the supervisor checks for network recovery before relaunching the connector. DNS recovery clears the previous outage’s retry delay. The first missed public check is rechecked after three seconds. Connector logs cannot extend a successful check’s freshness.
 - The mobile app retries a transient gateway read once within the existing timeout. Going offline disables the chat’s send controls immediately, preserves drafts, and lets pending writes settle without replay.
 - Applying these changes requires one coordinated full service restart for the supervisor and a browser refresh for the web update. Existing pairing and native builds can stay in place. [Update instructions](README.md#after-pulling-an-update)

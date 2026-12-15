@@ -89,15 +89,15 @@ test('changing chat or browser session cancels connection confirmation before an
  const outcome=await ui.waitForConnection({read:async()=>{reads++;current=false;return true;},isConnected:()=>true,isCurrent:()=>current,now:()=>0,sleep:async()=>assert.fail('cancelled wait must not sleep')});
  assert.equal(outcome,'cancelled');assert.equal(reads,1);
 });
-test('composer only shows a delivery selector when Steer is available or needs switching back to Queue',()=>{
+test('composer shows Steer during work even when unavailable and preserves the option to switch back',()=>{
  const source=fs.readFileSync(__dirname+'/../web/app.js','utf8');
  const start=source.indexOf("  el('mode-steer').disabled=");
  const fragment=source.slice(start,source.indexOf("  el('control-status').classList",start));
- for(const [canSteer,canSend,deliveryMode,hidden] of [
+ for(const [canSteer,canSend,deliveryMode,hidden,active=canSteer] of [
   [false,true,'send',true],[false,false,'queue_and_open',true],[false,false,'queue',true],
-  [true,false,'queue',false],[true,false,'steer',false],[false,false,'steer',false]]){
+  [false,false,'queue',false,true],[true,false,'queue',false],[true,false,'steer',false],[false,false,'steer',false]]){
   const group={},nodes={'mode-steer':{parentElement:group,setAttribute(){}},'mode-queue':{setAttribute(){}}};
-  vm.runInNewContext(fragment,{el:id=>nodes[id],canSteer,canSend,deliveryMode,connected:true,sending:false,live:{}});
+  vm.runInNewContext(fragment,{el:id=>nodes[id],active,canSteer,canSend,deliveryMode,connected:true,sending:false,live:{}});
   assert.equal(group.hidden,hidden);
   assert.equal(nodes['mode-steer'].disabled,!canSteer);
   assert.equal(nodes['mode-queue'].disabled,false);
@@ -406,4 +406,21 @@ test('workspace success leaves the selected chat retry visible until chat recove
  ctx.showNotice('');
  assert.equal(nodes.notice.hidden,false);assert.match(nodes['notice-text'].textContent,/Service interrupted/);
  ctx.selected='B';ctx.showNotice('');assert.equal(nodes.notice.hidden,true);
+});
+
+test('a draft prepares only an empty queue client, never its contents or a retry',async()=>{
+ const source=fs.readFileSync(__dirname+'/../web/app.js','utf8'),requests=[];
+ const input={value:'Private draft',addEventListener(_,fn){this.type=fn;}};
+ const ctx={el:()=>input,selected:'chat',drafts:new Map(),updateComposer(){},connected:true,selectedData:{control:{available:true}},
+  deliveryMode:'queue',commandAttempts:new Map(),post:async(...args)=>{requests.push(args);throw Error('optional');}};
+ vm.runInNewContext(source.slice(source.indexOf('let nextQueuePreparation'),source.indexOf('el("instruction").addEventListener("keydown"')),ctx);
+ for(const change of [{connected:false},{connected:true,deliveryMode:'steer'},{deliveryMode:'send'}]){
+  Object.assign(ctx,change);input.type();
+ }
+ ctx.deliveryMode='queue_and_open';ctx.commandAttempts.set('chat',{retrying:true});input.type();
+ ctx.commandAttempts.clear();input.value='  ';input.type();
+ assert.equal(requests.length,0);
+ input.value='Private draft';input.type();input.type();
+ assert.equal(ctx.drafts.get('chat'),input.value);
+ assert.equal(JSON.stringify(requests),'[["/api/command/prepare",{}]]');
 });

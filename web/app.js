@@ -144,8 +144,9 @@ function updateComposer(){
   const live=selectedData?.control?.live||{},canSteer=live.steer===true,canSend=live.send_now===true;
   const refused=live.stage==='listener_refused';
   if(selectedData)input.placeholder=!available?'Draft a message…':'Message or paste a photo…';
+  const active=Boolean(available&&(canSteer||workingChat(selectedData)));
+  document.querySelector('.composer-area').classList.toggle('active-turn',active||deliveryMode==='steer');
   if(deliveryMode!=='steer'){
-    const active=selectedData&&workingChat(selectedData);
     deliveryMode=canSend?'send':selectedData?.control.queue_and_open&&!active&&!canSteer?'queue_and_open':'queue';
   }
   const chooseQueue=deliveryMode==='send'&&!canSend||deliveryMode==='steer'&&!canSteer;
@@ -156,11 +157,11 @@ function updateComposer(){
   el('mode-steer').disabled=!canSteer||!connected||sending;el('mode-steer').title=canSteer?'Send to the active turn':live.steer_reason||live.reason||'Live steering needs a shared desktop connection.';
   el('mode-queue').disabled=sending;
   el('mode-queue').textContent=canSend||deliveryMode==='queue_and_open'?'Send':'Queue';
-  el('mode-steer').hidden=!canSteer&&deliveryMode!=='steer';
+  el('mode-steer').hidden=!active&&deliveryMode!=='steer';
   el('mode-steer').parentElement.hidden=el('mode-steer').hidden;
   for(const mode of ['queue','steer'])el('mode-'+mode).setAttribute('aria-pressed',String(mode==='queue'?deliveryMode!=='steer':deliveryMode==='steer'));
-  el('control-status').classList.toggle('desktop-unavailable',refused&&available&&connected);
-  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Sync with Mac to send now, or choose Queue.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':deliveryMode==='queue_and_open'?'':refused?'Messages stay queued until the Mac picks them up.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
+  el('control-status').classList.toggle('desktop-unavailable',(refused||active&&!canSteer)&&available&&connected);
+  if(selectedData)el('control-status').textContent=!connected?'You can keep drafting. Reconnect to send your message.':!available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):chooseQueue&&!retrying?'Sync with Mac to send now, or choose Queue.':retrying?'Check the previous request before sending a new instruction. This retry keeps its original identity and delivery mode.':active&&!canSteer?'Steer needs a live turn. Queue waits until this turn ends.':deliveryMode==='queue_and_open'?'':refused?'Messages stay queued until the Mac picks them up.':deliveryMode==='steer'?'Send guidance into the active desktop turn.':deliveryMode==='send'?'Send now and start the next turn in this desktop chat.':canSteer?'Wait until the current turn finishes. Choose Steer to redirect it now.':(live.reason||'Follow-ups wait in this chat’s desktop queue.');
   el('connect-chat').hidden=!available||!connected||live.connected===true||live.model_selection===true;
   el('connect-chat').disabled=connectingChat||sending;
   el('connect-chat').textContent=connectingChat?'Syncing with Mac…':'Sync with Mac';
@@ -1108,7 +1109,17 @@ el('model-form').addEventListener('submit',async event=>{
   catch(error){if(version===authVersion)el('model-result').textContent=error.message;}
   finally{modelSaving=false;if(version===authVersion)renderModelDialog();}
 });
-el("instruction").addEventListener("input",()=>{if(selected)drafts.set(selected,el("instruction").value);updateComposer();});
+let nextQueuePreparation=0;
+el("instruction").addEventListener("input",()=>{
+  const text=el("instruction").value;
+  if(selected)drafts.set(selected,text);
+  updateComposer();
+  if(!selected||!connected||!selectedData?.control?.available||!text.trim()||commandAttempts.has(selected))return;
+  if(!['queue','queue_and_open'].includes(deliveryMode)||Date.now()<nextQueuePreparation)return;
+  nextQueuePreparation=Date.now()+30000;
+  // An empty hint only. Send never waits for it or retries a mutation.
+  void post('/api/command/prepare',{}).catch(()=>{});
+});
 el("instruction").addEventListener("keydown",event=>{if(event.key==="Enter"&&(event.metaKey||event.ctrlKey)&&!event.isComposing){event.preventDefault();if(!el("send").disabled)el("composer").requestSubmit();}});
 el("project-filter").addEventListener("change",applyFilter);el("chat-filter").addEventListener("change",applyFilter);
 el("projects-toggle").addEventListener("click",()=>{el("projects").hidden=!el("projects").hidden;if(!el("projects").hidden)void changeCatalog(null);el("projects-toggle").setAttribute("aria-pressed",String(!el("projects").hidden));});

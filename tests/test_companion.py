@@ -73,6 +73,18 @@ class HistoryTests(unittest.TestCase):
         self.assertIsNone(thread['messages'][1]['client_id'])
         self.assertNotIn('NEVER_EXPOSE',json.dumps(thread))
 
+    def test_live_action_metadata_does_not_read_transcripts_or_skip_opaque_queue_items(self):
+        with patch.object(self.history,'read_thread',side_effect=AssertionError('unexpected transcript read')):
+            self.assertEqual(self.history.action_context(CHAT),{'archived':False,'details':{'folder':'/repo/project'},'pending_instructions':False})
+            with self.assertRaises(KeyError):self.history.action_context('unknown')
+            with closing(sqlite3.connect(self.root/'queue_1.sqlite')) as db,db:
+                db.execute('CREATE TABLE queued_items(thread_id TEXT)')
+                db.execute('INSERT INTO queued_items VALUES (?)',(CHAT,))
+            self.assertTrue(self.history.action_context(CHAT)['pending_instructions'])
+            with closing(sqlite3.connect(self.root/'state_5.sqlite')) as db,db:
+                db.execute('UPDATE threads SET archived=1 WHERE id=?',(CHAT,))
+            self.assertTrue(self.history.action_context(CHAT)['archived'])
+
     def test_recent_uses_latest_recorded_action_including_tools_and_queued_input(self):
         with closing(sqlite3.connect(self.root/'state_5.sqlite')) as db, db:
             for identity in ('tool-chat','queued-chat','pinned-chat'):
@@ -318,6 +330,90 @@ class BridgeTests(unittest.TestCase):
             bridge=Bridge(Path(os.environ.get("CODEX_HOME",Path.home()/".codex")),runner=run)
         return bridge,calls
 
+    def prepare(self,bridge,client):
+        client.process.poll.return_value=None
+        with patch('companion.photo_queue_supported',return_value=True),patch('companion.RpcClient',return_value=client) as start:
+            self.assertTrue(bridge.prepare_queue())
+            self.assertFalse(bridge.prepare_queue())
+            start.assert_called_once_with(['/fake/codex','app-server','--stdio'],timeout=5)
+        client.call.assert_not_called()
+
+    def test_prepared_queue_is_empty_single_use_and_checks_content_and_identity(self):
+        bridge,calls=self.bridge()
+        client=Mock()
+        self.prepare(bridge,client)
+        client.call.side_effect=lambda method,p:{'queuedSubmission':{'id':'warm-item','input':p['input'],'clientUserMessageId':p['clientUserMessageId']}}
+        result=bridge.send(CHAT,'Follow up')
+        self.assertEqual((result['state'],result['queue_item_id']),('queued','warm-item'))
+        method,p=client.call.call_args.args
+        self.assertEqual((method,p['threadId'],p['input'][0]['text']),('thread/queue/add',CHAT,'Follow up'))
+        self.assertNotIn('photos',result['message'])
+        client.close.assert_called_once()
+        self.assertEqual(len(calls),1)
+        self.assertEqual(bridge.send(CHAT,'Next')['queue_item_id'],'queue-123')
+        client.call.assert_called_once()
+
+    def test_concurrent_sends_claim_each_prepared_client_only_once(self):
+        bridge,calls=self.bridge()
+        bridge.photos_supported=True
+        client=Mock()
+        client.call.side_effect=lambda method,p:{'queuedSubmission':{'id':'warm-item','input':p['input'],'clientUserMessageId':p['clientUserMessageId']}}
+        self.prepare(bridge,client)
+        start=threading.Barrier(2)
+        def send(text):
+            start.wait(timeout=2)
+            return bridge.send(CHAT,text)['queue_item_id']
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(send,['first','second']),['queue-123','warm-item'])
+        self.assertEqual(len(calls),2)
+        self.assertNotEqual(calls[-1][0][-1],client.call.call_args.args[1]['input'][0]['text'])
+        client.call.assert_called_once()
+        client.close.assert_called_once()
+
+    def test_uncertain_prepared_queue_never_retries_via_cli(self):
+        for result in [RuntimeUnavailable('lost response'),{}, {'queuedSubmission':{'id':'one','clientUserMessageId':'wrong'}}]:
+            bridge,calls=self.bridge()
+            client=Mock()
+            client.call.side_effect=[result]
+            self.prepare(bridge,client)
+            with self.assertRaises(ControlError) as error:bridge.send(CHAT,'Only once')
+            self.assertTrue(error.exception.uncertain)
+            self.assertEqual(len(calls),1)
+            client.close.assert_called_once()
+
+    def test_expired_or_dead_preparation_does_not_delay_or_lose_a_send(self):
+        bridge,calls=self.bridge()
+        client=Mock()
+        with patch('companion.threading.Timer') as timer:
+            self.prepare(bridge,client)
+            seconds,expire=timer.call_args.args
+            self.assertLessEqual(seconds,60)
+            expire()
+            expire()  # A racing timeout must never close a claimed client twice.
+            client.close.assert_called_once()
+            self.assertEqual(bridge.send(CHAT,'Cold')['queue_item_id'],'queue-123')
+        bridge,calls=self.bridge()
+        client=Mock()
+        self.prepare(bridge,client)
+        client.process.poll.return_value=1
+        self.assertEqual(bridge.send(CHAT,'Stopped')['queue_item_id'],'queue-123')
+        client.call.assert_not_called()
+        client.close.assert_called_once()
+
+    def test_preparation_is_optional_bounded_and_never_blocks_a_command(self):
+        for supported,enabled in [(False,True),(True,False),(True,True)]:
+            bridge,calls=self.bridge()
+            bridge.enabled=enabled
+            def startup(*args,**kwargs):
+                self.assertFalse(bridge.prepare_queue())
+                self.assertEqual(bridge.send(CHAT,'While starting')['queue_item_id'],'queue-123')
+                raise OSError('startup failed')
+            with patch('companion.photo_queue_supported',return_value=supported),patch('companion.RpcClient',side_effect=startup) as start:
+                self.assertFalse(bridge.prepare_queue())
+                self.assertFalse(bridge.prepare_queue())
+                self.assertEqual(start.call_count,int(supported and enabled))
+                self.assertEqual(len(calls),1+int(supported and enabled))
+
     def test_queue_targets_existing_id_without_resuming_or_overrides(self):
         bridge,calls=self.bridge();result=bridge.send(CHAT,"hello; $(do-not-execute)")
         self.assertEqual(result["state"],"queued")
@@ -342,6 +438,25 @@ class BridgeTests(unittest.TestCase):
         bridge,calls=self.bridge();bridge.enabled=False
         with self.assertRaises(ControlError):bridge.send(CHAT,"hello")
         self.assertEqual(len(calls),1)  # Only the read-only help probe ran.
+
+
+class ServiceWiringTests(unittest.TestCase):
+    def test_both_listeners_share_the_same_queue_and_lightweight_control_reader(self):
+        import companion
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            make_history(root)
+            with (patch.object(companion,'ROOT',root),patch('sys.argv',['companion','--codex-home',temp]),
+                  patch('companion.load_configuration'),patch('companion.initialize_remote_origin'),
+                  patch('companion.AccountMonitor'),patch('companion.shutil.which',return_value=None),
+                  patch('companion.CompanionServer',side_effect=[Mock(),Mock()]) as listeners,
+                  patch('companion.History.read_thread',side_effect=AssertionError('unexpected transcript read')),
+                  patch('builtins.print')):
+                companion.main()
+                gateway,local=listeners.call_args_list
+                self.assertIs(gateway.args[2],local.args[2])
+                self.assertIs(gateway.kwargs['runtime'],local.kwargs['runtime'])
+                self.assertEqual(local.kwargs['runtime'].thread_reader(CHAT)['details']['folder'],'/repo/project')
 
 
 class HttpTests(unittest.TestCase):
@@ -628,10 +743,24 @@ class HttpTests(unittest.TestCase):
             status,_,body=self.request('/api/command','POST',headers={'X-Companion-CSRF':self.server.csrf,'X-Companion-UI':'old-version'},body=json.dumps(payload))
             self.assertEqual(status,409);self.assertTrue(json.loads(body)['update_required']);send.assert_not_called()
 
+    def test_prepare_requires_csrf_writable_bridge_and_empty_payload(self):
+        path='/api/command/prepare'
+        headers={'X-Companion-CSRF':self.server.csrf}
+        with patch.object(self.server.bridge,'prepare_queue',return_value=True) as prepare:
+            self.assertEqual(self.request(path,'POST',body='{}')[0],403)
+            self.assertEqual(self.request(path,'POST',headers=headers,body='{}')[0],409)
+            with patch.object(self.server.bridge,'availability',return_value={'available':True}):
+                self.assertEqual(self.request(path,'POST',headers=headers,body='{"message":"private"}')[0],400)
+                prepare.assert_not_called()
+                self.assertEqual(self.request(path,'POST',headers=headers,body='{}')[0],200)
+                prepare.assert_called_once_with()
+
     def test_steer_uses_live_turn_even_when_saved_history_is_completed(self):
         payload={'thread_id':CHAT,'message':'correction','command_id':'live-new-turn-12345678','mode':'steer','expected_turn_id':'live-turn'}
         runtime=SimpleNamespace(execution_state=lambda _: {'status':'working','turn_id':'live-turn'},steer=lambda *_:{'state':'steered'})
-        with patch.object(self.server,'runtime',runtime),patch.object(self.server.bridge,'availability',return_value={'available':True}),patch.object(runtime,'steer',wraps=runtime.steer) as steer:
+        with (patch.object(self.server,'runtime',runtime),patch.object(self.server.bridge,'availability',return_value={'available':True}),
+              patch.object(self.server.history,'read_thread',side_effect=AssertionError('live preflight needs no transcript')),
+              patch.object(runtime,'steer',wraps=runtime.steer) as steer):
             self.assertEqual(self.request('/api/command','POST',headers={'X-Companion-CSRF':self.server.csrf},body=json.dumps(payload))[0],200)
             steer.assert_called_once_with(CHAT,'correction','live-turn')
 
