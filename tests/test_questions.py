@@ -258,6 +258,7 @@ class AnswerHttpTests(QuestionTests):
         status,receipt=self.post(payload)
         self.assertEqual(status,409)
         self.assertTrue(receipt['retryable'])
+        self.assertIn('enable-mobile-answers',receipt['message'])
         self.assertEqual(self.get('/api/chat?id='+CHAT)[2]['questions'][0]['delivery'],'unanswered')
         self.server.new_chat.opener.assert_called_once_with(CHAT)
         self.live_runtime()
@@ -283,6 +284,48 @@ class AnswerHttpTests(QuestionTests):
             {'content':[{'type':'text','text':answer_envelope(self.questions()[0],'Other device')}]},6)
         self.assertEqual(self.post(self.payload())[0],409)
         self.assertEqual(self.calls,[])
+
+    def test_reader_stops_immediately_after_turn_completion(self):
+        with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db,db:
+            db.execute("UPDATE thread_turns SET status='completed'")
+        with patch.dict(os.environ,CODEX_THREAD_ID=CHAT),patch('manage.time.sleep') as sleep:
+            wait_for_replies(5,self.server.server_port)
+        sleep.assert_not_called()
+
+    def test_reader_starts_before_question_is_indexed_and_stays_on_that_turn(self):
+        original=self.history.read_thread
+        first=original(CHAT)
+        key=answer_identity(CHAT,first['questions'][0])
+        first['questions']=[]
+        snapshots=[first]
+        def read(thread_id):
+            return snapshots.pop() if snapshots else original(thread_id)
+        with patch.dict(os.environ,CODEX_THREAD_ID=CHAT),patch.object(self.history,'read_thread',side_effect=read),ThreadPoolExecutor(1) as pool:
+            reader=pool.submit(wait_for_replies,1,self.server.server_port)
+            for _ in range(80):
+                if self.server.journal.answers.ready(key) or reader.done():break
+                time.sleep(.01)
+            self.assertTrue(self.server.journal.answers.ready(key))
+            with patch('builtins.print'):reader.result(timeout=2)
+            snapshots.extend([{**original(CHAT),'last_recorded_turn':{'turn_id':'different','status':'inProgress'}},first])
+            wait_for_replies(5,self.server.server_port)
+            self.assertEqual(snapshots,[])
+
+    def test_question_transcript_shows_only_acknowledged_question_numbers_even_after_completion(self):
+        with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db,db:
+            db.execute("UPDATE thread_items SET item_json=json_set(item_json,'$.text','Original questions') WHERE item_id='call-question'")
+        def message():
+            return next(m for m in self.get('/api/chat?id='+CHAT)[2]['messages'] if m['id']=='call-question')
+        self.assertNotIn('answered_questions',message())
+        self.live_runtime()
+        q=self.questions()[1]
+        self.assertEqual(self.post({**self.payload(),'question_id':q['id'],'revision':q['revision']})[0],200)
+        with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db,db:
+            db.execute("UPDATE thread_turns SET status='completed'")
+        self.assertEqual(message()['answered_questions'],[2])
+        with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db,db:
+            db.execute("UPDATE thread_items SET item_json=json_set(item_json,'$.questions[1].title','Changed') WHERE item_id='call-question'")
+        self.assertNotIn('answered_questions',message())
 
     def test_agent_receives_two_answers_once_with_no_queue_or_plaintext_journal(self):
         with patch.dict(os.environ,CODEX_THREAD_ID=CHAT),patch('builtins.print') as output,ThreadPoolExecutor(1) as pool:

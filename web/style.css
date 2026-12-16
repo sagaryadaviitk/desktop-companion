@@ -152,6 +152,7 @@ dialog::backdrop {background:#14251bcc;backdrop-filter:blur(3px)}
 .question-form>label {font-size:12px;color:var(--muted)}
 .question-form textarea {width:100%;min-height:90px;max-height:180px;resize:vertical;font-size:16px;padding:12px;border:1px solid #cbd9c8;border-radius:10px;background:#fff;color:var(--text);line-height:1.55}
 .question-form .primary-button {min-height:48px;font-size:14px}
+.answer-receipt {display:inline-block;margin:12px 0 0;padding:6px 10px;border-radius:10px;color:var(--accent);background:var(--accent-soft);font-size:13px;font-weight:600;line-height:1.5}
 .question-feedback {margin:2px 0;overflow-wrap:anywhere}
 #questions-dialog {max-height:calc(var(--app-height,100dvh) - 24px);overscroll-behavior:contain;top:var(--viewport-top,0px)}
 @media(max-width:760px) {.questions-banner {margin:8px 12px 0;font-size:12px}.questions-banner strong {font-size:11px}.question-card h3 {font-size:16px}.inbox-tabs #quick-reply {font-size:12px}.inbox-tabs #reply-count {font-size:10px}}

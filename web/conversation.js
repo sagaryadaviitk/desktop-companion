@@ -2,6 +2,12 @@
 // Transient delivery receipts, independent reads, and deliberate scroll following.
 // Command delivery is handled by the composer.
 window.CompanionConversation={
+ answerReceipt(message){
+  const answers=message.answered_questions;
+  if(!answers?.length)return '';
+  if(answers.length===message.question_total)return answers.length===1?'✓ Reply received on Mac':`✓ ${answers.length} replies received on Mac`;
+  return `✓ Mac received ${answers.length===1?'reply':'replies'} for ${answers.length===1?'question':'questions'} ${answers.join(', ')}`;
+ },
  messageTime(value,precision='second'){
   if(!Number.isFinite(value)||value<=0||precision==='unknown')return 'Time unavailable';
   const date=new Date(value);

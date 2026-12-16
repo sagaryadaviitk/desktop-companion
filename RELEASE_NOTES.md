@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Enable mobile answers](SETUP.md#mobile-question-replies) once per Mac with `manage.py enable-mobile-answers` and start a new Codex chat. Doctor and setup flag a missing or stale reader instruction. The reader now waits briefly for newly asked questions to appear in the same turn. Mobile history marks confirmed replies after reload. Update the Python bridge with `service.py restart-web` and refresh the phone.
+
 - Question replies require a live recipient. The optional local `wait-for-replies` command lets a waiting agent receive ordinary answers without steering or a second chat. Disconnected attempts preserve the draft and leave the follow-up queue empty. Approval handling stays separate.
 - The mobile composer supports full-width drafting, expansion, and model and reasoning selection. When live controls are unavailable, review and explicitly confirm a separate copy of a finished chat.
 - Rename verification accepts the saved desktop title when the native name is empty. Phone access lists every active browser even after the history of inactive browsers reaches its limit.
