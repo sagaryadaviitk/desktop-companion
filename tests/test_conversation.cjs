@@ -428,3 +428,10 @@ test('a draft prepares only an empty queue client, never its contents or a retry
  assert.equal(ctx.drafts.get('chat'),input.value);
  assert.equal(JSON.stringify(requests),'[["/api/command/prepare",{}]]');
 });
+test('saved questions distinguish missing, partial and complete Mac receipts',()=>{
+ assert.equal(ui.answerReceipt({question_total:2}),'');
+ assert.equal(ui.answerReceipt({question_total:2,answered_questions:[2]}),'✓ Mac received reply for question 2');
+ assert.equal(ui.answerReceipt({question_total:3,answered_questions:[1,3]}),'✓ Mac received replies for questions 1, 3');
+ assert.equal(ui.answerReceipt({question_total:2,answered_questions:[1,2]}),'✓ 2 replies received on Mac');
+ assert.equal(ui.answerReceipt({question_total:1,answered_questions:[1]}),'✓ Reply received on Mac');
+});

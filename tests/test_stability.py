@@ -214,7 +214,7 @@ class InstallationTests(unittest.TestCase):
     def run_setup(self,install):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);arguments=['manage.py','setup','--without-app']+(['--install-service'] if install else [])
-            with patch.object(manage,'ROOT',root),patch.object(sys,'argv',arguments),patch('manage.doctor',return_value=[{'name':'fixture','ok':True,'detail':''}]),patch('manage.save'),patch('manage.subprocess.run') as run,contextlib.redirect_stdout(io.StringIO()):
+            with patch.dict(os.environ,CODEX_HOME=directory),patch.object(manage,'ROOT',root),patch.object(sys,'argv',arguments),patch('manage.doctor',return_value=[{'name':'fixture','ok':True,'detail':''}]),patch('manage.save'),patch('manage.subprocess.run') as run,contextlib.redirect_stdout(io.StringIO()):
                 manage.main()
             return root,run.call_args_list
 

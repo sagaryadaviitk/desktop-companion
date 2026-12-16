@@ -426,7 +426,7 @@ class History:
         with readonly_db(path) as db:
             return db.execute('SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1', (thread_id,)).fetchone() is not None
 
-    def read_thread(self, thread_id, before=None):
+    def read_thread(self, thread_id, before=None, *, journal=None):
         if not THREAD_ID.fullmatch(thread_id):
             raise KeyError(thread_id)
         if before is not None and (type(before) is not int or not 1 <= before <= 9223372036854775807):
@@ -470,6 +470,7 @@ class History:
         has_older = len(rows) > 120
         rows = rows[:120]
         messages = []
+        question_rows = []
         for item in reversed(rows):
             try:
                 value = json.loads(item["item_json"])
@@ -506,6 +507,20 @@ class History:
                          'client_id':value.get('clientId'),'photos':[]}
             message.update(photos=photos,ordinal=item['rollout_ordinal'])
             messages.append(message)
+            if journal and kind=='agentMessage' and value.get('delivery')=='async' and value.get('questions'):
+                question_rows.append(item)
+                if isinstance(value['questions'],list):message['question_total']=len(value['questions'])
+        if question_rows:
+            # History keeps the original text after the question closes. Mark
+            # confirmed answers by original index without storing answer text.
+            page_questions=pending_questions(question_rows,redact)
+            unconfirmed={q['id'] for q in journal.question_status(thread_id,page_questions)}
+            answered={}
+            for question in page_questions:
+                if question['id'] not in unconfirmed:
+                    answered.setdefault(question['message_id'],[]).append(question['index']+1)
+            for message in messages:
+                if message['id'] in answered:message['answered_questions']=answered[message['id']]
         messages=sorted({m['id']:m for m in messages}.values(),key=lambda m:m['ordinal'])
         if before is None:
             merge_tail(messages,self.session_tail.messages(row['rollout_path'],thread_id,self.public_text))
@@ -1258,7 +1273,7 @@ class Handler(BaseHTTPRequestHandler):
                 cursor = query.get("before",[None])[0]
                 if cursor is not None and not re.fullmatch(r"[1-9][0-9]{0,18}",cursor):
                     raise ValueError("Invalid history cursor.")
-                value = self.server.history.read_thread(thread_id,before=int(cursor) if cursor is not None else None)
+                value = self.server.history.read_thread(thread_id,before=int(cursor) if cursor is not None else None,journal=self.server.journal)
                 value['responses']=self.server.responses.listing(thread_id) if cursor is None else []
                 value['queue_recovery']=self.server.runtime.queue_recovery(thread_id,redact) if self.server.runtime and hasattr(self.server.runtime,'queue_recovery') else []
                 value['questions'] = self.server.journal.question_status(thread_id, value['questions'], self.server.history.queue_contains)
@@ -1459,7 +1474,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,{'done':True})
                 questions=journal.question_status(thread_id,thread['questions'])
                 ids=[answer_identity(thread_id,q) for q in questions if q['delivery']=='unanswered']
-                if not ids:return self.reply(200,{'done':True})
+                if not ids:
+                    if thread['last_recorded_turn'].get('status')=='inProgress':
+                        return self.reply(200,{'done':True,'turn_id':turn,'indexing':True})
+                    return self.reply(200,{'done':True})
                 seconds=payload.get('seconds',8)
                 if not isinstance(seconds,(float,int)) or not 0<seconds<=8:raise ValueError()
                 return self.reply(200,{'turn_id':turn,'remaining':len(ids),**journal.answers.wait(ids,seconds)})
@@ -1519,7 +1537,7 @@ class Handler(BaseHTTPRequestHandler):
                         elif receiver.deliver(identity,question_replies(envelope)[0]):
                             result={'state':'received','message':'The waiting agent received your reply on the Mac.'}
                         else:
-                            raise ControlError('Your Mac has no live connection to this question. Nothing was queued. Retry when connected or answer on the Mac.',retryable=True)
+                            raise ControlError('Not sent. No reader is listening. Answer on the Mac or retry when connected. For future chats, run python3 manage.py enable-mobile-answers in the Companion folder on the Mac.',retryable=True)
                     except TimeoutError as error:
                         raise ControlError('Receipt unconfirmed. Check your Mac before trying again.',uncertain=True) from error
                     except QueueNotClaimed as error:raise ControlError(str(error),retryable=True) from error

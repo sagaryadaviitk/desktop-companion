@@ -53,6 +53,22 @@ Native app updates copy the completed build into a temporary folder beside the d
 
 A clean copy is configured **locally only**; after explicit service installation, the dashboard is <http://127.0.0.1:8765>. Setup does not change sleep, passwords, FileVault, or Locked Use. For remote work with the display off or lid closed, open **Unattended mode → Keep working when the lid is closed → Apply settings…** and authenticate in macOS on this Mac. Use **Prevent Mac sleep** for background work. **Allow sleep below 20% on battery** defaults on. Turning it off can drain the battery completely. **Keep working when the lid is closed** installs a system helper using the same cutoff. Apply the selections on each Mac. The defaults turn the screen off after 5 minutes on battery and 10 minutes on power. These behaviors ship with the source, but administrator authorization is local to each Mac. Before uninstalling, turn the setting off and apply to remove the helper. The setup check reads history metadata and checks dependencies; it does not read credentials or send chat instructions.
 
+## Mobile question replies
+
+Set up each Mac separately. A fresh checkout does not include the Codex instructions from another Mac. If the desktop cannot deliver directly to the active chat, an ordinary question needs a reader in the asking turn. The optional reader check in `doctor` and `setup` reports missing or stale instructions without changing them. A passing preflight alone cannot confirm delivery.
+
+To opt in across projects, run this once in the permanent Companion installation with the Python interpreter selected above.
+
+```sh
+"$COMPANION_PYTHON" manage.py enable-mobile-answers
+```
+
+This adds a **Desktop Companion mobile answers** section to `~/.codex/AGENTS.md` (or the selected `CODEX_HOME`). It asks Codex to run this installation’s reader for up to five minutes after asking ordinary questions in local chats with `CODEX_THREAD_ID`. It cannot grant approvals or handle secrets. Repeating the command repairs a moved installation or interpreter. Review conflicting instructions, overrides or symlinks manually. Remove just that section to opt out.
+
+For an upgrade with Python bridge changes, wait for pending sends to finish, then run `"$COMPANION_PYTHON" service.py restart-web`. Reload the phone when drafts are safe. Open a **new local Codex chat** and follow the [question test](COMPATIBILITY.md#mobile-questions-and-model-settings). Confirm the agent repeats a unique answer and the phone shows a receipt after reload. A receipt confirms delivery to the reader or desktop, not that the agent has acted on the answer.
+
+If the phone says **Not sent**, keep the tab open. Have the asking agent run `manage.py wait-for-replies --seconds 300` with that Python interpreter in the same active turn, then retry once when connected. If that turn has ended, use the Mac to continue. For an uncertain receipt check the Mac before doing anything else. Never queue a second copy.
+
 ## Shared desktop connection
 
 Keep the normal desktop launch for everyday use. It supports saved history and queued delivery on the tested build. Live Send requires a writable desktop owner. The shared app-server setup below is experimental. The trial restored same-turn steering but broke desktop and browser tools, so it was rolled back. [Compatibility evidence](COMPATIBILITY.md#december-3-standard-desktop-check)

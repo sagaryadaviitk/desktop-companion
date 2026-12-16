@@ -563,7 +563,8 @@ function renderQuestions(){
   for(const [index,question] of ordered.entries()){
     const key=selected+':'+question.id+':'+question.revision,submitted=question.delivery!=='unanswered',busy=questionBusy.has(key);
     const card=document.createElement('section');card.className='question-card';card.dataset.question=question.id;
-    card.append(note('span',`QUESTION ${index+1} OF ${questions.length}`,'question-eyebrow'),note('h3',question.title));
+    const labelText=submitted?'REPLY STATUS':unanswered===1?'1 QUESTION LEFT':`QUESTION ${index+1} OF ${unanswered}`;
+    card.append(note('span',labelText,'question-eyebrow'),note('h3',question.title));
     const form=document.createElement('form');form.className='question-form';
     const textarea=document.createElement('textarea');textarea.id='question-answer-'+index;textarea.rows=3;textarea.maxLength=4000;textarea.placeholder=question.options.length?'Or write your own answer…':'Type your answer…';textarea.value=questionDrafts.get(key)||'';
     if(question.queued_answer)textarea.value=question.queued_answer;
@@ -578,7 +579,9 @@ function renderQuestions(){
     const label=note('label',question.options.length?'Your answer':'Reply');label.htmlFor=textarea.id;
     const ready=writable||question.receiver_ready;
     const submit=note('button',busy?'Sending…':submitted?'Reply submitted':ready?'Send reply':'Connect & send','primary-button');submit.type='submit';
-    const feedback=note('p',(ready&&questionErrors.get(key)?.retryable?'Connected again. Tap Send reply.':questionErrors.get(key)?.message)||(question.delivery==='queued'?'Your reply is queued.':question.delivery==='unknown'?'Delivery is unconfirmed. Check the desktop queue and conversation before trying again.':question.delivery==='steered'||question.delivery==='sent'?'Reply delivered to the desktop chat.':submitted?'A reply was already attempted. Check the conversation on your Mac.':!available?'Replies are unavailable until this chat reconnects. Your draft is kept.':question.receiver_ready?'Your agent is waiting on the Mac.':!ready?'Live replies are disconnected. We’ll try opening this chat on your Mac. Your answer stays here if it can’t connect.':''),'question-feedback');feedback.setAttribute('role','status');
+    const failure=questionErrors.get(key);
+    const retry=ready&&failure?.retryable?'Connected again. Tap Send reply.':failure?.message;
+    const feedback=note('p',(!submitted&&retry)||(question.delivery==='queued'?'Your reply is queued.':question.delivery==='unknown'?'Delivery is unconfirmed. Check the desktop queue and conversation before trying again.':question.delivery==='steered'||question.delivery==='sent'?'Reply delivered to the desktop chat.':submitted?'A reply was already attempted. Check the conversation on your Mac.':!available?'Replies are unavailable until this chat reconnects. Your draft is kept.':question.receiver_ready?'Your agent is waiting on the Mac.':!ready?'Live replies are disconnected. We’ll try opening this chat on your Mac. Your answer stays here if it can’t connect.':''),'question-feedback');feedback.setAttribute('role','status');
     function update(){submit.disabled=!available||submitted||busy||!textarea.value.trim();}
     textarea.addEventListener('input',()=>{questionDrafts.set(key,textarea.value);for(const radio of options.querySelectorAll('input'))radio.checked=radio.value===textarea.value;update();});
     form.addEventListener('submit',async event=>{
@@ -606,9 +609,9 @@ function renderQuestions(){
       }catch(error){if(version===authVersion)questionErrors.set(key,{message:error.message+' Your draft is kept.',retryable:error.result?.retryable});}
       finally{questionBusy.delete(key);if(version===authVersion&&selected===target){await refreshChat(true);renderQuestions();}}
     });
-    if(!submitted)form.append(label,textarea,submit);
+    if(!submitted)form.append(label,textarea,feedback,submit);
     else if(question.queued_answer)form.append(note('p',question.queued_answer,'queued-answer'));
-    form.append(feedback);
+    if(submitted)form.append(feedback);
     card.append(form);panel.append(card);update();
   }
   el('questions-dialog').scrollTop=position;
@@ -858,6 +861,11 @@ function renderMessages(preservePosition=false){
     heading.append(copy);
     const body=document.createElement("div");body.className="message-text";ChatMarkdown.render(body,message.text,0,selectedData?.responses||[]);
     replacement.append(heading,body);
+    const answerReceipt=CompanionConversation.answerReceipt(message);
+    if(answerReceipt){
+      const status=document.createElement('p');status.className='answer-receipt';
+      status.textContent=answerReceipt;replacement.append(status);
+    }
     if(message.photos?.length){const photos=document.createElement('div');photos.className='message-photos';for(const photo of message.photos){if(!/^\/api\/(?:photos\/[a-f0-9]{32}|response\/[\w-]+\/input\/[\w-]+\/\d{1,3})$/.test(photo.url))continue;const link=document.createElement('a');link.href=photo.url;link.target='_blank';link.rel='noopener noreferrer';const img=document.createElement('img');img.src=photo.url;img.alt=photo.name||'Attached photo';img.loading='lazy';link.append(img);photos.append(link);}replacement.append(photos);}
     if(article)article.replaceWith(replacement);article=replacement;
     }

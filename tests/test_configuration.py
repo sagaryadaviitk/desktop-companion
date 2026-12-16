@@ -246,10 +246,104 @@ class DoctorTests(unittest.TestCase):
         self.assertTrue(ok);self.assertIn('Photo queue RPC capability is checked on first use',detail)
 
 
+class MobileAnswerSetupTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home=Path(temp.name)/'codex'
+        self.instructions=self.home/'AGENTS.md'
+        self.root=Path(temp.name)/"Mac's install"
+        self.root.mkdir()
+        (self.root/'manage.py').touch()
+        self.enterContext(patch.dict(os.environ,CODEX_HOME=str(self.home)))
+        self.enterContext(patch('manage.ROOT',self.root))
+        self.enterContext(patch('manage.doctor',return_value=[]))
+        self.enterContext(patch('manage.save'))
+
+    def command(self,*args):
+        with patch.object(sys,'argv',['manage.py',*args]),redirect_stdout(io.StringIO()) as output:
+            main()
+            return output.getvalue()
+
+    def test_reader_is_opt_in_and_uses_this_install_with_shell_quoting(self):
+        import shlex
+        self.assertIn('enable-mobile-answers',self.command('doctor'))
+        self.command('setup','--without-app')
+        self.assertFalse(self.home.exists())
+        self.assertIn('new Codex chat',self.command('enable-mobile-answers'))
+        text=self.instructions.read_text()
+        command=next(s for s in text.split(chr(96)) if 'wait-for-replies' in s)
+        self.assertEqual(shlex.split(command),[sys.executable,str(self.root/'manage.py'),'wait-for-replies','--seconds','300'])
+        self.assertIn('approvals',text)
+        self.assertIn('CODEX_THREAD_ID',text)
+        self.assertIn('configured',self.command('doctor'))
+        self.command('enable-mobile-answers')
+        self.assertEqual(self.instructions.read_text(),text)
+
+    def test_preserves_other_instructions_and_repairs_only_known_section(self):
+        self.home.mkdir()
+        self.instructions.write_bytes(b'custom\r\nnotes')
+        self.instructions.chmod(0o640)
+        self.command('enable-mobile-answers')
+        text=self.instructions.read_bytes()
+        self.assertTrue(text.startswith(b'custom\r\nnotes\n'))
+        self.instructions.write_bytes(text+b'other instructions\n')
+        with patch('manage.ROOT',ROOT):
+            self.assertIn('enable-mobile-answers',self.command('doctor'))
+            self.command('enable-mobile-answers')
+            self.assertIn('configured',self.command('doctor'))
+        saved=self.instructions.read_bytes()
+        self.assertEqual(saved.count(b'wait-for-replies'),1)
+        self.assertTrue(saved.endswith(b'other instructions\n'))
+        self.assertEqual(self.instructions.stat().st_mode & 0o777,0o640)
+        edited=saved.replace(b'300',b'400')
+        self.instructions.write_bytes(edited)
+        with self.assertRaises(ValueError):self.command('enable-mobile-answers')
+        self.assertEqual(self.instructions.read_bytes(),edited)
+
+    def test_unsafe_paths_and_concurrent_edits_fail_closed(self):
+        with patch('manage.ROOT',self.root/'unsafe\npath'):
+            with self.assertRaises(ValueError):self.command('enable-mobile-answers')
+        self.home.mkdir()
+        self.instructions.write_text('original')
+        create=tempfile.NamedTemporaryFile
+        def concurrent_edit(**kwargs):
+            self.instructions.write_text('concurrent change')
+            return create(**kwargs)
+        with patch('manage.tempfile.NamedTemporaryFile',side_effect=concurrent_edit):
+            with self.assertRaisesRegex(ValueError,'changed during setup'):self.command('enable-mobile-answers')
+        self.assertEqual(self.instructions.read_text(),'concurrent change')
+
+    def test_custom_reader_command_is_preserved(self):
+        self.command('enable-mobile-answers')
+        custom=self.instructions.read_text().replace(sys.executable,'custom-wrapper')
+        self.instructions.write_text(custom)
+        with self.assertRaisesRegex(ValueError,'custom reader'):self.command('enable-mobile-answers')
+        self.assertEqual(self.instructions.read_text(),custom)
+
+    def test_conflicting_or_unsafe_instructions_are_left_alone(self):
+        self.home.mkdir()
+        other=self.home/'other'
+        other.write_text('custom')
+        self.instructions.symlink_to(other)
+        with self.assertRaises(ValueError):self.command('enable-mobile-answers')
+        self.assertEqual(other.read_text(),'custom')
+        self.instructions.unlink()
+        for data in [b'custom wait-for-replies',b'\xff',b'## Desktop Companion mobile answers']:
+            self.instructions.write_bytes(data)
+            with self.assertRaises(ValueError):self.command('enable-mobile-answers')
+            self.assertEqual(self.instructions.read_bytes(),data)
+        self.instructions.write_text('custom')
+        (self.home/'AGENTS.override.md').write_text('higher priority')
+        self.assertIn('override',self.command('doctor'))
+        with self.assertRaises(ValueError):self.command('enable-mobile-answers')
+        self.assertEqual(self.instructions.read_text(),'custom')
+
+
 class DoctorCommandTests(unittest.TestCase):
     def test_doctor_without_app_skips_native_preflight_and_never_prepares_or_installs(self):
         for options,check_native in [([],True),(['--without-app'],False)]:
-            with self.subTest(options=options),patch.object(sys,'argv',['manage.py','doctor',*options]),patch('manage.doctor',return_value=[{'name':'Local history','ok':True,'detail':'Fixture preflight only.'}]) as preflight,patch('manage.load') as load_config,patch('manage.save') as save_config,patch('manage.subprocess.run') as runner,patch('manage.bundle') as export,redirect_stdout(io.StringIO()):
+            with self.subTest(options=options),patch('manage.mobile_answers',return_value='Optional'),patch.object(sys,'argv',['manage.py','doctor',*options]),patch('manage.doctor',return_value=[{'name':'Local history','ok':True,'detail':'Fixture preflight only.'}]) as preflight,patch('manage.load') as load_config,patch('manage.save') as save_config,patch('manage.subprocess.run') as runner,patch('manage.bundle') as export,redirect_stdout(io.StringIO()):
                 main()
             preflight.assert_called_once_with(check_native=check_native)
             load_config.assert_not_called();save_config.assert_not_called()
