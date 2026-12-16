@@ -31,6 +31,16 @@ window.CompanionConversation={
     }catch(_){}
    }
    save(){if(scope)try{sessionStorage.setItem('companion.draft.'+name,JSON.stringify({scope,rows:[...this]}));}catch(_){}}
+   savedForReload(){
+    if(!this.size)return true;
+    if(!scope)return false;
+    try{
+     const key='companion.draft.'+name;
+     const snapshot=JSON.stringify({scope,rows:[...this]});
+     if(sessionStorage.getItem(key)!==snapshot)sessionStorage.setItem(key,snapshot);
+     return sessionStorage.getItem(key)===snapshot;
+    }catch(_){return false;}
+   }
    set(key,value){super.set(key,value);this.save();return this;}
    delete(key){const result=super.delete(key);this.save();return result;}
    clear(){super.clear();scope=null;try{sessionStorage.removeItem('companion.draft.'+name);}catch(_){}}

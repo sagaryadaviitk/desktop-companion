@@ -11,8 +11,8 @@ function showPullRefresh(label,loading=false){
 }
 function fullReload(){
   try{
-    // The update controller owns both draft confirmation and in-flight guards.
-    // A denied/cancelled reload must never fall back to a soft refresh.
+    // The update controller checks draft storage and active operations.
+    // A blocked reload must never fall back to a soft refresh.
     if(reload()!==true){cancelPull();return false;}
     manualRefreshing=true;el('manual-refresh').disabled=true;el('manual-refresh').setAttribute('aria-busy','true');showPullRefresh('Reloading app…',true);return true;
   }catch(_){showPullRefresh('Couldn’t reload. Use ↻ or Reload app.');pullTimer=setTimeout(()=>{el('pull-refresh').hidden=true;},4000);return false;}
