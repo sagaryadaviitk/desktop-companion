@@ -1265,7 +1265,7 @@ el("login-form").addEventListener("submit",async event=>{
   catch(error){el("login-error").textContent=error.message;}
   finally{el("login-submit").disabled=false;}
 });
-el('account-trigger').addEventListener('click',()=>{el('reload-result').textContent='';el('refresh-help').textContent=CompanionShell.standalone()?'Tap ↻ to update without losing your draft. Pull down from the app header to reload the full page. Pull inside a list/reader at its top for a soft refresh. Reloading asks for confirmation when you have unsent work.':'Tap ↻ or pull down inside a list/reader at its top to update without losing your draft. Pulling from the header keeps the browser’s own refresh gesture. Use Reload app for a full interface reload.';el('account-dialog').showModal();});
+el('account-trigger').addEventListener('click',()=>{el('reload-result').textContent='';el('refresh-help').textContent=CompanionShell.standalone()?'Tap ↻ to update without losing your draft. Pull down from the app header to reload the full page. Pull inside a list/reader at its top for a soft refresh.':'Tap ↻ or pull down inside a list/reader at its top to update without losing your draft. Pulling from the header keeps the browser’s own refresh gesture. Use Reload app for a full interface reload.';el('account-dialog').showModal();});
 el('account-close').addEventListener('click',()=>el('account-dialog').close());
 if(window.CompanionHealth)healthFlow=CompanionHealth.install({api,getVersion:()=>authVersion});
 el('system-open').addEventListener('click',()=>{el('account-dialog').close();healthFlow?.open();});
@@ -1393,7 +1393,18 @@ async function connectChat(){
   }catch(error){if(isCurrent())showCommandResult(error.message);}
   finally{if(version===authVersion&&selection===selectionVersion){connectingChat=false;updateComposer();}}
 }
-if(window.CompanionUpdates)updater=CompanionUpdates.install({loadedBuild,hasDraft:hasUnsentDraft,isBusy:()=>photoStorageBusy||approvalUI?.busy()||sendingChats.size>0||deliveryReceipts.hasPending()||photoUploads.size>0||questionBusy.size>0||queueUI?.isBusy()||modelSaving||renamingChat||archiving||newChatFlow?.isBusy()||connectingChat,isInteracting:()=>Boolean(document.querySelector('dialog[open]'))||document.activeElement?.matches('input,textarea,select'),onBusy:()=>{const message='Wait for the current operation to finish before reloading.';if(el('account-dialog').open)el('reload-result').textContent=message;else if(document.body.classList.contains('home-open')||!selected)showNotice(message);else showCommandResult(message);}});
+function canRestoreDrafts(){
+  // Live approval forms stay in memory. Never persist their contents.
+  return !approvalUI?.hasDraft()&&[drafts,photoDrafts,newChatDrafts,questionDrafts,commandAttempts,modelAttempts].every(store=>store.savedForReload());
+}
+if(window.CompanionUpdates)updater=CompanionUpdates.install({loadedBuild,hasDraft:hasUnsentDraft,canRestore:canRestoreDrafts,isBusy:()=>photoStorageBusy||approvalUI?.busy()||sendingChats.size>0||deliveryReceipts.hasPending()||photoUploads.size>0||questionBusy.size>0||queueUI?.isBusy()||modelSaving||renamingChat||archiving||newChatFlow?.isBusy()||connectingChat,isInteracting:()=>Boolean(document.querySelector('dialog[open]'))||document.activeElement?.matches('input,textarea,select'),onBusy:(message='Wait for the current operation to finish before reloading.')=>{
+  if(el('account-dialog').open)el('reload-result').textContent=message;
+  else if(document.body.classList.contains('home-open')||!selected){
+    const notice=el('inbox-message');
+    notice.textContent=message;
+    setTimeout(()=>{if(notice.textContent===message)notice.textContent='';},7000);
+  }else showCommandResult(message,true);
+}});
 el('app-reload').addEventListener('click',()=>updater?.reload());
 window.addEventListener('pageshow',event=>{if(event.persisted&&!document.body.classList.contains('signed-out'))refreshAll(true);});
 function wakeReads(){workspacePoll.wake();conversationPoll.wake();}
