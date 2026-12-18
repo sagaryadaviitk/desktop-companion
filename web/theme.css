@@ -427,3 +427,9 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
  .pending:has(details[open]) {max-height:min(210px,31vh)}
  .keyboard-open .pending:has(details[open]) {max-height:84px}
 }
+
+.message-text .chat-player {display:block;margin:12px 0;font-size:.92em}
+.message-text .chat-player video {width:100%;max-height:60vh;background:#000;border-radius:10px}
+.message-text .chat-player audio {width:100%}
+.message-text .chat-player a[download] {display:inline-flex;align-items:center;min-height:44px}
+.message-text .chat-player span {color:var(--muted)}

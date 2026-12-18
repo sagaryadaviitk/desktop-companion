@@ -2,13 +2,14 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),fs=requir
 class Element{
  constructor(tag,text=''){this.tag=tag;this.textContent=text;this.children=[];this.handlers={};}
  append(...items){this.children.push(...items);}
+ setAttribute(name,value){this[name]=value;}
  addEventListener(name,fn){this.handlers[name]=fn;}
 }
-function fixture(source){
+function fixture(source,assets=[]){
  const document={createElement:tag=>new Element(tag),createTextNode:text=>new Element('#text',text)};
  const context={window:{location:{origin:'https://phone.example'}},document,URL,setTimeout};
  vm.runInNewContext(fs.readFileSync(__dirname+'/../web/markdown.js','utf8'),context);
- const root=new Element('div');context.window.ChatMarkdown.render(root,source);return root;
+ const root=new Element('div');context.window.ChatMarkdown.render(root,source,0,assets);return root;
 }
 const walk=n=>[n,...n.children.flatMap(walk)],images=n=>walk(n).filter(x=>x.tag==='img');
 const hash='a'.repeat(64),path='/api/media/review-image-a/poster?v='+hash;
@@ -43,4 +44,21 @@ test('unmatched opening brackets stay literal before a valid link',()=>{
  assert.equal(link.href,'https://example.org/');
  assert.equal(link.children.map(x=>x.textContent).join(''),'Open');
  assert.equal(tree.children[0].children[0].textContent,prefix);
+});
+test('project links show inline images and playable media without exposing local URLs',()=>{
+ const url='/api/response/thread/project/24_'+hash;
+ const photo={name:'cover.jpg',kind:'image',url,aliases:['/test/cover.jpg']};
+ assert.equal(images(fixture('![cover](/test/cover.jpg)',[photo]))[0].src,url);
+ const cloud=fixture('![cover](/test/cover.jpg)',[{...photo,cloud:true}]);
+ assert.equal(images(cloud).length,0);assert.equal(walk(cloud).find(n=>n.tag==='a').href,url);
+ for(const kind of ['video','audio'])for(const prefix of ['!','']){
+  const tree=fixture(prefix+'[Play](outputs/test)',[{kind,url,name:'clip',aliases:['outputs/test']}]);
+  const media=walk(tree).find(n=>n.tag===kind);
+  assert.equal(media.controls,true);assert.equal(media.preload,'none');assert.equal(media.src,url);
+  assert.ok(walk(tree).some(n=>n.download==='clip'&&n.href===url));
+ }
+});
+test('desktop thread links navigate to the paired mobile chat',()=>{
+ const link=walk(fixture('[Chat](codex://threads/chat-a)')).find(n=>n.tag==='a');
+ assert.equal(link.href,'https://phone.example/?chat=chat-a');
 });

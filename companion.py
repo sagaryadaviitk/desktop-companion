@@ -46,6 +46,7 @@ ROOT = Path(__file__).resolve().parent
 STATIC_FILES={'/':('index.html','text/html'),'/style.css':('style.css','text/css'),'/theme.css':('theme.css','text/css'),
               '/media':('media.html','text/html'),'/media/':('media.html','text/html'),'/media.css':('media.css','text/css'),
               **{f'/{name}.js':(f'{name}.js','text/javascript') for name in ('app','markdown','refresh','attachments','updates','new_chat','appearance','status','queue','conversation','shell','approvals','media')}}
+REPORT_POLICY="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 WEB_NAMES=sorted({name for name,_ in STATIC_FILES.values()})
 
 
@@ -592,6 +593,15 @@ class History:
             text,photos,supported=self.queued_content(content,thread_id)
             plain=isinstance(client,str) and bool(THREAD_ID.fullmatch(client)) and supported and bool(text.strip() or photos) and len(text)<=8000
             answers=question_replies(text)
+            # Preview unsupported queue photos independently of mutation eligibility.
+            if not supported and isinstance(row['id'],str) and THREAD_ID.fullmatch(row['id']):
+                for index,part in enumerate(content[:128]):
+                    if not isinstance(part,dict) or (self.photos and self.photos.for_input(part,thread_id)):
+                        continue
+                    src=part.get('image_url') or part.get('url')
+                    if ((part.get('type')=='image' and isinstance(src,str) and src.startswith('data:image/')) or
+                            (part.get('type')=='localImage' and attached_raster_path(part.get('path')))):
+                        photos.append({'name':'Queued photo','url':f"/api/response/{thread_id}/queued/{row['id']}/{index}"})
             pending.append({"id": row["id"], "client_id": client if isinstance(client,str) and THREAD_ID.fullmatch(client) else None, "text": redact(text)[:8000], "timestamp": row["created_at_ms"],
                             'photos':photos,'attachment_count':sum(1 for part in content if isinstance(part,dict) and part.get('type') in ('image','localImage')),'revision':hashlib.sha256(row['payload_json'].encode()).hexdigest(),'can_steer':plain,
                             'can_edit':plain and len(answers)<=1 and redact(text)==text,'can_delete':plain,'controls_reason':'' if plain else 'This message includes content that needs the Mac app.',
@@ -1036,11 +1046,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != 'HEAD': self.wfile.write(data)
 
-    def stream_media(self, identifier, role, version=None):
+    def stream_media(self, identifier, role, version=None, *, thread=None):
         try:
-            with self.server.media.open_asset(identifier, role, version) as (stream, asset, info):
+            source = (self.server.responses.open_project(thread,identifier) if thread
+                      else self.server.media.open_asset(identifier,role,version))
+            with source as (stream, asset, info):
                 size = info.st_size
-                etag = '"' + asset['name'].split('.')[0] + '"'
+                etag = '"' + (identifier if thread else asset['name'].split('.')[0]) + '"'
                 modified = formatdate(info.st_mtime, usegmt=True)
                 headers = [('Accept-Ranges', 'bytes'), ('ETag', etag), ('Last-Modified', modified)]
                 if self.headers.get('If-None-Match') in (etag, '*'):
@@ -1054,13 +1066,23 @@ class Handler(BaseHTTPRequestHandler):
                     code = 206
                     headers.append(('Content-Range', f'bytes {first}-{last}/{size}'))
                 self.send_response(code)
-                self.send_header('Content-Type', asset['mime'])
+                mime=asset['mime']
+                self.send_header('Content-Type', mime + ('; charset=utf-8' if thread and mime.startswith('text/') else ''))
                 self.send_header('Content-Length', str(max(0, last - first + 1)))
                 self.send_header('Cache-Control', 'private, no-store')
                 self.send_header('X-Content-Type-Options', 'nosniff')
                 self.send_header('X-Frame-Options', 'DENY')
                 self.send_header('Referrer-Policy', 'no-referrer')
-                self.send_header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; sandbox")
+                policy="default-src 'none'; frame-ancestors 'none'; sandbox"
+                if thread:
+                    if mime=='text/html':
+                        policy=REPORT_POLICY
+                    elif mime=='image/svg+xml':
+                        policy+="; style-src 'unsafe-inline'"
+                    download = mime in ('application/zip','application/octet-stream','text/csv') or mime.startswith('application/vnd.')
+                    disposition='attachment' if download else 'inline'
+                    self.send_header('Content-Disposition',disposition+"; filename*=UTF-8''"+quote(asset['name'],safe=''))
+                self.send_header('Content-Security-Policy',policy)
                 if self.server.remote: self.send_header('Strict-Transport-Security', 'max-age=86400')
                 self.send_session_cookie()
                 if role == 'download':
@@ -1075,14 +1097,16 @@ class Handler(BaseHTTPRequestHandler):
                     if not chunk: break
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
-        except (FileNotFoundError, ValueError, KeyError):
+        except BlockingIOError:
+            return self.reply(503, {'error':'Two cloud files are loading. Try again shortly.'},extra_headers=[('Retry-After','5')])
+        except (FileNotFoundError, ValueError, KeyError, sqlite3.Error):
             return self.reply(404, {'error': 'This media is unavailable. Reload the media page.'})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass  # A seek or closed player can cancel its previous stream.
 
     def do_HEAD(self):
         path = urlsplit(self.path).path
-        if path in ('/media', '/media/', '/api/media') or path.startswith('/api/media/'):
+        if path in ('/media', '/media/', '/api/media') or path.startswith(('/api/media/','/api/response/')):
             return self.do_GET()
         return self.reply(405, {'error': 'HEAD is available for media only.'})
 
@@ -1164,7 +1188,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.remote and not session:
                 return self.reply(401, {"error": "Pair this browser before viewing conversations.", "auth_required": True})
             if parsed.path.startswith('/api/response/'):
-                match=re.fullmatch(r'/api/response/([A-Za-z0-9_-]{1,100})/(shared|input|generated|output)/([A-Za-z0-9_-]{1,1000})(?:/([0-9]{1,3}))?',parsed.path)
+                project=re.fullmatch(r'/api/response/([A-Za-z0-9_-]{1,100})/project/([0-9]{1,19}_[0-9a-f]{64})',parsed.path)
+                if project:
+                    return self.stream_media(project[2],'project',thread=project[1])
+                match=re.fullmatch(r'/api/response/([A-Za-z0-9_-]{1,100})/(shared|input|generated|output|snapshot|queued)/([A-Za-z0-9_-]{1,1000})(?:/([0-9]{1,3}))?',parsed.path)
                 if not match:return self.reply(404,{'error':'Response unavailable.'})
                 try:body,mime,filename=self.server.responses.response(*match.groups()[:3],int(match[4] or 0))
                 except (KeyError,ValueError,OSError,sqlite3.Error):return self.reply(404,{'error':'Response unavailable.'})
@@ -1175,7 +1202,7 @@ class Handler(BaseHTTPRequestHandler):
                 if mime=='image/svg+xml':
                     headers.append(('Content-Security-Policy',"sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"))
                 if mime=='text/html':
-                    headers.append(('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
+                    headers.append(('Content-Security-Policy',REPORT_POLICY))
                 if mime.startswith(('audio/','video/')):
                     headers.append(('Accept-Ranges','bytes'))
                     requested=self.headers.get('Range')
@@ -1302,6 +1329,9 @@ class Handler(BaseHTTPRequestHandler):
                 if value["archived"]:
                     value["control"]={"available":False,"reason":"Archived conversation. Restore it in the desktop app before queueing a follow-up."}
                 value['responses']+=self.server.responses.output_links(thread_id,value['messages'])
+                value['responses']+=self.server.responses.project_links(thread_id,value['messages'],value['details']['folder'],value['responses'])
+                if cursor is None:
+                    value['responses']+=self.server.responses.recorded_previews(thread_id)
                 # Revalidate live controls on every read, but avoid re-sending an unchanged transcript.
                 witness={**value};witness.pop('snapshot_at',None)
                 control={**value['control']};live={**control.get('live',{})};execution={**live.get('execution',{})}

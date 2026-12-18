@@ -15,7 +15,7 @@ window.ChatMarkdown = (() => {
     const path = url.pathname + url.search;
     if (target !== path && target !== url.origin + path) return null;
     return /^\/api\/media\/[a-z0-9][a-z0-9-]{0,79}\/poster(?:\?v=[a-f0-9]{64})?$/.test(path) ||
-      /^\/api\/response\/[\w-]+\/(?:generated|shared|output)\/[\w-]+$/.test(path) ||
+      /^\/api\/response\/[\w-]+\/(?:generated|shared|output|project)\/[\w-]+$/.test(path) ||
       /^\/api\/photos\/[a-f0-9]{32}$/.test(path) ? path : null;
   }
 
@@ -33,6 +33,21 @@ window.ChatMarkdown = (() => {
     }catch(_){}
     return null;
   }
+  function player(asset,label){
+    const box=node('span',undefined,'chat-player');
+    const media=node(asset.kind);
+    media.controls=true;media.playsInline=true;media.preload='none';
+    media.setAttribute('aria-label',label||asset.name);
+    media.src=asset.url;
+    const link=node('a',label||asset.name);
+    link.href=asset.url;link.target='_blank';link.rel='noopener noreferrer';
+    const save=node('a','Download');save.href=asset.url;save.download=asset.name;
+    const status=node('span',asset.cloud?' Loads from cloud storage on demand.':'');
+    media.addEventListener('error',()=>{status.textContent=' Playback unavailable. Try downloading the file.';});
+    box.append(link,media,save,status);
+    return box;
+  }
+
   function inline(parent, text, depth = 0, responses = []) {
     if (depth > 6) {parent.append(document.createTextNode(text));return;}
     const tokens = /\\[\\`*_[\]()#>|!-]|`[^`\n]+`|!\[[^\[\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\[\]\n]+\]\((?:[^()\n]|\([^()\n]*\))*\)|\*\*[^*\n]+\*\*|(?<![\w])__[^_\n]+__(?![\w])|~~[^~\n]+~~|\*[^*\n]+\*|(?<![\w])_[^_\n]+_(?![\w])/g;
@@ -44,19 +59,23 @@ window.ChatMarkdown = (() => {
       else if (token[0] === "`") result = node("code", token.slice(1, -1));
       else if (token[0] === "!") {
         const split = token.lastIndexOf("]("), label = token.slice(2, split);
-        const target = token.slice(split + 2, -1).trim().replace(/^<|>$/g, "");
+        const target = token.slice(split + 2, -1).trim().replace(/^<|>$/g, "").trim();
         const asset=portableAsset(target,responses);
         const source = privateImage(asset?.url||target);
         if(asset&&['video','audio'].includes(asset.kind)){
-          result=node(asset.kind);result.controls=true;result.preload='none';result.src=asset.url;result.setAttribute('aria-label',label||asset.name);
+          result=player(asset,label);
         } else if(asset?.kind==='file'){
           result=node('a',label||asset.name);result.href=asset.url;result.target='_blank';result.rel='noopener noreferrer';
+        } else if (source && asset?.cloud) {
+          result=node('a','Load from cloud · '+(label||asset.name));
+          result.href=source;result.target='_blank';result.rel='noopener noreferrer';
         } else if (source) {
           result = node("a", undefined, "chat-image-link");
           result.href = source; result.target = "_blank"; result.rel = "noopener noreferrer";
           const image = node("img", undefined, "chat-image");
           image.src = source; image.alt = label || "Shared image"; image.loading = "lazy";
           image.decoding = "async"; image.referrerPolicy = "no-referrer";
+          image.addEventListener('error',()=>{result.textContent=(label||'Image')+' · Tap to retry';});
           result.append(image);
         } else {
           let remote;try {remote=new URL(target);}catch(_){}
@@ -70,15 +89,21 @@ window.ChatMarkdown = (() => {
                 image.addEventListener('load',()=>{show.hidden=true;});image.src=remote.href;result.append(image);});
               result.append(show,document.createTextNode(' '),link);
             }else result=link;
-          }else result=node('span',(label||'Image')+' (available on Mac)');
+          }else result=node('span',(label||'Image')+' · Image unavailable');
         }
       }
       else if (token[0] === "[") {
         const split = token.lastIndexOf("]("), label = token.slice(1, split);
-        const target = token.slice(split + 2, -1).trim().replace(/^<|>$/g, "");
+        const target = token.slice(split + 2, -1).trim().replace(/^<|>$/g, "").trim();
         const asset=portableAsset(target,responses);
+        if(asset&&['audio','video'].includes(asset.kind)){
+          parent.append(player(asset,label));cursor=match.index+token.length;continue;
+        }
         let url;
-        try {url = asset?new URL(asset.url,window.location.origin):new URL(target);} catch (_) {}
+        const chat=/^codex:\/{1,2}threads\/([\w-]{1,100})$/.exec(target);
+        if(chat)url=new URL('/?chat='+chat[1],window.location.origin);
+        else if(/^\/api\/media\/[a-z0-9-]{1,80}\/(video|poster|download|captions)$/.test(target)||/^\/media\?item=[a-z0-9-]{1,80}$/.test(target))url=new URL(target,window.location.origin);
+        else try {url = asset?new URL(asset.url,window.location.origin):new URL(target);} catch (_) {}
         if (!asset&&url&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&!['127.0.0.1','localhost','[::1]'].includes(new URL(window.location.origin).hostname)){
           result=node('span',label+' (Mac preview)');parent.append(result);cursor=match.index+token.length;continue;
         }
@@ -86,6 +111,7 @@ window.ChatMarkdown = (() => {
           result = node("a"); result.href = url.href; result.target = "_blank"; result.rel = "noopener noreferrer";
         } else {result = node("span"); result.title = target;}
         inline(result, label, depth + 1,responses);
+        if(asset?.cloud)result.append(document.createTextNode(' · Load from cloud'));
       } else {
         const double = token.startsWith("**") || token.startsWith("__") || token.startsWith("~~");
         result = node(token.startsWith("~~") ? "del" : double ? "strong" : "em");

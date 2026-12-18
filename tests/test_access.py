@@ -235,6 +235,38 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(self.request(path,"POST",{"thread_id":CHAT,"message":"hello"})[0],401)
         read.assert_not_called();send.assert_not_called();power_read.assert_not_called()
 
+    def test_project_video_ranges_are_private_and_bound_to_the_recorded_answer(self):
+        import sqlite3
+        from contextlib import closing
+        cookie,_=self.pair()
+        folder=self.history.home/'review'
+        folder.mkdir()
+        settings=self.remote.responses.store.with_name('chat-outputs.json')
+        settings.write_text(json.dumps({'folders':[str(folder)]}))
+        self.addCleanup(settings.unlink)
+        file=folder/'test.mp4'
+        with file.open('wb') as stream:
+            stream.seek(34*1024*1024)
+            stream.write(b'last')
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)',(CHAT,'review','agentMessage',json.dumps({'text':f'[Watch]({file})'}),102,None,None,55))
+        def cleanup():
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("DELETE FROM thread_items WHERE item_id='review'")
+        self.addCleanup(cleanup)
+        data=json.loads(self.request('/api/chat?id='+CHAT,cookie=cookie)[2])
+        route=next(x['url'] for x in data['responses'] if x['name']==file.name)
+        self.assertEqual(self.request(route)[0],401)
+        self.assertEqual(self.request(route,headers={'Origin':'https://other.example'},cookie=cookie)[0],403)
+        status,headers,body=self.request(route,headers={'Range':'bytes=-4'},cookie=cookie)
+        self.assertEqual((status,body),(206,b'last'))
+        self.assertEqual(headers['Content-Type'],'video/mp4')
+        self.assertIn('no-store',headers['Cache-Control'])
+        self.assertEqual(self.request(route,method='HEAD',cookie=cookie)[0],200)
+        self.assertEqual(self.request(route,headers={'Range':'bytes=99-10'},cookie=cookie)[0],416)
+        file.unlink()
+        self.assertEqual(self.request(route,cookie=cookie)[0],404)
+
     def test_paired_response_media_supports_browser_byte_ranges(self):
         cookie,_=self.pair()
         file=self.history.home/'example.mp4'

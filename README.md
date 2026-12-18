@@ -136,7 +136,7 @@ Media responses are streamed with byte ranges for seeking, carry private/no-stor
 
 ### Images, reports, and files
 
-Open a chat on a paired phone to see its generated images, attached photos, and linked files. Shared reports open as interactive HTML. A saved browser screenshot is omitted. A desktop browser attachment with an actual HTTPS destination can open the original site on your phone.
+Open a chat on a paired phone to see its generated images, attached photos, and linked files. Shared reports open as interactive HTML. Saved browser snapshots are optional. A desktop browser attachment with an actual HTTPS destination can open the original site on your phone.
 
 To attach a local HTML report or another supported file, run this in the installed Companion folder. The optional preview URL connects an existing loopback link in the chat to the shared report on mobile. For a touch-friendly report, include a device-width viewport and controls sized for a finger. Companion serves the authored HTML and preserves its layout.
 
@@ -147,6 +147,23 @@ To attach a local HTML report or another supported file, run this in the install
 ```
 
 The returned link opens through the configured phone gateway. The Mac keeps the selected file in its private response store, up to 32 MiB per file. HTML can use inline styles, scripts, and embedded images. Use repeatable `--asset` arguments for local stylesheets, scripts, and images. PDFs, office files, images, audio and video are also supported. Use Media review for larger videos. External images in Markdown have a tap-to-open link.
+
+### Automatic chat outputs on this Mac
+
+To make existing and future assistant links work on paired browsers, create a private `.state/chat-outputs.json` in the installed checkout. Replace the sample folder with a dedicated output directory. Only include folders whose linked files you want every paired browser to see.
+
+```json
+{
+  "folders": ["/Users/example/Projects/Reports"],
+  "browser_snapshots": false
+}
+```
+
+Use absolute paths without symlinks. Keep this file owned by the service user and set its permissions to `600`. Removing a folder revokes access through automatic links. The service rechecks the saved assistant message, file identity and folder on each request. Hidden paths, sensitive names, hard links and unsupported types are excluded. The browser cannot list folders or request an arbitrary local path.
+
+Images appear in the reply. Audio and video play on demand with seeking. Tap cloud files to fetch them through the Mac. Self-contained HTML works directly. Use `share-response` with `--asset` for reports that need separate resources. Deleted files need to be restored or regenerated. Supported queued photos can be previewed independently of whether the queue item can be edited.
+
+Set `browser_snapshots` to `true` to include saved browser screenshots attached to the chat. They can contain private page contents. A snapshot shows what was recorded. Interactive sites require a reachable URL and may require their own sign-in.
 
 ### Phone access and pairing
 

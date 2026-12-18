@@ -891,7 +891,8 @@ function renderMessages(preservePosition=false){
   let previous=historyNote;
   const retained=new Set();
   for(const message of messages){
-    const key=String(message.id),signature=JSON.stringify([message,selectedData?.responses]);retained.add(key);
+    const assets=(selectedData?.responses||[]).filter(card=>message.text.includes(card.url)||card.aliases?.some(alias=>message.text.includes(alias))||message.text.includes('file://'));
+    const key=String(message.id),signature=JSON.stringify([message,assets]);retained.add(key);
     let article=existing.get(key);
     if(!article||messageSignatures.get(article)!==signature){
     const replacement=document.createElement("article");replacement.className=`message ${message.role}`;replacement.dataset.message=key;messageSignatures.set(replacement,signature);
@@ -909,7 +910,7 @@ function renderMessages(preservePosition=false){
     heading.append(avatar,role,time);
     if(message.phase==="commentary"){const phase=document.createElement("span");phase.className="message-phase";phase.textContent="Progress update";heading.append(phase);}
     heading.append(copy);
-    const body=document.createElement("div");body.className="message-text";ChatMarkdown.render(body,message.text,0,selectedData?.responses||[]);
+    const body=document.createElement("div");body.className="message-text";ChatMarkdown.render(body,message.text,0,assets);
     replacement.append(heading,body);
     const answerReceipt=CompanionConversation.answerReceipt(message);
     if(answerReceipt){
@@ -947,10 +948,10 @@ function renderResponses(cards){
   for(const card of cards){
     const link=document.createElement('a');link.href=card.url;link.target='_blank';link.rel='noopener noreferrer';
     if(card.kind==='file'&&/\.(?:xlsx|docx|pptx|zip|csv)$/i.test(card.name))link.download=card.name;
-    if(card.kind==='image'){
+    if(card.kind==='image'&&!card.cloud&&!card.url.includes('/project/')){
       const image=document.createElement('img');image.src=card.url;image.loading='lazy';image.alt=card.name;link.append(image);
     }
-    const label=document.createElement('span');label.textContent=card.name+' ↗';link.append(label);panel.append(link);
+    const label=document.createElement('span');label.textContent=(card.cloud?'☁ ':'')+card.name+' ↗';link.append(label);panel.append(link);
   }
 }
 function renderConversationTail(panel,receipts,working,waiting){
