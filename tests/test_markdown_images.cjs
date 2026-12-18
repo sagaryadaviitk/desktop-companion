@@ -36,3 +36,11 @@ test('code examples stay inert and ordinary links/strong text keep their formatt
  for(const source of ['`![Not an image]('+path+')`','```md\n![Not an image]('+path+')\n```','\\![Not an image]('+path+')'])assert.equal(images(fixture(source)).length,0);
  const tree=fixture('**A** [Watch](https://example.com/watch)');assert.equal(walk(tree).filter(x=>x.tag==='strong').length,1);assert.equal(walk(tree).find(x=>x.tag==='a').href,'https://example.com/watch');
 });
+test('unmatched opening brackets stay literal before a valid link',()=>{
+ const prefix='['.repeat(30000);
+ const tree=fixture(prefix+'[Open](https://example.org/)');
+ const link=walk(tree).find(x=>x.tag==='a');
+ assert.equal(link.href,'https://example.org/');
+ assert.equal(link.children.map(x=>x.textContent).join(''),'Open');
+ assert.equal(tree.children[0].children[0].textContent,prefix);
+});

@@ -35,7 +35,7 @@ window.ChatMarkdown = (() => {
   }
   function inline(parent, text, depth = 0, responses = []) {
     if (depth > 6) {parent.append(document.createTextNode(text));return;}
-    const tokens = /\\[\\`*_[\]()#>|!-]|`[^`\n]+`|!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]+\]\((?:[^()\n]|\([^()\n]*\))*\)|\*\*[^*\n]+\*\*|(?<![\w])__[^_\n]+__(?![\w])|~~[^~\n]+~~|\*[^*\n]+\*|(?<![\w])_[^_\n]+_(?![\w])/g;
+    const tokens = /\\[\\`*_[\]()#>|!-]|`[^`\n]+`|!\[[^\[\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\[\]\n]+\]\((?:[^()\n]|\([^()\n]*\))*\)|\*\*[^*\n]+\*\*|(?<![\w])__[^_\n]+__(?![\w])|~~[^~\n]+~~|\*[^*\n]+\*|(?<![\w])_[^_\n]+_(?![\w])/g;
     let cursor = 0;
     for (const match of text.matchAll(tokens)) {
       parent.append(document.createTextNode(text.slice(cursor, match.index)));

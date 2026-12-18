@@ -435,3 +435,64 @@ test('saved questions distinguish missing, partial and complete Mac receipts',()
  assert.equal(ui.answerReceipt({question_total:2,answered_questions:[1,2]}),'✓ 2 replies received on Mac');
  assert.equal(ui.answerReceipt({question_total:1,answered_questions:[1]}),'✓ Reply received on Mac');
 });
+
+const appSource=fs.readFileSync(__dirname+'/../web/app.js','utf8');
+function navigationFixture({length=2,back=()=>{}}={}){
+ const classes=new Set(['chat-open']),nodes={},timers=[],urls=[];
+ const state={view:'chat',id:'A',companion:true,fromList:true};
+ const ctx={selected:'A',URL,location:{href:'https://phone.example/?embedded=1&chat=A'},
+  history:{length,state,back,replaceState(next,_,url){this.state=next;urls.push(url);}},
+  el:id=>nodes[id]??={},document:{body:{classList:{add:n=>classes.add(n),remove:n=>classes.delete(n),contains:n=>classes.has(n)}}},
+  setTimeout:fn=>timers.push(fn),renderChats(){},cancelConversationReads(){}};
+ vm.runInNewContext(appSource.slice(appSource.indexOf('function showList()'),appSource.indexOf('function newChatProject()')),ctx);
+ ctx.backToChats();
+ assert.equal(classes.has('chat-open'),false);assert.equal(classes.has('home-open'),true);
+ return {ctx,timers,urls};
+}
+test('Chats returns immediately even if traversal stalls, throws or has no previous entry',()=>{
+ const stalled=navigationFixture();
+ assert.equal(stalled.urls.length,0);stalled.timers[0]();
+ assert.deepEqual(stalled.urls,['/?embedded=1']);
+ assert.deepEqual(navigationFixture({back(){throw Error('restricted');}}).urls,['/?embedded=1']);
+ let called=false;
+ assert.deepEqual(navigationFixture({length:1,back(){called=true;}}).urls,['/?embedded=1']);
+ assert.equal(called,false);
+});
+test('the navigation fallback leaves a newer history entry alone',()=>{
+ const {ctx,timers,urls}=navigationFixture();
+ ctx.history.state={view:'chat',id:'B'};
+ timers[0]();assert.deepEqual(urls,[]);
+});
+test('leaving a chat cancels its pending poll without losing sends or workspace reads',async()=>{
+ const pending=[];
+ const {ctx}=networkFixture((path,{signal})=>new Promise(resolve=>pending.push({signal,resolve})));
+ ctx.chatRequestVersion=10;ctx.chatRefreshPromise={};
+ const poll=ctx.api('/api/chat?id=A'),send=ctx.api('/api/command',{method:'POST'}),list=ctx.api('/api/chats');
+ ctx.cancelConversationReads();
+ assert.equal(ctx.chatRequestVersion,11);assert.equal(ctx.chatRefreshPromise,null);
+ assert.deepEqual(pending.map(p=>p.signal.aborted),[true,false,false]);
+ for(const p of pending)p.resolve(reply(200,{ok:true}));
+ await assert.rejects(poll);assert.equal((await send).ok,true);assert.equal((await list).ok,true);
+});
+test('phone history reveals cached batches before paging the Mac and preserves a reader’s anchor',async()=>{
+ const map=new Map(),requests=[];
+ const messages=(start,count)=>Array.from({length:count},(_,i)=>({id:String(start+i),ordinal:start+i}));
+ const ctx={messageMap:map,selected:'A',selectionVersion:1,loadedEarlier:false,loadingEarlier:false,nextBefore:120,
+  selectedData:null,CompanionConversation:ui,conversationScroll:{pause(){},following:()=>true},
+  renderMessages(){},api:async url=>{requests.push(url);return {messages:messages(0,120),next_before:null};}};
+ vm.runInNewContext(appSource.slice(appSource.indexOf('const phonePageSize='),appSource.indexOf('function renderMessages('))+
+  appSource.slice(appSource.indexOf('async function loadEarlier('),appSource.indexOf('async function refreshChat('))+
+  'visibleMessageCount=phonePageSize;this.visible=()=>orderedMessages().slice(-visibleMessageCount);',ctx);
+ ctx.updateMessageWindow({messages:messages(120,120),next_before:120});
+ assert.equal(ctx.visible().length,24);assert.equal(ctx.visible()[0].ordinal,216);
+ ctx.updateMessageWindow({messages:messages(121,120),next_before:121});
+ assert.equal(ctx.visible().length,24);assert.equal(ctx.visible()[0].ordinal,217);
+ await ctx.loadEarlier();assert.equal(ctx.visible().length,48);
+ ctx.updateMessageWindow({messages:messages(120,121),next_before:120});
+ assert.equal(ctx.visible()[0].ordinal,193);
+ for(let i=0;i<4;i++)await ctx.loadEarlier();
+ assert.equal(requests.length,0);
+ await ctx.loadEarlier();assert.equal(requests.length,1);
+ for(let i=0;i<4;i++)await ctx.loadEarlier();
+ assert.equal(ctx.visible().length,241);assert.equal(ctx.visible()[0].ordinal,0);
+});
