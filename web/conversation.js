@@ -1,6 +1,9 @@
 "use strict";
 // Transient delivery receipts, independent reads, and deliberate scroll following.
 // Command delivery is handled by the composer.
+const inboxClock=new Intl.DateTimeFormat([],{hour:'numeric',minute:'2-digit'});
+const inboxDay=new Intl.DateTimeFormat([],{month:'short',day:'numeric'});
+const inboxYear=new Intl.DateTimeFormat([],{month:'short',day:'numeric',year:'numeric'});
 window.CompanionConversation={
  // Only fold a run when its final answer is present in the loaded window.
  // Keep standalone messages, files, questions and ongoing work in the timeline.
@@ -27,6 +30,14 @@ window.CompanionConversation={
   if(!answers?.length)return '';
   if(answers.length===message.question_total)return answers.length===1?'✓ Reply received on Mac':`✓ ${answers.length} replies received on Mac`;
   return `✓ Mac received ${answers.length===1?'reply':'replies'} for ${answers.length===1?'question':'questions'} ${answers.join(', ')}`;
+ },
+ // Use local calendar boundaries, including on days shortened by daylight saving.
+ inboxTime(value,today=new Date()){
+  if(!Number.isFinite(value)||value<=0)return 'Time unavailable';
+  const date=new Date(value);
+  if(!Number.isFinite(date.getTime()))return 'Time unavailable';
+  if(date.toDateString()===today.toDateString())return inboxClock.format(date);
+  return (date.getFullYear()===today.getFullYear()?inboxDay:inboxYear).format(date);
  },
  messageTime(value,precision='second'){
   if(!Number.isFinite(value)||value<=0||precision==='unknown')return 'Time unavailable';

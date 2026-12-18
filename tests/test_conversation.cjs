@@ -534,3 +534,11 @@ test('latest messages only appears away from the end with room above the compose
  panel.clientHeight=0;assert.equal(ui.showJump(panel),false);
  panel.clientHeight=640;panel.scrollHeight=500;panel.scrollTop=0;assert.equal(ui.showJump(panel),false);
 });
+
+test('inbox dates switch from time to day at local midnight and retain old years',()=>{
+ const date=new Date(2026,11,17,23,59),stamp=date.getTime();
+ assert.equal(ui.inboxTime(stamp,date),date.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}));
+ assert.equal(ui.inboxTime(stamp,new Date(2026,11,18)),date.toLocaleDateString([],{month:'short',day:'numeric'}));
+ assert.equal(ui.inboxTime(stamp,new Date(2027,0,1)),date.toLocaleDateString([],{month:'short',day:'numeric',year:'numeric'}));
+ for(const value of [null,0,-1,NaN,1e20])assert.equal(ui.inboxTime(value),'Time unavailable');
+});

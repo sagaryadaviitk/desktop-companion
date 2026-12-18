@@ -219,8 +219,14 @@ async function markViewed(){
 function mainChats(){return chats.filter(chat=>!chat.archived&&!chat.subagent);}
 function renderHome(visible=visibleChats()){
   const main=mainChats(),unread=main.filter(chat=>chat.unread),working=main.filter(workingChat);
-  el('unread-count').textContent=unread.length;
-  el('reply-count').textContent=main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).length;
+  const replies=main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).length;
+  for(const [view,count] of [['unread',unread.length],['reply',replies]]){
+    const badge=el(view+'-count');
+    badge.hidden=!count;
+    badge.textContent=count>99?'99+':String(count);
+    badge.title=String(count);
+    el('quick-'+view).setAttribute('aria-label',(view==='reply'?'To reply':'Unread')+(count?' '+count:''));
+  }
   for(const view of ['recent','unread','working','reply'])el('quick-'+view).setAttribute('aria-pressed',String(inboxView===view));
   const project=el('project-filter').selectedOptions[0]?.textContent||'All projects',filter=el('chat-filter').selectedOptions[0]?.textContent||'Main chats';
   el('filter-summary').textContent=project.replace(' & folders','')+' · '+filter;
@@ -406,9 +412,16 @@ function chatCard(chat,home=false){
   const button=document.createElement('button');button.type='button';button.className=(home?'home-chat':'chat')+(!home&&chat.id===selected&&!document.body.classList.contains('home-open')?' selected':'')+(chat.unread?' unread':'');button.dataset.chat=chat.id;
   button.setAttribute('aria-pressed',String(!home&&chat.id===selected&&!document.body.classList.contains('home-open')));button.title=chat.title;
   const heading=document.createElement('span');heading.className='chat-title';heading.textContent=chat.title;
-  if(chat.unread){const dot=document.createElement('span');dot.className='unread-dot';dot.setAttribute('aria-label','Unread updates');heading.prepend(dot);}
   const preview=document.createElement('span');preview.className='chat-preview';preview.textContent=chat.preview?(chat.preview_role==='user'?'You: ':'')+chat.preview:'Open the recorded conversation';
-  const meta=document.createElement('span');meta.className='chat-meta';const workspace=document.createElement('span'),project=projectLabel(chat);let tint=0;for(const char of project.id)tint=(tint*31+char.charCodeAt(0))>>>0;workspace.className='project-label project-color-'+(tint%5);workspace.textContent=project.name;workspace.title=(project.kind==='project'?'Project: ':'Folder: ')+project.name;const time=document.createElement('time');time.textContent=shortTime(chat.last_activity_at||chat.last_message_at||chat.updated_at);meta.append(workspace,time);
+  const meta=document.createElement('span'),workspace=document.createElement('span'),project=projectLabel(chat);
+  meta.className='chat-meta';
+  workspace.className='project-label';
+  workspace.append(el('folder-icon').content.cloneNode(true),project.name);
+  workspace.title=(project.kind==='project'?'Project: ':'Folder: ')+project.name;
+  const time=document.createElement('time'),stamp=chat.last_activity_at||chat.last_message_at||chat.updated_at;
+  time.textContent=CompanionConversation.inboxTime(stamp);
+  time.title=shortTime(stamp);
+  time.setAttribute('aria-label',time.title);
   const tags=document.createElement('span');tags.className='chat-tags';
   const status=executionStatus(chat),badge=document.createElement('span');
   badge.className='status-tag '+(status==='working'?'inProgress':status);
@@ -417,10 +430,17 @@ function chatCard(chat,home=false){
   button.classList.add(workingChat(chat)?'working-chat':'idle-chat');
   const headingRow=document.createElement('span');headingRow.className='chat-heading-row';headingRow.append(heading,badge);
   if(chat.archived||chat.subagent){const kind=document.createElement('span');kind.textContent=chat.archived?'Archived':'Subagent';tags.append(kind);}
-  if(chat.unread){const newTag=document.createElement('span');newTag.className='new-tag';newTag.textContent='Unread';tags.append(newTag);}
+  if(chat.unread){
+    const dot=document.createElement('span');
+    dot.className='unread-dot';
+    dot.setAttribute('role','img');
+    dot.setAttribute('aria-label','Unread updates');
+    headingRow.append(dot);
+  }
   if(approvalCount(chat)){const approval=document.createElement('span');approval.className='approval-tag';approval.textContent=`${approvalCount(chat)} live request${approvalCount(chat)===1?'':'s'}`;tags.prepend(approval);}
   if(questionCount(chat)){const reply=document.createElement('span');reply.className='reply-tag';reply.textContent=`${questionCount(chat)} question${questionCount(chat)===1?'':'s'}`;tags.prepend(reply);}
-  button.append(headingRow,preview,meta,tags);button.addEventListener('click',()=>openSelectedChat(chat.id));return button;
+  meta.append(workspace,tags,time);
+  button.append(headingRow,preview,meta);button.addEventListener('click',()=>openSelectedChat(chat.id));return button;
 }
 
 function chooseInbox(view){el("chats").scrollTop=0;if(view!=="recent")void changeCatalog(null);inboxView=view;el('chat-filter').value=view==='working'?'working':'active';goHome();}
@@ -722,7 +742,7 @@ function renderChats() {
   renderHome(visible);
   el("chat-count").textContent = `${visible.length}`;
   el("workspace-summary").textContent=`${projects.filter(project=>project.kind==="project").length} projects · ${chats.length} chats · ${chats.filter(chat=>chat.archived).length} archived`;
-  const signature=JSON.stringify([visible,visible.map(executionStatus),visible.map(approvalCount),visible.map(questionCount),visible.map(canArchive),inboxView,el('project-filter').value,projects.map(p=>[p.id,p.name])]);
+  const signature=JSON.stringify([new Date().toDateString(),visible,visible.map(executionStatus),visible.map(approvalCount),visible.map(questionCount),visible.map(canArchive),inboxView,el('project-filter').value,projects.map(p=>[p.id,p.name])]);
   if(signature===chatSignature){syncChatSelection();return;}
   chatSignature=signature;
   const panel=el("chats"),oldTop=panel.scrollTop,focused=document.activeElement?.dataset.chat;
@@ -938,8 +958,10 @@ function renderMessages(preservePosition=false){
       time.title="Recorded on your Mac";
       if(!message.timestamp_precision||message.timestamp_precision==='second')time.dateTime=new Date(message.timestamp).toISOString();
     }
-    const copy=document.createElement("button");copy.type="button";copy.className="copy-message";copy.textContent="Copy";copy.setAttribute("aria-label","Copy message");
-    copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(message.text);copy.textContent="Copied";}catch(_){copy.textContent="Select to copy";}setTimeout(()=>{copy.textContent="Copy";},1800);});
+    const copy=document.createElement("button");copy.type="button";copy.className="copy-message";copy.setAttribute("aria-label","Copy message");
+    const showCopyIcon=()=>copy.replaceChildren(el('copy-icon').content.cloneNode(true));
+    showCopyIcon();
+    copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(message.text);copy.textContent="Copied";}catch(_){copy.textContent="Select to copy";}setTimeout(showCopyIcon,1800);});
     heading.append(avatar,role,time);
     if(message.phase==="commentary"){const phase=document.createElement("span");phase.className="message-phase";phase.textContent="Progress update";heading.append(phase);}
     heading.append(copy);
