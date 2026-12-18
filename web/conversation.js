@@ -1,6 +1,7 @@
 "use strict";
 // Transient delivery receipts, independent reads, and deliberate scroll following.
 // Command delivery is handled by the composer.
+const turnOutcomes={completed:'completed',interrupted:'paused',failed:'failed'};
 const inboxClock=new Intl.DateTimeFormat([],{hour:'numeric',minute:'2-digit'});
 const inboxDay=new Intl.DateTimeFormat([],{month:'short',day:'numeric'});
 const inboxYear=new Intl.DateTimeFormat([],{month:'short',day:'numeric',year:'numeric'});
@@ -151,7 +152,39 @@ window.CompanionConversation={
  status(recorded,live,connected,now=Date.now()){
   const age=now-live?.checked_at;
   if(connected&&age>=-1000&&age<=30000&&['working','idle'].includes(live?.status))return live.status;
-  return ({inProgress:'recordedWorking',completed:'completed',interrupted:'paused',failed:'failed'})[recorded?.status]||'ready';
+  if(recorded?.status==='inProgress')return 'recordedWorking';
+  return turnOutcomes[recorded?.status]||'ready';
+ },
+ // Keep execution and delivery decisions independent of the label shown to the reader.
+ chatStatus(state,{recorded,questions=0,requests=0,details=[],waiting=false,queued=false}={}){
+  // Catalog counts include live input prompts. Only name an approval when its type is known.
+  if(questions||requests){
+   if(requests&&(!Array.isArray(details)||details.length!==requests)){
+    const label=questions===1?'Question':questions+' questions';
+    return {kind:'attention',icon:'question',label:questions?label+' · Needs reply':'Needs reply'};
+   }
+   const inputs=requests?details.filter(item=>item.kind==='input').length:0;
+   const approvals=requests-inputs;
+   questions+=inputs;
+   const labels=[];
+   if(questions)labels.push(questions===1?'Question':questions+' questions');
+   if(approvals)labels.push(approvals===1?'Approval':approvals+' approvals');
+   return {kind:'attention',icon:questions?'question':'approval',label:labels.join(' · ')};
+  }
+  if(waiting)return {kind:'waiting',icon:'clock',label:'Waiting for Mac'};
+  // Idle is a runtime observation. Preserve the last known outcome when available.
+  if(state==='idle'&&turnOutcomes[recorded])state=turnOutcomes[recorded];
+  if(queued&&state!=='working'&&state!=='recordedWorking')return {kind:'queued',icon:'clock',label:'Queued'};
+  switch(state){
+   case 'working':return {kind:state,icon:'working',label:'In progress'};
+   case 'recordedWorking':return {kind:state,icon:'clock',label:'Last seen working'};
+   case 'completed':return {kind:state,icon:'done',label:'Completed'};
+   case 'paused':return {kind:state,icon:'pause',label:'Interrupted'};
+   case 'failed':return {kind:state,icon:'error',label:'Failed'};
+   case 'idle':return {kind:state,icon:'idle',label:'Ready'};
+   case 'ready':if(!recorded)return {kind:state,icon:'idle',label:'No turn yet'};
+  }
+  return {kind:'unknown',icon:'question',label:'Status unavailable'};
  },
  working(execution,connected=true,now=Date.now()){
   const age=now-execution?.checked_at;

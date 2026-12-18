@@ -43,7 +43,6 @@ input[type=search]::placeholder {color:#a0b3a6}
 .project-card {background:#253c2e;color:#e0ebe2;border:1px solid #39543f;border-radius:7px;display:flex;align-items:center;justify-content:space-between;width:100%;gap:10px;padding:11px;margin:5px 0;text-align:left;font-size:11px}
 .project-card>span:first-child {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.project-card>span:last-child {font-size:9px;color:#b4cbb9;flex-shrink:0}
 .chat-tags {display:flex;align-items:center;flex-wrap:wrap;gap:7px;font-size:8px;color:#afc4b5;margin-top:8px}
-.status-tag {display:inline-flex;align-items:center;gap:5px}.status-tag::before {content:"";width:4px;height:4px;background:#98b5a0;border-radius:50%}.status-tag.inProgress::before {background:#c5df89}.status-tag.failed::before {background:#e3a591}.status-tag.interrupted::before {background:#dfca8a}
 .conversation-tabs {display:flex;gap:23px;padding:7px 34px 0;flex-shrink:0;border-bottom:1px solid var(--border);background:#f5f7f5}
 .conversation-tabs button {border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font-size:11px;padding:11px 0 10px}
 .conversation-tabs button[aria-selected=true] {color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
@@ -139,7 +138,6 @@ dialog::backdrop {background:#14251bcc;backdrop-filter:blur(3px)}
 .questions-banner {flex-shrink:0;display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:48px;margin:10px 32px 0;padding:10px 14px;border:1px solid #cbdac6;border-radius:10px;background:#edf4e8;color:#294934;font-size:13px;text-align:left}
 .questions-banner strong {white-space:nowrap;font-size:12px}
 .questions-banner[hidden] {display:none}
-.reply-tag {background:#f0dcad;color:#493a12;border:1px solid #d6ba73;border-radius:5px;padding:2px 6px}
 .question-card {padding:20px 0;border-top:1px solid var(--border)}
 .question-card h3 {font-size:16px;line-height:1.55;margin:8px 0 16px;overflow-wrap:anywhere;white-space:pre-wrap}
 .question-eyebrow {font-size:10px;font-weight:600;letter-spacing:1px;color:var(--muted)}
@@ -313,7 +311,6 @@ select:focus-visible,summary:focus-visible {outline:2px solid #7db796;outline-of
 .chat-preview {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:11px;line-height:1.6;color:#adc2b3;margin-top:6px;overflow-wrap:anywhere}
 .chat.unread {background:#263f30;border-color:#466b4b}.chat.unread .chat-title {font-weight:650;color:#fff}.chat.unread .chat-preview {color:#c5d8c6}
 .unread-dot {display:inline-block;height:7px;width:7px;border-radius:50%;background:#c1df88;margin-right:7px;vertical-align:middle}
-.new-tag {background:#c1df88;color:#25462d;padding:1px 5px;border-radius:4px;font-weight:700;font-size:8px;margin-left:auto}
 .home-open .conversation>:not(#home-screen) {display:none!important}
 .home-screen {overflow:auto;min-height:0;flex:1;padding:48px clamp(24px,5vw,80px);background:radial-gradient(ellipse at top right,#e5efe2 0%,transparent 45%),var(--bg)}
 .home-screen h2 {font-size:clamp(24px,3vw,36px);letter-spacing:-1px;line-height:1.2;margin:16px 0 12px;font-weight:600}
@@ -343,7 +340,7 @@ select:focus-visible,summary:focus-visible {outline:2px solid #7db796;outline-of
   .inbox-tabs {margin-bottom:11px}.inbox-tabs button {font-size:13px;min-height:44px}.inbox-tabs #unread-count {font-size:10px}
   .search-label {margin-bottom:3px}.browse-options summary {font-size:13px;min-height:44px}
   .inbox-actions {font-size:10px;padding-bottom:0;min-height:40px}.text-button {font-size:11px;min-height:44px}
-  .chat {padding:14px 13px;margin:5px 0}.chat-title {font-size:15px}.chat-preview {font-size:13px;line-height:1.55;margin-top:7px}.chat-meta {margin-top:9px}.new-tag {font-size:9px}
+  .chat {padding:14px 13px;margin:5px 0}.chat-title {font-size:15px}.chat-preview {font-size:13px;line-height:1.55;margin-top:7px}.chat-meta {margin-top:9px}
   .sidebar-footer {padding-top:9px;margin-top:8px;font-size:10px}
   .keyboard-open .inbox-overview {display:none}
   .header-metrics #host-power {max-width:56%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -377,8 +374,6 @@ select:focus-visible,summary:focus-visible {outline:2px solid #7db796;outline-of
   .chat-preview {font-size:12px;line-height:1.45;margin-top:4px;-webkit-line-clamp:1}
   .chat-meta {margin-top:5px;font-size:10px}
   .chat-tags {font-size:9px;margin-top:4px}
-  .chat-tags .new-tag,.chat-tags .status-tag.completed,.chat-tags .status-tag.unknown {display:none}
-  .chat-tags:has(>.status-tag.completed:only-child),.chat-tags:has(>.status-tag.unknown:only-child) {display:none}
   .sidebar-footer {padding-top:5px;margin-top:2px;font-size:10px;line-height:1.3;flex-shrink:0}
   .sidebar-footer br,.sidebar-footer>span:not(#footer-connection):not(.footer-dot) {display:none}
 }
@@ -451,13 +446,7 @@ input[type=search]::placeholder {color:#7c8a97}
 .chat-preview,.chat.unread .chat-preview,.home-chat .chat-preview {color:#657583}
 .chat-heading-row {display:flex;align-items:flex-start;gap:8px;min-width:0}
 .chat-heading-row .chat-title {min-width:0;flex:1;line-height:1.5;color:var(--text)}
-.chat-heading-row .status-tag {display:inline-flex;align-items:center;gap:4px;flex:none;margin-top:1px;padding:2px 7px;border-radius:20px;font-size:10px;line-height:1.7;font-weight:600;white-space:nowrap;color:#73818e;background:#f0f3f6}
-.chat-heading-row .status-tag::before {content:'';width:5px;height:5px;border-radius:50%;background:currentColor}
-.chat-heading-row .status-tag.inProgress {background:#e8f5ee;color:#28704e}
-.chat-heading-row .status-tag.failed {background:#fbece9;color:#a6473a}
-.chat-heading-row .status-tag.interrupted {background:#fff3de;color:#956c26}
 .chat-meta {align-items:center;gap:8px;color:#7c8995}
-.chat-meta time {font-size:10px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .chat-meta .project-label {display:block;max-width:65%;border:1px solid transparent;padding:3px 9px;border-radius:6px;font-size:11px;line-height:1.55;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#536987;background:#edf1f8;letter-spacing:.1px}
 .project-label.project-color-0 {background:#eaf0fd;color:#4b64a1;border-color:#dce5fa}
 .project-label.project-color-1 {background:#f0ecfb;color:#7559a0;border-color:#e7def7}
@@ -467,7 +456,6 @@ input[type=search]::placeholder {color:#7c8a97}
 .unread-dot,.home-chat .unread-dot {background:#427fbe}
 .chat-tags {display:flex;align-items:center;gap:7px;color:#74818d}
 .chat-tags:empty {display:none}
-.chat-tags .new-tag {display:inline-block;background:#dfecfc;color:#326ba7;margin-left:0;padding:2px 7px;border-radius:5px;font-size:10px;font-weight:650}
 .sidebar-footer {border-color:#e0e6ee;color:#798792}
 #sidebar .empty-message {color:#6b7b89}.disconnected #footer-connection {color:var(--danger)}
 .home-screen {background:linear-gradient(145deg,#fcfdff,#f5f8fb)}
@@ -487,7 +475,7 @@ input[type=search]::placeholder {color:#7c8a97}
   .chat {padding:11px 12px;margin:5px 0;border-radius:11px}
   .chat-title {font-size:14px}.chat-preview {margin-top:4px}
   .chat-meta {margin-top:7px}.chat-meta .project-label {font-size:11px;max-width:62%}
-  .chat-tags {margin-top:6px}.chat-tags .new-tag {display:inline-block}
+  .chat-tags {margin-top:6px}
   #chats {padding-bottom:86px;scroll-padding-bottom:86px}
   .new-chat-button {right:max(17px,env(safe-area-inset-right));bottom:calc(30px + env(safe-area-inset-bottom));min-height:52px;padding:12px 18px;border-radius:17px;font-size:14px}
   .keyboard-open #new-chat {display:none}
@@ -534,7 +522,6 @@ input[type=search]::placeholder {color:#7c8a97}
 /* Updates never replace an unsent message. */
 .update-banner{position:relative;z-index:10;flex:none;width:100%;box-sizing:border-box;background:#eef4ff;border-bottom:1px solid #bfd2f3;padding:6px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:#28446f}
 .update-banner[hidden]{display:none}.update-banner button{flex:none;min-height:44px;background:white;border:1px solid #bfd2f3;border-radius:10px;padding:8px 12px;color:inherit;font-size:12px;font-weight:600}
-.status-tag.unknown{background:#f0f1f4;color:#667085;font-size:10px}
 dialog{overscroll-behavior:contain}
 #control-status.desktop-unavailable {display:block}
 

@@ -542,3 +542,35 @@ test('inbox dates switch from time to day at local midnight and retain old years
  assert.equal(ui.inboxTime(stamp,new Date(2027,0,1)),date.toLocaleDateString([],{month:'short',day:'numeric',year:'numeric'}));
  for(const value of [null,0,-1,NaN,1e20])assert.equal(ui.inboxTime(value),'Time unavailable');
 });
+
+test('inbox status preserves recorded outcomes while the owner is idle',()=>{
+ for(const [recorded,label] of [['completed','Completed'],['interrupted','Interrupted'],['failed','Failed']]){
+  const state=ui.status({status:recorded},{status:'idle',checked_at:1000},true,2000);
+  assert.equal(state,'idle');
+  assert.equal(ui.chatStatus(state,{recorded}).label,label);
+  assert.equal(ui.chatStatus('working',{recorded}).label,'In progress');
+ }
+ assert.equal(ui.chatStatus('idle',{recorded:'inProgress'}).label,'Ready');
+ assert.equal(ui.chatStatus('ready').label,'No turn yet');
+ assert.equal(ui.chatStatus('ready',{recorded:'unknown'}).label,'Status unavailable');
+});
+test('fresh work, saved work and queued follow-ups have distinct labels',()=>{
+ const saved={status:'inProgress'},live={status:'working',checked_at:1000};
+ const label=(online,now)=>ui.chatStatus(ui.status(saved,live,online,now),{queued:true}).label;
+ assert.equal(label(true,2000),'In progress');
+ assert.equal(label(true,32000),'Last seen working');
+ assert.equal(label(false,2000),'Last seen working');
+ assert.equal(ui.chatStatus('completed',{queued:true}).label,'Queued');
+ assert.equal(ui.chatStatus('idle',{waiting:true}).label,'Waiting for Mac');
+});
+test('questions and live requests take priority, without guessing request types',()=>{
+ const status=options=>ui.chatStatus('working',{waiting:true,...options});
+ assert.equal(status({questions:1}).label,'Question');
+ assert.equal(status({questions:3}).label,'3 questions');
+ assert.equal(status({requests:1}).label,'Needs reply');
+ assert.equal(status({requests:1,questions:2,details:null}).label,'2 questions · Needs reply');
+ assert.equal(status({requests:1,details:[{kind:'input'}]}).label,'Question');
+ assert.equal(status({requests:1,details:[{kind:'command'}]}).label,'Approval');
+ assert.equal(status({requests:2,details:[{kind:'files'},{kind:'input'}]}).label,'Question · Approval');
+ assert.equal(status({questions:2,requests:1,details:[{kind:'permissions'}]}).label,'2 questions · Approval');
+});

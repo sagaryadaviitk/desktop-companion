@@ -178,7 +178,7 @@ Under **Phone access → Active browsers → Change expiry…**, set an active b
 On the phone:
 
 - **Recent** sorts by the latest recorded action in each chat. Unread badges never reorder the list. Search and project/folder filters include all available local chats; archived and subagent chats have separate filters.
-- The device icon returns to Home. A teal dot marks **unread** chats. **Working** indicates live activity and **Last seen working** means live confirmation is pending. Each row shows its project or folder, the time for today’s chats and the date for older chats. Empty filter counts stay hidden.
+- The device icon returns to Home. A blue dot marks **unread** chats. Each card shows the project or folder and the current status. **Question** and **Approval** take priority when a response is needed. **Needs reply** means the Mac has a pending request whose type is not yet available in the list. **In progress** indicates live activity and **Last seen working** means live confirmation is pending. Today’s chats show the time and older chats show the date. Empty filter counts stay hidden.
 - The Mac battery and weekly allowance stay visible across the inbox and conversations, including while typing. Inbox filters stay available during search. The gear opens browser settings and the three dots beside the chat title open chat options.
 - The conversation header shows the project and turn status. Tap the folder to search the loaded files and links. When you scroll up, **Latest messages** appears at the bottom center above the composer. Tap it to resume following the conversation. Open **Chat options** for **Details**, Mac status, usage, refresh and settings. **Changes** appears when the Mac recorded a file patch. Details contains the saved plan and any previous queue versions. On phones the newest 24 messages appear first. **Load earlier messages** reveals older batches. The back arrow returns to the list even during a slow refresh.
 - Completed replies group earlier text progress updates into an expandable row. Open the row to read or copy them. Live updates, questions and files stay in the conversation.
@@ -225,7 +225,7 @@ HTML stamps a frontend build into every asset URL. Visible polling, foregroundin
 
 Seen receipts refer to the exact revision displayed at the visible reader’s end. Hidden readers, older history, and open dialogs do not mark newer replies seen. Stale catalog responses cannot undo a same-revision read acknowledgement. Validation/persistence is serialized across paired browsers in Companion’s own store. The desktop databases are never modified.
 
-Working status comes from a bounded snapshot of the running desktop owner. A fresh owner observation shows Working. When only the saved turn is available, the Working list labels it Last seen working. An unavailable live status is shown as **Status unavailable**. Send checks the live chat state again immediately before delivery.
+Working status comes from a bounded snapshot of the running desktop owner. A fresh observation of active work shows **In progress**. When only the saved turn is available, the Working list labels it Last seen working. An unavailable live status is shown as **Status unavailable**. Send checks the live chat state again immediately before delivery.
 
 ## Running and recovery
 

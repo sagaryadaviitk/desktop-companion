@@ -236,7 +236,7 @@ function renderHome(visible=visibleChats()){
   el('reset-filters').setAttribute('aria-label','Clear filters '+applied.join(', '));
   el('mark-all-read').disabled=markingAll||!connected||!visible.some(chat=>chat.unread);
   el('mark-all-read').textContent=markingAll?'Marking…':'Mark seen';
-  const signature=JSON.stringify([mobile(),visible.map(chat=>[chat.id,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),chat.project_keys,executionStatus(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
+  const signature=JSON.stringify([mobile(),new Date().toDateString(),visible.map(chat=>[chat.id,chat.last_recorded_turn?.status,chat.has_queued_messages,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),requestKinds(chat),chat.project_keys,executionStatus(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
   if(signature===homeSignature)return;homeSignature=signature;
   const stats=[[String(unread.length),'Unread updates'],[String(working.length),'Chats in progress'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
   el('inbox-overview').replaceChildren();el('home-stats').replaceChildren();
@@ -408,6 +408,9 @@ el('archive-confirm').addEventListener('click',async()=>{
     if(version===authVersion){archiving=false;confirm.disabled=false;cancel.disabled=false;}
   }
 });
+function requestKinds(chat){
+  return currentStatus?.execution?.[chat.id]?.approvals?.map(item=>item.kind);
+}
 function chatCard(chat,home=false){
   const button=document.createElement('button');button.type='button';button.className=(home?'home-chat':'chat')+(!home&&chat.id===selected&&!document.body.classList.contains('home-open')?' selected':'')+(chat.unread?' unread':'');button.dataset.chat=chat.id;
   button.setAttribute('aria-pressed',String(!home&&chat.id===selected&&!document.body.classList.contains('home-open')));button.title=chat.title;
@@ -423,12 +426,19 @@ function chatCard(chat,home=false){
   time.title=shortTime(stamp);
   time.setAttribute('aria-label',time.title);
   const tags=document.createElement('span');tags.className='chat-tags';
-  const status=executionStatus(chat),badge=document.createElement('span');
-  badge.className='status-tag '+(status==='working'?'inProgress':status);
-  badge.textContent=approvalCount(chat)?'Needs response':({working:'Working',recordedWorking:'Last seen working',failed:'Failed',paused:'Interrupted',completed:'Completed',idle:'Ready',ready:'No turn yet'})[status];
-  badge.title=status==='recordedWorking'?'The latest saved turn is in progress. Live confirmation is pending.':badge.textContent;
-  button.classList.add(workingChat(chat)?'working-chat':'idle-chat');
-  const headingRow=document.createElement('span');headingRow.className='chat-heading-row';headingRow.append(heading,badge);
+  const state=executionStatus(chat);
+  const status=CompanionConversation.chatStatus(state,{
+    recorded:chat.last_recorded_turn?.status,questions:questionCount(chat),
+    requests:approvalCount(chat),details:currentStatus?.execution?.[chat.id]?.approvals,queued:chat.has_queued_messages
+  });
+  const badge=document.createElement('span'),icon=el('status-icon').content.cloneNode(true);
+  icon.querySelector('use').setAttribute('href','#status-'+status.icon);
+  badge.className='chat-status';
+  badge.dataset.state=status.kind;
+  badge.append(icon,status.label);
+  if(status.kind==='recordedWorking')badge.title='The latest saved turn is in progress. Live confirmation is pending.';
+  button.classList.add(['working','recordedWorking'].includes(state)?'working-chat':'idle-chat');
+  const headingRow=document.createElement('span');headingRow.className='chat-heading-row';headingRow.append(heading);
   if(chat.archived||chat.subagent){const kind=document.createElement('span');kind.textContent=chat.archived?'Archived':'Subagent';tags.append(kind);}
   if(chat.unread){
     const dot=document.createElement('span');
@@ -437,9 +447,8 @@ function chatCard(chat,home=false){
     dot.setAttribute('aria-label','Unread updates');
     headingRow.append(dot);
   }
-  if(approvalCount(chat)){const approval=document.createElement('span');approval.className='approval-tag';approval.textContent=`${approvalCount(chat)} live request${approvalCount(chat)===1?'':'s'}`;tags.prepend(approval);}
-  if(questionCount(chat)){const reply=document.createElement('span');reply.className='reply-tag';reply.textContent=`${questionCount(chat)} question${questionCount(chat)===1?'':'s'}`;tags.prepend(reply);}
-  meta.append(workspace,tags,time);
+  headingRow.append(time);
+  meta.append(workspace,tags,badge);
   button.append(headingRow,preview,meta);button.addEventListener('click',()=>openSelectedChat(chat.id));return button;
 }
 
@@ -742,7 +751,7 @@ function renderChats() {
   renderHome(visible);
   el("chat-count").textContent = `${visible.length}`;
   el("workspace-summary").textContent=`${projects.filter(project=>project.kind==="project").length} projects · ${chats.length} chats · ${chats.filter(chat=>chat.archived).length} archived`;
-  const signature=JSON.stringify([new Date().toDateString(),visible,visible.map(executionStatus),visible.map(approvalCount),visible.map(questionCount),visible.map(canArchive),inboxView,el('project-filter').value,projects.map(p=>[p.id,p.name])]);
+  const signature=JSON.stringify([new Date().toDateString(),visible,visible.map(executionStatus),visible.map(approvalCount),visible.map(requestKinds),visible.map(questionCount),visible.map(canArchive),inboxView,el('project-filter').value,projects.map(p=>[p.id,p.name])]);
   if(signature===chatSignature){syncChatSelection();return;}
   chatSignature=signature;
   const panel=el("chats"),oldTop=panel.scrollTop,focused=document.activeElement?.dataset.chat;
@@ -1151,12 +1160,16 @@ async function readCurrentChat() {
     const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
     const queue=CompanionConversation.queueView(data,workingChat(data),deliveryReceipts.list(id,data.messages));
     data.waitingForPickup=queue.waiting;
-    const status=execution?.approval_count?'Needs your response':queue.waiting.length?'Waiting for Mac':({working:'Working',recordedWorking:'Last seen working',idle:'Ready',completed:'Completed',paused:'Interrupted',failed:'Failed',ready:'No turn yet'})[state];
+    const status=CompanionConversation.chatStatus(state,{
+      recorded:data.last_recorded_turn?.status,requests:execution?.approval_count,details:execution?.approvals,
+      questions:data.questions?.filter(q=>q.delivery==='unanswered').length,
+      waiting:queue.waiting.length,queued:queue.queued.length
+    });
     const timestamps=data.messages.map(message=>message.timestamp||0);
     const latest=Math.max(data.updated_at||0,...timestamps);
-    el('mobile-state').textContent=status;
-    el('mobile-state').dataset.state=execution?.approval_count?'attention':queue.waiting.length?'waiting':state;
-    el("activity").textContent=`${sync} · ${status} · ${shortTime(latest)}`;
+    el('mobile-state').textContent=status.label;
+    el('mobile-state').dataset.state=status.kind;
+    el("activity").textContent=`${sync} · ${status.label} · ${shortTime(latest)}`;
     const available=data.control.available;
     const signature=JSON.stringify([queue.queued,available,queueUI.canSendNow(data),data.queue_recovery]);
     if(signature!==pendingSignature){pendingSignature=signature;el("pending").replaceChildren();
