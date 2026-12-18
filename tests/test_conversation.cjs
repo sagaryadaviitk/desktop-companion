@@ -574,3 +574,12 @@ test('questions and live requests take priority, without guessing request types'
  assert.equal(status({requests:2,details:[{kind:'files'},{kind:'input'}]}).label,'Question · Approval');
  assert.equal(status({questions:2,requests:1,details:[{kind:'permissions'}]}).label,'2 questions · Approval');
 });
+test('chat files merge generated images and attached photos once within their own thread',()=>{
+ const url='/api/response/t/generated/one',input='/api/response/t/input/two/1',photo='/api/photos/'+'e'.repeat(32);
+ const messages=[{id:'one',role:'assistant',text:'![Generated image]('+url+')'},
+  {id:'two',photos:[{url:input},{url:photo},{url:input},{url:input.replace('/t/','/stranger/')},{url:'https://example.org'}]},
+  {id:'three',role:'user',text:'![Generated image](/api/response/t/generated/three)'}];
+ const files=ui.chatFiles([],messages,'t');
+ assert.deepEqual(Array.from(files,x=>x.url),[url,input,photo]);assert.ok(files.every(x=>x.inline));
+ assert.equal(ui.chatFiles([{url}],messages,'t').length,3);assert.equal(ui.chatFiles([],messages.slice(0,1),'other').length,0);
+});

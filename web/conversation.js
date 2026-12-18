@@ -6,6 +6,29 @@ const inboxClock=new Intl.DateTimeFormat([],{hour:'numeric',minute:'2-digit'});
 const inboxDay=new Intl.DateTimeFormat([],{month:'short',day:'numeric'});
 const inboxYear=new Intl.DateTimeFormat([],{month:'short',day:'numeric',year:'numeric'});
 window.CompanionConversation={
+ // Include loaded attachments without downloading them or indexing arbitrary message links.
+ chatFiles(cards,messages,thread){
+  const files=[...(cards||[])],seen=new Set(files.map(card=>card.url));
+  const prefix='/api/response/'+thread+'/';
+  function add(url,name,message){
+   if(seen.has(url))return;
+   seen.add(url);
+   const when=Number.isFinite(message.timestamp)&&Math.abs(message.timestamp)<=8640000000000000?inboxDay.format(message.timestamp)+' · '+inboxClock.format(message.timestamp):'';
+   files.push({kind:'image',name:when?name+' · '+when:name,url,inline:true});
+  }
+  for(const message of messages){
+   const path=prefix+'generated/'+message.id;
+   if(message.role==='assistant'&&/^[\w-]+$/.test(message.id)&&message.text==='![Generated image]('+path+')')add(path,'Generated image',message);
+   for(const photo of message.photos||[]){
+    const url=photo.url||'';
+    if(/^\/api\/photos\/[a-f0-9]{32}$/.test(url)||
+       (url.startsWith(prefix+'input/'+message.id+'/')&&/^\/api\/response\/[\w-]+\/input\/[\w-]+\/\d{1,3}$/.test(url))){
+     add(url,photo.name||'Attached photo',message);
+    }
+   }
+  }
+  return files;
+ },
  // Only fold a run when its final answer is present in the loaded window.
  // Keep standalone messages, files, questions and ongoing work in the timeline.
  progressGroups(messages){

@@ -69,7 +69,6 @@
       <div class="inbox-tabs" role="group" aria-label="Quick chat filters"><button id="quick-recent" aria-pressed="true">Recent</button><button id="quick-unread" aria-pressed="false">Unread <span id="unread-count" hidden>0</span></button><button id="quick-working" aria-pressed="false">Working</button><button id="quick-reply" aria-pressed="false">To reply <span id="reply-count" hidden>0</span></button></div>
       <div class="search-tools"><label class="search-label"><span class="sr-only">Search conversations</span><svg class="ui-icon" aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><use href="#icon-search"/></svg><input id="search" type="search" placeholder="Find a conversation" autocomplete="off"></label>
         <button class="mobile-only icon-action" id="open-filters" aria-label="Projects and filters" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><use href="#icon-sliders"/></svg></button>
-        <span id="create-slot" class="mobile-only"></span>
       </div>
       <button type="button" id="reset-filters" class="mobile-only" hidden></button>
       <div class="browse-toolbar"><details id="browse-options" class="browse-options"><summary>Projects &amp; filters</summary><div class="workspace-filters"><label class="sr-only" for="project-filter">Project</label><select id="project-filter"><option value="">All projects &amp; folders</option></select><div class="filter-row"><label class="sr-only" for="chat-filter">Conversation filter</label><select id="chat-filter"><option value="active">Main chats</option><option value="all">All chats</option><option value="archived">Archived</option><option value="pinned">Pinned</option><option value="working">Working now</option><option value="subagents">Subagent chats</option></select><button id="projects-toggle" class="sidebar-action" aria-pressed="false">Projects</button></div></div></details>
@@ -119,8 +118,30 @@
       </div>
     </section>
   </main>
-  <span id="create-home" hidden></span><button id="new-chat" class="new-chat-button" type="button" aria-label="Create new chat" disabled><svg class="ui-icon" aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><use href="#icon-compose"/></svg><span>New chat</span></button>
-  <dialog id="new-chat-dialog" aria-labelledby="new-chat-heading"><div class="dialog-heading"><h2 id="new-chat-heading">New chat</h2><button id="new-chat-close" type="button" class="quiet-button">Close</button></div><form id="new-chat-form"><label for="new-chat-target">Project</label><select id="new-chat-target" required disabled><option value="">Loading projects…</option></select><p id="new-chat-destination" class="panel-help"></p><label for="new-chat-prompt">Your question</label><textarea id="new-chat-prompt" rows="5" maxlength="8000" placeholder="Ask anything, or paste a photo…" aria-describedby="new-chat-naming"></textarea><div id="new-photo-drafts" class="photo-drafts" hidden></div><div class="new-input-actions"><button id="new-add-photo" type="button" class="quiet-button" aria-label="Add photos to new chat" aria-expanded="false" aria-controls="new-photo-menu">＋ Add photos</button><div id="new-photo-menu" class="photo-menu" role="group" aria-label="New chat photos" hidden><button id="new-choose-photo" type="button">Choose photos</button><button id="new-paste-photo" type="button">Paste photo</button><p>You can also paste directly into your question.</p></div></div><input id="new-photo-input" type="file" accept="image/*" multiple hidden><p id="new-chat-naming" class="panel-help">Opens this chat on your Mac. If live controls are offline, your first message goes into its queue.</p><button id="new-chat-create" class="primary-button" disabled>Start chat</button></form><p id="new-chat-result" role="status"></p><div class="new-chat-recovery"><button id="new-chat-open" class="quiet-button" type="button" hidden>Open previous chat</button><button id="new-chat-another" class="quiet-button" type="button" hidden>Start another chat</button></div></dialog>
+  <button id="new-chat" class="new-chat-button" type="button" aria-label="Create new chat" disabled><svg class="ui-icon" aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><use href="#icon-compose"/></svg><span>New chat</span></button>
+  <dialog id="new-chat-dialog" class="phone-sheet" aria-labelledby="new-chat-heading">
+    <div class="dialog-heading"><h2 id="new-chat-heading"><svg class="ui-icon" aria-hidden="true"><use href="#icon-compose"/></svg>New chat</h2><button id="new-chat-close" type="button" class="quiet-button">Close</button></div>
+    <form id="new-chat-form">
+      <div class="destination-heading"><label for="new-chat-target">Project</label><span id="new-chat-destination"></span></div>
+      <div class="destination-picker"><svg class="ui-icon" aria-hidden="true"><use href="#icon-folder"/></svg><select id="new-chat-target" required disabled><option value="">Loading projects…</option></select></div>
+      <div id="new-chat-recent" role="group" aria-label="Quick project choices" hidden></div>
+      <button id="new-chat-retry" class="quiet-button" type="button" hidden>Retry projects</button>
+      <div class="new-composer">
+        <div id="new-photo-drafts" class="photo-drafts" hidden></div>
+        <textarea id="new-chat-prompt" aria-label="First message" rows="4" maxlength="8000" placeholder="What would you like to do?" aria-describedby="new-chat-naming"></textarea>
+        <div class="new-input-actions">
+          <button id="new-add-photo" type="button" class="quiet-button" aria-label="Add photos to new chat" aria-expanded="false" aria-controls="new-photo-menu"><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"/></svg>Photos</button>
+          <div id="new-photo-menu" class="photo-menu" role="group" aria-label="New chat photos" hidden><button id="new-choose-photo" type="button">Choose photos</button><button id="new-paste-photo" type="button">Paste photo</button><p>You can also paste directly into your message.</p></div>
+          <input id="new-photo-input" type="file" accept="image/*" multiple hidden>
+          <span id="new-chat-count"></span>
+          <button id="new-chat-create" class="primary-button" disabled>Start chat</button>
+        </div>
+      </div>
+      <p id="new-chat-naming" class="panel-help">Opens on your Mac. Queues if controls are offline.</p>
+    </form>
+    <p id="new-chat-result" role="status"></p>
+    <div class="new-chat-recovery"><button id="new-chat-open" class="quiet-button" type="button" hidden>Open previous chat</button><button id="new-chat-another" class="quiet-button" type="button" hidden>Start another chat</button></div>
+  </dialog>
   <dialog id="file-sheet" class="phone-sheet" aria-labelledby="file-heading">
     <div class="dialog-heading"><h2 id="file-heading">Files &amp; links</h2><button type="button" class="quiet-button" id="files-close">Close</button></div>
     <input id="file-search" type="search" placeholder="Find a file or link" aria-label="Find a file or link">

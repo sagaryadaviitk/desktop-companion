@@ -255,6 +255,11 @@ function renderHome(visible=visibleChats()){
 }
 function statsKey(chats){return [chats.length,chats.filter(chat=>chat.unread).length,chats.filter(chat=>executionStatus(chat)==='working').length];}
 
+function projectTone(name){
+  let hash=0;
+  for(const letter of name||'')hash=(hash*31+letter.charCodeAt(0))>>>0;
+  return String(hash%5);
+}
 function projectLabel(chat){const keys=chat.project_keys||[chat.project_key],filter=el('project-filter').value;return projects.find(project=>project.id===filter&&keys.includes(project.id))||projects.find(project=>project.kind==='project'&&keys.includes(project.id))||projects.find(project=>keys.includes(project.id))||{id:chat.project_key||'',name:chat.workspace||'Personal chat',kind:'folder'};}
 function canArchive(chat){
   return Boolean(connected&&currentStatus?.control?.available&&!chat.archived&&!chat.subagent&&!chat.has_queued_messages&&!workingChat(chat));
@@ -418,7 +423,7 @@ function chatCard(chat,home=false){
   const preview=document.createElement('span');preview.className='chat-preview';preview.textContent=chat.preview?(chat.preview_role==='user'?'You: ':'')+chat.preview:'Open the recorded conversation';
   const meta=document.createElement('span'),workspace=document.createElement('span'),project=projectLabel(chat);
   meta.className='chat-meta';
-  workspace.className='project-label';
+  workspace.className='project-label';workspace.dataset.tone=projectTone(project.name);
   workspace.append(el('folder-icon').content.cloneNode(true),project.name);
   workspace.title=(project.kind==='project'?'Project: ':'Folder: ')+project.name;
   const time=document.createElement('time'),stamp=chat.last_activity_at||chat.last_message_at||chat.updated_at;
@@ -981,7 +986,18 @@ function renderMessages(preservePosition=false){
       const status=document.createElement('p');status.className='answer-receipt';
       status.textContent=answerReceipt;replacement.append(status);
     }
-    if(message.photos?.length){const photos=document.createElement('div');photos.className='message-photos';for(const photo of message.photos){if(!/^\/api\/(?:photos\/[a-f0-9]{32}|response\/[\w-]+\/input\/[\w-]+\/\d{1,3})$/.test(photo.url))continue;const link=document.createElement('a');link.href=photo.url;link.dataset.preview='image';link.setAttribute('aria-haspopup','dialog');link.target='_blank';link.rel='noopener noreferrer';const img=document.createElement('img');img.src=photo.url;img.alt=photo.name||'Attached photo';img.loading='lazy';link.append(img);photos.append(link);}replacement.append(photos);}
+    if(message.photos?.length){
+      const photos=document.createElement('div');photos.className='message-photos';
+      for(const photo of message.photos){
+        if(!/^\/api\/(?:photos\/[a-f0-9]{32}|response\/[\w-]+\/input\/[\w-]+\/\d{1,3})$/.test(photo.url))continue;
+        const link=document.createElement('a');link.href=photo.url;link.dataset.preview='image';
+        link.setAttribute('aria-haspopup','dialog');link.target='_blank';link.rel='noopener noreferrer';
+        const img=document.createElement('img');img.alt=photo.name||'Attached photo';img.loading='lazy';img.decoding='async';
+        img.addEventListener('error',()=>{link.textContent='Photo unavailable · Tap to retry';});
+        img.src=photo.url;link.append(img);photos.append(link);
+      }
+      replacement.append(photos);
+    }
     if(article)article.replaceWith(replacement);article=replacement;
     }
     const group=groups.get(message.id);
@@ -1051,7 +1067,7 @@ function renderResponses(cards){
   for(const card of cards){
     const link=document.createElement('a');link.href=card.url;link.target='_blank';link.rel='noopener noreferrer';
     if(card.kind==='file'&&/\.(?:xlsx|docx|pptx|zip|csv)$/i.test(card.name))link.download=card.name;
-    if(card.kind==='image'&&!card.cloud&&!card.url.includes('/project/')){
+    if(card.kind==='image'&&!card.inline&&!card.cloud&&!card.url.includes('/project/')){
       const image=document.createElement('img');image.src=card.url;image.loading='lazy';image.alt=card.name;link.append(image);
     }
     const preview=['image','snapshot','video','audio'].includes(card.kind);
@@ -1112,8 +1128,11 @@ async function loadEarlier(){
     const data=await api(`/api/chat?id=${encodeURIComponent(id)}&before=${cursor}`);
     if(id!==selected||version!==selectionVersion)return;
     for(const card of data.responses||[])earlierResponses.set(card.url,card);
-    if(selectedData){selectedData.responses=mergeResponses(selectedData.responses);renderResponses(selectedData.responses);}
     for(const message of data.messages)messageMap.set(message.id,message);
+    if(selectedData){
+      selectedData.responses=mergeResponses(selectedData.responses);
+      renderResponses(CompanionConversation.chatFiles(selectedData.responses,messageMap.values(),id));
+    }
     visibleMessageCount+=phonePageSize;
     nextBefore=data.next_before??null;loadedEarlier=true;loadingEarlier=false;renderMessages(true);
   }catch(error){if(id===selected&&version===selectionVersion){loadingEarlier=false;renderMessages();el("command-result").textContent=`Earlier messages could not load: ${error.message}`;}}
@@ -1152,9 +1171,9 @@ async function readCurrentChat() {
     if(connected)showNotice('');
     if(data.control.live?.execution&&currentStatus){currentStatus.execution=currentStatus.execution||{};currentStatus.execution[id]=data.control.live.execution;}
     renderQuestions();
-    renderResponses(data.responses||[]);
     renderPanels(data);
     el("title").textContent=data.title; el("workspace").textContent=projectLabel(data).name||data.workspace||'Personal';
+    el('workspace').dataset.tone=projectTone(el('workspace').textContent);
     const execution=data.control.live?.execution;
     const sync=data.control.live?.connected?'Synced with Mac':'Viewing Mac history';
     const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
@@ -1178,6 +1197,7 @@ async function readCurrentChat() {
 
     }
     updateMessageWindow(data);
+    renderResponses(CompanionConversation.chatFiles(data.responses,messageMap.values(),id));
     if(!loadedEarlier)nextBefore=data.next_before??null;
     renderMessages();
     displayedRevision=data.message_revision;
@@ -1275,15 +1295,15 @@ function placePhoneControls(){
   for(const id of ['file-sheet','filter-sheet'])if(el(id).open)el(id).close();
   if(phone){
     el('file-list').append(el('response-assets'));
+    el('sidebar-footer').append(el('new-chat'));
     el('filter-content').append(filterBar,el('projects'));
     el('browse-options').open=true;
-    el('create-slot').append(el('new-chat'));
   }else{
     el('files-home').after(el('response-assets'));
+    el('new-chat-dialog').before(el('new-chat'));
     el('inbox-message').before(filterBar);
     el('browse-options').open=false;
     el('chats').before(el('projects'));
-    el('create-home').after(el('new-chat'));
   }
   filterFiles();
   if(selectedData){
@@ -1514,7 +1534,7 @@ function backToChats(){
 }
 function newChatProject(){return el('project-filter').value||(!document.body.classList.contains('home-open')?selectedData?.project_key:'')||'personal';}
 function post(path,payload){return api(path,{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)});}
-if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,preparePhoto,draftStore:newChatDrafts,isConnected:()=>connected,getVersion:()=>authVersion,onCreated:async(result,draft,submitted)=>{
+if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,preparePhoto,draftStore:newChatDrafts,getRecentProjects:()=>mainChats().flatMap(chat=>chat.project_keys||[chat.project_key]),isConnected:()=>connected,getVersion:()=>authVersion,onCreated:async(result,draft,submitted)=>{
   if(submitted&&['sent','queued'].includes(result.delivery?.state)){
     const id='initial:'+result.thread_id;
     deliveryReceipts.begin(result.thread_id,id,submitted.message,submitted.photos,result.delivery.state==='queued'?CompanionConversation.queueKey(null):null);

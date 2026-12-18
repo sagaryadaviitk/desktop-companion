@@ -115,6 +115,40 @@ class ResponseAssetsTests(unittest.TestCase):
         path.unlink();path.symlink_to(self.history.state)
         with self.assertRaises(OSError):self.assets.read(CHAT,'input','paste',1)
 
+    def test_expired_clipboard_fallback_requires_exact_session_turn_marker_and_user_role(self):
+        path=self.root/('codex-clipboard-'+'a'*36+'.png')
+        directory=self.history.home/'sessions'
+        directory.mkdir()
+        location=directory/('rollout-example-'+CHAT+'.jsonl')
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute('ALTER TABLE thread_items ADD COLUMN turn_id TEXT')
+            content={'content':[{'type':'text','text':'Review this'},{'type':'localImage','path':str(path)}]}
+            db.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?,?)',(CHAT,'past','userMessage',json.dumps(content),100,None,None,55,'turn'))
+        with closing(sqlite3.connect(self.history.state)) as db,db:
+            db.execute('ALTER TABLE threads ADD COLUMN rollout_path TEXT')
+            db.execute('UPDATE threads SET rollout_path=? WHERE id=?',(str(location),CHAT))
+        def record(thread=CHAT,turn='turn',role='user',source=path):
+            header={'type':'session_meta','payload':{'id':thread}}
+            parts=[{'type':'input_text','text':f'<image name=[Image #1] path="{source}">'},
+                   {'type':'input_image','image_url':'data:image/png;base64,'+self.encoded},
+                   {'type':'input_text','text':'</image>'}]
+            item={'type':'response_item','payload':{'type':'message','role':role,'content':parts,
+                  'internal_chat_message_metadata_passthrough':{'turn_id':turn}}}
+            location.write_text(json.dumps(header)+'\n'+json.dumps(item)+'\n')
+        def image():
+            return self.assets.read(CHAT,'input','past',1)
+        record()
+        self.assertEqual(image(),(self.image,'image/png'))
+        self.assertFalse(path.exists())
+        for change in ({'turn':'other'}, {'thread':'other'}, {'role':'assistant'}, {'source':'other.png'}):
+            record(**change)
+            with self.assertRaises(KeyError):image()
+        record()
+        other=self.root/'outside.jsonl'
+        location.rename(other)
+        location.symlink_to(other)
+        with self.assertRaises(KeyError):image()
+
     def test_browser_directive_skipped_in_both_preview_and_messages_preserving_literal_examples(self):
         directive='::browser-complete{title="Checked files"}'
         def put(db,key,text,phase,ordinal):

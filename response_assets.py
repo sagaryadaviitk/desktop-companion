@@ -13,6 +13,7 @@ import re
 import sqlite3
 
 from report_assets import pack_report
+from read_cache import ReadCache
 from urllib.parse import urlsplit, unquote
 
 ID = re.compile(r'[a-zA-Z0-9_-]{1,100}')
@@ -176,11 +177,99 @@ def project_version(thread, path, info):
     return hashlib.sha256(json.dumps(key).encode()).hexdigest()
 
 
+CLIPBOARD_NAME = re.compile(r'codex-clipboard-[0-9a-f-]{36}\.png')
+CLIPBOARD_RECORD_LIMIT = 8 * 1024 * 1024
+
+
+def clipboard_offsets(stream, size, archived):
+    """Keep only offsets of potential attachments. Never cache image bytes or message text."""
+    offsets = []
+    # Older archives may have no other surviving copy. Bound both scanning and peak memory.
+    head = min(size, (224 if archived else 40) * 1024 * 1024)
+    tail = max(head, size - 40 * 1024 * 1024)
+    for start, end in ((0, head), (tail, size)):
+        if start == end:
+            continue
+        stream.seek(max(0, start - 1))
+        complete = not start or stream.read(1) == b'\n'
+        while stream.tell() < end:
+            offset = stream.tell()
+            line = stream.readline(min(end-offset, CLIPBOARD_RECORD_LIMIT))
+            if not line:
+                break
+            if complete and line.endswith(b'\n') and b'codex-clipboard-' in line and b'"input_image"' in line:
+                offsets.append((offset, len(line)))
+            complete = line.endswith(b'\n')
+    return offsets[-512:]
+
+
+def clipboard_image(line, turn, path):
+    record = json.loads(line)
+    if not isinstance(record,dict) or record.get('type')!='response_item':
+        return None
+    msg = record.get('payload')
+    if not isinstance(msg,dict) or msg.get('type')!='message' or msg.get('role')!='user':
+        return None
+    meta = msg.get('internal_chat_message_metadata_passthrough')
+    if not isinstance(meta,dict) or meta.get('turn_id')!=turn:
+        return None
+    parts = msg.get('content')
+    if not isinstance(parts,list) or not all(isinstance(part,dict) for part in parts):
+        return None
+    marker = re.compile(r'<image name=\[Image #\d+\] path="'+re.escape(path)+r'">')
+    for before, image, after in zip(parts, parts[1:], parts[2:]):
+        if (before.get('type')=='input_text' and marker.fullmatch(str(before.get('text')))
+                and image.get('type')=='input_image' and after.get('type')=='input_text'
+                and after.get('text')=='</image>'):
+            return photo(image.get('image_url'))
+    return None
+
+
 class ResponseAssets:
     def __init__(self, store, history):
         self.store=Path(store)
         self.history=history
         self.cloud_reads = threading.BoundedSemaphore(2)
+        self.clipboard_index = ReadCache(capacity=8)
+        self.clipboard_reads = threading.BoundedSemaphore(2)
+
+    def archived_input(self, thread, ident, value, path):
+        """Recover an expired clipboard attachment only from its own native user turn."""
+        if not CLIPBOARD_NAME.fullmatch(Path(path).name):
+            raise KeyError('Photo unavailable')
+        if not self.history.public_text('userMessage',value) and any(
+                isinstance(p,dict) and p.get('type')=='text' and str(p.get('text') or '').strip()
+                for p in value.get('content',[])):
+            raise KeyError('Photo unavailable')
+        with closing(sqlite3.connect(self.history.history.as_uri()+'?mode=ro',uri=True)) as db:
+            row = db.execute("SELECT turn_id FROM thread_items WHERE thread_id=? AND item_id=? AND item_type='userMessage'",(thread,ident)).fetchone()
+        if not row or not row[0]:
+            raise KeyError('Photo unavailable')
+        turn = row[0]
+        with closing(sqlite3.connect(self.history.state.as_uri()+'?mode=ro',uri=True)) as db:
+            row = db.execute('SELECT rollout_path FROM threads WHERE id=?',(thread,)).fetchone()
+        location = Path(row[0]) if row and isinstance(row[0],str) else Path()
+        home = self.history.home
+        archived = location.is_relative_to(home/'archived_sessions')
+        if (not archived and not location.is_relative_to(home/'sessions')) or not location.name.endswith('-'+thread+'.jsonl'):
+            raise KeyError('Photo unavailable')
+        with self.clipboard_reads, project_stream(home,location) as (stream,info):
+            if cloud_only(info):
+                raise KeyError('Photo unavailable')
+            header = json.loads(stream.readline(512*1024))
+            if (not isinstance(header,dict) or header.get('type')!='session_meta'
+                    or not isinstance(header.get('payload'),dict) or header['payload'].get('id')!=thread):
+                raise KeyError('Photo unavailable')
+            key = (thread,info.st_ino,info.st_size,info.st_mtime_ns)
+            offsets = self.clipboard_index.get(key,lambda:clipboard_offsets(stream,info.st_size,archived),ttl=300)
+            for offset,length in reversed(offsets):
+                stream.seek(offset)
+                line = stream.read(length)
+                if path.encode() in line and line.endswith(b'\n'):
+                    result = clipboard_image(line,turn,path)
+                    if result:
+                        return result
+        raise KeyError('Photo unavailable')
 
     def output_settings(self):
         settings = self.store.with_name('chat-outputs.json')
@@ -434,6 +523,15 @@ class ResponseAssets:
                     parts=value.get('content') or []
                     if kind=='input' and 0<=index<len(parts) and isinstance(parts[index],dict):
                         part=parts[index]
-                        if part.get('type')=='localImage':return (*read_attached_raster(part.get('path')), Path(part['path']).name)
+                        if part.get('type')=='localImage':
+                            path = part.get('path')
+                            try:
+                                image = read_attached_raster(path)
+                            except FileNotFoundError:
+                                try:
+                                    image = self.archived_input(thread,ident,value,path)
+                                except (OSError,sqlite3.Error,ValueError) as error:
+                                    raise KeyError('Photo unavailable') from error
+                            return (*image,Path(path).name)
                         if part.get('type')=='image':return (*photo(part.get('image_url') or part.get('url')), None)
         raise KeyError('Response unavailable')

@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from access import AccessStore, COOKIE_NAME, RemoteSettings
 from companion import Bridge, CommandJournal, CompanionServer
@@ -41,6 +42,35 @@ class MediaStoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_failed_new_poster_does_not_strand_video_or_remove_prior_files(self):
+        folder = self.store.root / IDENTIFIER
+        original = set(folder.iterdir())
+        index = (self.store.root / 'index.json').read_bytes()
+        for data in [VIDEO, VIDEO + b'new version']:
+            (self.source / 'pilot.mp4').write_bytes(data)
+            with self.assertRaises(ValueError):
+                self.store.publish(self.source / 'pilot.mp4', IDENTIFIER, 'Review', poster=self.source / 'missing.png')
+            self.assertEqual(set(folder.iterdir()), original)
+            self.assertEqual((self.store.root / 'index.json').read_bytes(), index)
+
+    def test_streaming_fallback_is_private_and_independent(self):
+        source = self.source / 'pilot.mp4'
+        with patch('media.clone_snapshot', return_value=False):
+            self.store.publish(source, 'fallback', 'Review')
+        target, = (self.store.root / 'fallback').iterdir()
+        self.assertNotEqual(source.stat().st_ino, target.stat().st_ino)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        source.write_bytes(b'changed')
+        self.assertEqual(target.read_bytes(), VIDEO)
+
+    def test_index_overflow_preserves_readable_catalog(self):
+        index = (self.store.root / 'index.json').read_bytes()
+        with patch.object(self.store, '_records', return_value={'large': 'x' * 999999}):
+            with self.assertRaisesRegex(ValueError, 'capacity'):
+                self.store.publish(self.source / 'pilot.mp4', 'full', 'Review')
+        self.assertEqual((self.store.root / 'index.json').read_bytes(), index)
+        self.assertFalse(list((self.store.root / 'full').iterdir()))
 
     def test_published_copy_is_exact_and_independent_of_source(self):
         self.assertEqual(self.item['bytes'], len(VIDEO))
