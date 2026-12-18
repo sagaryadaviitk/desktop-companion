@@ -120,23 +120,49 @@ def project_targets(text):
                 yield target, path
 
 
-@contextmanager
-def project_stream(root, path):
-    """Open below an approved root, checking each component without following links."""
+def check_project_path(root, path):
     parts = path.relative_to(root).parts
     if not parts or any(p.startswith('.') or PRIVATE_NAME.search(p) for p in parts):
         raise KeyError('Private path')
+
+
+def check_output(info):
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        raise KeyError('Not an output file')
+    return info
+
+
+def project_metadata(root, path, directories):
+    # Listing a conversation must never open cloud files or request directory
+    # contents. These checks are hints only. The stream independently verifies
+    # the entire path and compares the opened descriptor to this version.
+    check_project_path(root, path)
+    for directory in reversed(path.parents):
+        if directory not in directories:
+            directories[directory] = stat.S_ISDIR(directory.lstat().st_mode)
+        if not directories[directory]:
+            raise KeyError('Invalid directory')
+    return check_output(path.lstat())
+
+
+@contextmanager
+def project_stream(root, path):
+    """Open below an approved root without following links, even during a rename."""
+    check_project_path(root, path)
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY
+    if hasattr(os, 'O_NOFOLLOW_ANY'):
+        # macOS can check every component without opening parent directories.
+        with os.fdopen(os.open(path, os.O_NONBLOCK | os.O_RDONLY | os.O_NOFOLLOW_ANY),'rb') as stream:
+            yield stream, check_output(os.fstat(stream.fileno()))
+        return
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for name in (*root.parts[1:], *parts[:-1]):
+        for name in path.parts[1:-1]:
             child = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=fd)
             os.close(fd)
             fd = child
-        with os.fdopen(os.open(parts[-1], os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY, dir_fd=fd),'rb') as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-                raise KeyError('Not an output file')
-            yield stream, info
+        with os.fdopen(os.open(path.name, flags, dir_fd=fd),'rb') as stream:
+            yield stream, check_output(os.fstat(stream.fileno()))
     finally:
         os.close(fd)
 
@@ -174,7 +200,7 @@ class ResponseAssets:
                 return ()
             return tuple(p for item in roots if isinstance(item,str) and item
                          for p in [Path(item)] if p.is_absolute() and len(p.parts)>3
-                         and '..' not in p.parts and p != Path.home() and p.resolve()==p)
+                         and '..' not in p.parts and p != Path.home() and '\x00' not in item)
         except (TypeError,ValueError,OSError,RuntimeError):
             return ()
 
@@ -184,6 +210,7 @@ class ResponseAssets:
             return []
         aliases = {a for card in existing for a in card.get('aliases',())}
         cards = {}
+        directories = {}
         budget=512
         for message in reversed(messages):
             item = message.get('ordinal')
@@ -205,8 +232,8 @@ class ResponseAssets:
                         cards[path]['aliases'].append(target)
                     continue
                 try:
-                    with project_stream(root,path) as (_,info):
-                        version = project_version(thread,path,info)
+                    info = project_metadata(root,path,directories)
+                    version = project_version(thread,path,info)
                 except (KeyError,ValueError,OSError):
                     continue
                 cards[path] = dict(name=path.name,kind=media_kind(PROJECT_TYPES[path.suffix.lower()]),
@@ -232,25 +259,33 @@ class ResponseAssets:
             workspace = db.execute('SELECT cwd FROM threads WHERE id=?',(thread,)).fetchone()
         if not workspace:
             raise KeyError('Missing conversation')
-        for _,path in project_targets(text):
+        directories = {}
+        for index,(_,path) in enumerate(project_targets(text)):
+            if index >= 512:
+                break
             if not path.is_absolute():
                 path = Path(workspace[0] or '')/path
             root = next((r for r in roots if path.is_relative_to(r)),None)
             if not root:
                 continue
             try:
+                info = project_metadata(root,path,directories)
+                if project_version(thread,path,info)!=version:
+                    continue
                 with ExitStack() as stack:
+                    if cloud_only(info):
+                        if not self.cloud_reads.acquire(blocking=False):
+                            raise BlockingIOError('Waiting for cloud download')
+                        stack.callback(self.cloud_reads.release)
                     stream,info = stack.enter_context(project_stream(root,path))
                     if project_version(thread,path,info)!=version:
                         continue
                     handle = stack.pop_all()
+            except BlockingIOError:
+                raise
             except (ValueError,OSError,KeyError):
                 continue
             with handle:
-                if cloud_only(info):
-                    if not self.cloud_reads.acquire(blocking=False):
-                        raise BlockingIOError('Waiting for cloud download')
-                    handle.callback(self.cloud_reads.release)
                 yield stream,dict(name=path.name,mime=PROJECT_TYPES[path.suffix.lower()]),info
             return
         raise KeyError('Output changed or removed')

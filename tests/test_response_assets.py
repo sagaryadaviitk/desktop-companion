@@ -162,6 +162,18 @@ class ProjectOutputTests(unittest.TestCase):
             db.execute("UPDATE thread_items SET item_json=? WHERE item_id='4'",(json.dumps({'text':text}),))
         return self.assets.project_links(CHAT,self.history.read_thread(CHAT)['messages'],self.root,[])
 
+    def test_listing_and_seek_never_open_unrelated_files(self):
+        from unittest.mock import patch
+        from response_assets import project_stream
+        other=self.folder/'another.jpg'
+        other.write_bytes(b'unsolicited')
+        with patch('response_assets.project_stream', wraps=project_stream) as opened:
+            cards=self.record(f'![other]({other}) [wanted]({self.file})')
+            opened.assert_not_called()
+            with self.assets.open_project(CHAT,cards[1]['url'].split('/')[-1]) as (stream,_,_):
+                self.assertEqual(stream.read(),b'example')
+            opened.assert_called_once_with(self.folder,self.file)
+
     def test_paths_stay_bound_to_chat_message_and_version(self):
         card,=self.record(f'![alt](<{self.file}>) [file]({self.file.as_uri()}) [again](outputs/my%20image.jpg)')
         self.assertEqual(len(card['aliases']),3)
