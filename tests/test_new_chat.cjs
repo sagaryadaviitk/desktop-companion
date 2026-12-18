@@ -1,5 +1,5 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const vm=require('node:vm');
-function fixture(storage=new Map(),targetWait=null,draftStore){
+function fixture(storage=new Map(),targetWait=null,draftStore,extra=[]){
  let seq=0,auth=1,posts=[],created=[],fail=false,delivery='sent';const nodes={};
  class Element{constructor(){this.dataset={};this.value='';this.hidden=false;this.disabled=false;this.listeners={};this.children=[];this.open=false;this.options=[];}addEventListener(n,f){this.listeners[n]=f;}replaceChildren(...items){this.children=items;this.options=[];if(this===nodes['new-chat-target'])this.value='';}append(...items){this.children.push(...items);this.options.push(...items);if(this===nodes['new-chat-target']&&!this.value)this.value=items[0]?.value||'';}setAttribute(){}showModal(){this.open=true;}close(){this.open=false;}}
  for(const id of ['new-chat-recent','new-chat-retry','new-chat-count','new-chat-dialog','new-chat-prompt','new-chat-target','new-chat-result','new-chat-close','new-chat-create','new-chat-destination','new-add-photo','new-photo-drafts','new-chat-open','new-chat-another','new-chat-form'])nodes[id]=new Element();
@@ -8,7 +8,7 @@ function fixture(storage=new Map(),targetWait=null,draftStore){
  vm.runInNewContext(fs.readFileSync(__dirname+'/../web/attachments.js','utf8'),root);
  root.CompanionViewer=root.window.CompanionViewer;
  vm.runInNewContext(fs.readFileSync(__dirname+'/../web/new_chat.js','utf8'),root);
- const flow=root.window.CompanionNewChat.install({draftStore,getRecentProjects:()=>['project:one','project:one','missing'],api:async path=>{if(path.startsWith('/api/chats/creation'))return{state:'created',thread_id:'previous-chat'};if(typeof targetWait==='function')await targetWait();else if(targetWait)await targetWait;return{available:true,targets:[{id:'personal',name:'Personal chat',project_key:'personal',available:true},{id:'project-target',name:'Scripts',folder:'scripts',project_key:'project:one',available:true}]};},post:async(path,payload)=>{posts.push({path,payload:JSON.parse(JSON.stringify(payload))});if(path==='/api/photos')return{id:'a'.repeat(32),url:'/api/photos/test',name:'Photo'};if(fail){fail=false;throw new Error('Lost connection');}return{state:'created',thread_id:'created-chat',delivery:{state:delivery,message:'Delivery '+delivery}};},preparePhoto:async()=> 'data:image/jpeg;base64,OWN_PHOTO',isConnected:()=>true,getVersion:()=>auth,onCreated:async(...args)=>created.push(args)});
+ const flow=root.window.CompanionNewChat.install({draftStore,getRecentProjects:()=>['project:one','project:one','missing'],api:async path=>{if(path.startsWith('/api/chats/creation'))return{state:'created',thread_id:'previous-chat'};if(typeof targetWait==='function')await targetWait();else if(targetWait)await targetWait;return{available:true,targets:[{id:'personal',name:'Personal chat',project_key:'personal',available:true},{id:'project-target',name:'Scripts',folder:'scripts',project_key:'project:one',available:true},...extra]};},post:async(path,payload)=>{posts.push({path,payload:JSON.parse(JSON.stringify(payload))});if(path==='/api/photos')return{id:'a'.repeat(32),url:'/api/photos/test',name:'Photo'};if(fail){fail=false;throw new Error('Lost connection');}return{state:'created',thread_id:'created-chat',delivery:{state:delivery,message:'Delivery '+delivery}};},preparePhoto:async()=> 'data:image/jpeg;base64,OWN_PHOTO',isConnected:()=>true,getVersion:()=>auth,onCreated:async(...args)=>created.push(args)});
  return {nodes,flow,posts,created,storage,attachment:()=>attachment,fail:()=>fail=true,delivery:v=>delivery=v,signOut:()=>auth++,type(value){nodes['new-chat-prompt'].value=value;nodes['new-chat-prompt'].listeners.input();},submit:()=>nodes['new-chat-form'].listeners.submit({preventDefault(){}})};
 }
 test('project context is selected, but closing and reopening keeps the drafted destination',async()=>{
@@ -75,4 +75,15 @@ test('project lookup failure offers read-only retry with the intended project an
  const retry=f.nodes['new-chat-retry'];assert.equal(retry.hidden,false);await retry.listeners.click();
  assert.equal(retry.hidden,true);assert.equal(f.nodes['new-chat-target'].value,'project-target');
  assert.equal(f.nodes['new-chat-prompt'].value,'Pending');assert.equal(f.posts.length,0);
+});
+
+test('multiple project roots use the uniquely named folder as a shortcut and preserve explicit picks',async()=>{
+ const root={project_key:'project:one',name:'Scripts',folder:'Scripts',id:'root-two',available:true};
+ const f=fixture(new Map(),null,new Map(),[root]);await f.flow.open();
+ const recent=f.nodes['new-chat-recent'];assert.equal(recent.children[1].value,'root-two');
+ recent.children[1].listeners.click();assert.equal(f.nodes['new-chat-target'].value,'root-two');
+ f.type('Use that folder');await f.flow.open();assert.equal(f.nodes['new-chat-target'].value,'root-two');
+ const ambiguous=fixture(new Map(),null,new Map(),[root,{...root,id:'root-three'}]);await ambiguous.flow.open();
+ assert.equal(ambiguous.nodes['new-chat-recent'].hidden,true);
+ assert.equal(ambiguous.nodes['new-chat-target'].children.length,4);
 });

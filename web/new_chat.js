@@ -13,13 +13,17 @@ window.CompanionNewChat={install({api,post,preparePhoto,isConnected,onCreated,ge
  function renderShortcuts(){
   const panel=el('new-chat-recent');
   shortcuts=[];panel.replaceChildren();
-  // A project with several folders requires a selection in the full picker.
+  // Shortcuts always name one specific, available folder. The full picker keeps every root.
   for(const key of new Set(['personal',...(targets.length?getRecentProjects():[])])){
-   const matches=targets.filter(t=>t.project_key===key);
-   if(!key||matches.length!==1||!matches[0].available)continue;
-   const choice=matches[0],button=document.createElement('button');
+   const matches=targets.filter(t=>t.project_key===key&&t.available);
+   if(!key||!matches.length)continue;
+   const matchingName=matches.filter(t=>t.name===t.folder);
+   const choice=matches.length===1?matches[0]:matchingName.length===1?matchingName[0]:null;
+   if(!choice)continue;
+   const button=document.createElement('button');
    button.type='button';button.textContent=choice.id==='personal'?'Personal':choice.name;
    button.title=choice.name;button.value=choice.id;
+   if(matches.length>1)button.setAttribute('aria-label',choice.name+' · '+choice.folder+' folder');
    button.addEventListener('click',()=>choose(choice.id));panel.append(button);shortcuts.push(button);
    if(shortcuts.length===3)break;
   }
@@ -34,7 +38,9 @@ window.CompanionNewChat={install({api,post,preparePhoto,isConnected,onCreated,ge
   for(const button of shortcuts){button.disabled=target.disabled;button.setAttribute('aria-pressed',String(button.value===target.value));}
   el('new-chat-create').textContent=busy?'Starting…':attempt?'Check previous request':'Start chat';
   el('new-add-photo').disabled=locked||uploading||photos.length>=3||!isConnected();
-  const destination=targets.find(t=>t.id===target.value);el('new-chat-destination').textContent=loadingTargets?'Loading…':destination&&destination.folder!==destination.name&&destination.id!=='personal'?destination.folder||'':'';
+  const destination=targets.find(t=>t.id===target.value);
+  const showFolder=destination&&destination.id!=='personal'&&destination.folder!==destination.name&&targets.filter(t=>t.project_key===destination.project_key).length===1;
+  el('new-chat-destination').textContent=loadingTargets?'Loading…':showFolder?destination.folder||'':'';
   el('new-chat-open').hidden=!createdResult?.thread_id;
   const key=JSON.stringify([locked,uploading,photos.map(photo=>photo.id)]);
   if(previewKey===key)return;
