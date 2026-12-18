@@ -583,3 +583,17 @@ test('chat files merge generated images and attached photos once within their ow
  assert.deepEqual(Array.from(files,x=>x.url),[url,input,photo]);assert.ok(files.every(x=>x.inline));
  assert.equal(ui.chatFiles([{url}],messages,'t').length,3);assert.equal(ui.chatFiles([],messages.slice(0,1),'other').length,0);
 });
+
+test('project tones are stable across list order and keep Personal distinct',()=>{
+ const projects=['project:a','project:b','project:c','personal'];
+ const tones=projects.map(ui.projectTone);
+ assert.equal(new Set(tones).size,4);
+ assert.deepEqual(projects.reverse().map(ui.projectTone).reverse(),tones);
+});
+
+test('six saved projects get distinct colors even when their hashes collide',()=>{
+ const projects=['a','g','m','s','y','z'].map(id=>({id,kind:'project'}));
+ const tones=ui.projectTones(projects);
+ assert.equal(new Set(tones.values()).size,6);
+ assert.deepEqual([...ui.projectTones([{id:'folder',kind:'folder'},...projects.reverse()])],[...tones]);
+});

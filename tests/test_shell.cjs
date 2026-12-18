@@ -40,7 +40,7 @@ function keyboardFixture(){
   querySelector(){return nodes.icon;}
   closest(selector){if(selector.startsWith('#messages')||selector.startsWith('#chats'))return state.outside?null:nodes.messages;if(selector.startsWith('.topbar'))return null;return state.blocked?this:null;}
  }
- for(const id of ['instruction','messages','manual-refresh','pull-refresh','pull-refresh-label','icon'])nodes[id]=new Element();
+ for(const id of ['new-chat-prompt','instruction','messages','manual-refresh','pull-refresh','pull-refresh-label','icon'])nodes[id]=new Element();
  const input=nodes.instruction;input.value='Keep draft';input.selectionStart=input.selectionEnd=7;
  const document={activeElement:input,documentElement:{dataset:{},style:{setProperty(){}}},body:{classList:{contains:name=>classes.has(name)}},getElementById:id=>nodes[id],querySelector:s=>s==='.topbar'?nodes.messages:state.dialog?{}:null,addEventListener:(name,fn,options)=>{(listeners[name]??=[]).push(fn);fn.options=options;}};
  input.blur=()=>{state.blurs++;document.activeElement=null;classes.delete('keyboard-open');};
@@ -156,4 +156,21 @@ test('revealing a clipped answer includes its action and uses only the containin
  ui.revealEditor(field);assert.equal(inner.scrollTop,26);assert.equal(dialog.scrollTop,46);
  ui.revealEditor({...field,...box(65,220)});assert.equal(inner.scrollTop,26);
  ui.revealEditor({...field,...box(50,125)});assert.equal(inner.scrollTop,20);
+});
+
+test('swiping beside attachments dismisses only the matching keyboard and preserves other gestures',()=>{
+ for(const isNew of [true,false]){
+  for(const action of ['down','horizontal','button','other']){
+   const f=keyboardFixture();f.state.dialog=isNew;
+   if(isNew){
+    const prompt=f.nodes['new-chat-prompt'];prompt.blur=f.input.blur;f.document.activeElement=prompt;
+   }
+   const start=f.event(),selector=(action==='other'?!isNew:isNew)?'.new-composer':'.composer-area';
+   start.target.closest=sel=>sel.includes(selector)||(action==='button'&&sel.includes('button'))?start.target:null;
+   f.fire('touchstart',start);
+   if(action==='horizontal')f.fire('touchmove',f.event(58,13));
+   f.fire('touchmove',f.event(13,74));f.fire('touchmove',f.event(13,104));
+   assert.equal(f.state.blurs,action==='down'?1:0,action);
+  }
+ }
 });

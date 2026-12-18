@@ -66,20 +66,26 @@ window.CompanionShell=(()=>{
   });
  }
  function installKeyboard({isMobile}){
-  const input=document.getElementById('instruction');let gesture=null;
-  const selecting=()=>window.getSelection?.()?.isCollapsed===false||input.selectionStart!==input.selectionEnd;
+  const reply=document.getElementById('instruction'),first=document.getElementById('new-chat-prompt');
+  let gesture=null;
+  const selecting=input=>window.getSelection?.()?.isCollapsed===false||input.selectionStart!==input.selectionEnd;
   const zoomed=()=>Math.abs((window.visualViewport?.scale||1)-1)>.05;
   const cancel=()=>{gesture=null;};
   document.addEventListener('touchstart',event=>{
    cancel();
-   if(!isMobile()||event.touches.length!==1||zoomed()||document.activeElement!==input||!document.body.classList.contains('keyboard-open')||document.querySelector('dialog[open]')||selecting())return;
-   const target=event.target;
-   if(!(target instanceof Element)||!target.closest('#messages')||target.closest('a,button,input,textarea,select,[contenteditable],.code-block,.table-scroll'))return;
-   const touch=event.touches[0];gesture={x:touch.clientX,y:touch.clientY,finger:touch.identifier};
+   if(!isMobile()||event.touches.length!==1||zoomed()||!document.body.classList.contains('keyboard-open'))return;
+   const input=document.activeElement,target=event.target;
+   if(!input||!(target instanceof Element))return;
+   if(input===reply){
+    if(document.querySelector('dialog[open]')||!target.closest('#messages,.composer-area'))return;
+   }else if(input!==first||!target.closest('#new-chat-dialog .new-composer'))return;
+   if(selecting(input)||target.closest('a,button,input,textarea,select,[contenteditable],.code-block,.table-scroll,.photo-menu'))return;
+   const touch=event.touches[0];gesture={input,x:touch.clientX,y:touch.clientY,finger:touch.identifier};
   },{passive:true});
   document.addEventListener('touchmove',event=>{
    if(!gesture)return;
-   if(event.touches.length!==1||document.activeElement!==input||selecting()||zoomed()){cancel();return;}
+   const {input}=gesture;
+   if(event.touches.length!==1||document.activeElement!==input||selecting(input)||zoomed()){cancel();return;}
    const touch=event.touches[0];if(touch.identifier!==gesture.finger){cancel();return;}
    const dy=touch.clientY-gesture.y,dx=Math.abs(touch.clientX-gesture.x);
    if(dy< -12||(dx>18&&dx>Math.abs(dy))){cancel();return;}

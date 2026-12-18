@@ -5,7 +5,26 @@ const turnOutcomes={completed:'completed',interrupted:'paused',failed:'failed'};
 const inboxClock=new Intl.DateTimeFormat([],{hour:'numeric',minute:'2-digit'});
 const inboxDay=new Intl.DateTimeFormat([],{month:'short',day:'numeric'});
 const inboxYear=new Intl.DateTimeFormat([],{month:'short',day:'numeric',year:'numeric'});
+const projectPalette=['blue','mint','violet','sand','rose','aqua'];
 window.CompanionConversation={
+ projectTone(id){
+  if(!id||id==='personal')return 'personal';
+  let hash=0;
+  for(const char of id)hash=(Math.imul(hash,31)+char.codePointAt(0))>>>0;
+  return projectPalette[hash%projectPalette.length];
+ },
+ // Allocate saved projects first so a newly loaded folder never displaces one.
+ projectTones(projects){
+  const tones=new Map(),used=new Set();
+  const ids=projects.filter(p=>p.kind==='project').map(p=>p.id).sort();
+  for(const id of ids){
+   if(used.size===projectPalette.length)used.clear();
+   const preferred=this.projectTone(id);
+   const tone=used.has(preferred)?projectPalette.find(color=>!used.has(color)):preferred;
+   tones.set(id,tone);used.add(tone);
+  }
+  return tones;
+ },
  // Include loaded attachments without downloading them or indexing arbitrary message links.
  chatFiles(cards,messages,thread){
   const files=[...(cards||[])],seen=new Set(files.map(card=>card.url));

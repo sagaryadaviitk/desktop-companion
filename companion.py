@@ -973,7 +973,14 @@ class Handler(BaseHTTPRequestHandler):
             return {**result,'delivery':{'state':'pending','message':'Chat created. Waiting to verify its saved project; your question has not been sent.'}}
         if not verified:
             return {**result,'delivery':{'state':'blocked','message':'The selected project could not be verified. Open this chat and check its project before sending.'}}
-        if result.get('project_verified') is False and not result.get('desktop_opened'):
+        if payload.get('model'):
+            try:
+                saved = self.server.new_chat.metadata(thread_id)['model']
+            except (OSError,sqlite3.Error,RuntimeUnavailable):
+                saved = None
+            if saved != payload['model']:
+                return {**result,'delivery':{'state':'blocked','message':'The selected model was not confirmed. Your first message was not sent.'}}
+        if (result.get('project_verified') is False or payload.get('model')) and not result.get('desktop_opened'):
             def open_verified():
                 try:self.server.new_chat.opener(thread_id)
                 except (OSError,subprocess.SubprocessError) as error:
@@ -1395,7 +1402,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.server.new_chat or not self.server.bridge.availability()['available']:
                     return self.reply(409,{'error':'New chat is unavailable in this viewer.'})
                 payload=self.read_payload()
-                if set(payload)-{'command_id','target_id','title','message','photos','draft_id','queue_if_offline'}:raise ValueError('Unexpected creation fields.')
+                if set(payload)-{'command_id','target_id','title','message','photos','draft_id','queue_if_offline','model'}:raise ValueError('Unexpected creation fields.')
+                model=payload.get('model')
+                if 'model' in payload and ('message' not in payload or not isinstance(model,str) or not 1<=len(model)<=100):
+                    raise ValueError('Invalid model for this chat.')
                 if 'queue_if_offline' in payload and ('message' not in payload or not isinstance(payload['queue_if_offline'],bool)):raise ValueError('Invalid first message delivery option.')
                 identity=payload.get('command_id');target_id=payload.get('target_id');title=payload.get('title','')
                 if not isinstance(identity,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}',identity) or not isinstance(target_id,str):
@@ -1413,8 +1423,17 @@ class Handler(BaseHTTPRequestHandler):
                     title=prompt_title(redact(message),bool(photos))
                     canonical.update(title=title,message=message,photos=photos,draft_id=draft_id,owner=owner)
                     if payload.get('queue_if_offline'):canonical['queue_if_offline']=True
+                if model:canonical['model']=model
                 def create_chat():
-                    try:return self.server.new_chat.create(target_id,title)
+                    # Validate only new requests. A lost acknowledgement must still
+                    # resolve to the original receipt if the catalog later changes.
+                    if model:
+                        models=self.server.account.snapshot()['models'] if self.server.account else []
+                        if not any(item['id']==model for item in models):
+                            raise ControlError('That model is unavailable. Choose a different model or Mac default.')
+                    try:
+                        if model:return self.server.new_chat.create(target_id,title,model=model)
+                        return self.server.new_chat.create(target_id,title)
                     except ValueError as error:raise ControlError(str(error)) from error
                     except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
                 result=self.server.journal.execute(identity,canonical,create_chat)

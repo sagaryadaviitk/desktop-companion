@@ -5,7 +5,7 @@ let chats = [], selected = null, selectedData = null, csrf = "", refreshing = fa
 let earlierResponses=new Map();
 let messageMap = new Map(), nextBefore = null, loadedEarlier = false, loadingEarlier = false;
 const drafts=CompanionConversation.draftMap('text'),newChatDrafts=CompanionConversation.draftMap('new-chat');
-let projects=[], projectSignature="", panelSignature="", activeView="conversation", initialSelectionPending=true, conversationNeedsScroll=true;
+let projects=[], projectTones=new Map(), projectSignature="", panelSignature="", activeView="conversation", initialSelectionPending=true, conversationNeedsScroll=true;
 let chatSignature="",pendingSignature="",selectionVersion=0,authVersion=0,connected=false,starting=false;
 const sendingChats=new Set();
 const commandAttempts=CompanionConversation.draftMap('attempts');
@@ -420,6 +420,7 @@ function chatCard(chat,home=false){
   const meta=document.createElement('span'),workspace=document.createElement('span'),project=projectLabel(chat);
   meta.className='chat-meta';
   workspace.className='project-label';
+  workspace.dataset.projectTone=projectTones.get(project.id)||CompanionConversation.projectTone(project.id||project.name);
   workspace.append(el('folder-icon').content.cloneNode(true),project.name);
   workspace.title=(project.kind==='project'?'Project: ':'Folder: ')+project.name;
   const time=document.createElement('time'),stamp=chat.last_activity_at||chat.last_message_at||chat.updated_at;
@@ -726,6 +727,7 @@ function visibleChats(){
 function renderProjects(){
   const signature=JSON.stringify(projects);
   if(signature===projectSignature)return;projectSignature=signature;
+  projectTones=CompanionConversation.projectTones(projects);
   const selectedProject=el("project-filter").value;
   el("project-filter").replaceChildren(new Option("All projects & folders",""));el("projects").replaceChildren();
   let group="";
@@ -1248,6 +1250,7 @@ async function refreshWorkspace(skipChat=false){
     csrf=status.csrf;currentStatus=status;connected=true;
     for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(status.draft_scope);
     if(updater?.check(status.build))return;
+    newChatFlow?.refreshModels();
     if(el('model-dialog').open)renderModelDialog();
     const outcome=await catalog;
     if(version!==authVersion)return;
@@ -1532,7 +1535,7 @@ function backToChats(){
 }
 function newChatProject(){return el('project-filter').value||(!document.body.classList.contains('home-open')?selectedData?.project_key:'')||'personal';}
 function post(path,payload){return api(path,{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)});}
-if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,preparePhoto,draftStore:newChatDrafts,getRecentProjects:()=>mainChats().flatMap(chat=>chat.project_keys||[chat.project_key]),isConnected:()=>connected,getVersion:()=>authVersion,onCreated:async(result,draft,submitted)=>{
+if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,preparePhoto,draftStore:newChatDrafts,getModels:()=>currentStatus?.models||[],getRecentProjects:()=>mainChats().flatMap(chat=>chat.project_keys||[chat.project_key]),isConnected:()=>connected,getVersion:()=>authVersion,onCreated:async(result,draft,submitted)=>{
   if(submitted&&['sent','queued'].includes(result.delivery?.state)){
     const id='initial:'+result.thread_id;
     deliveryReceipts.begin(result.thread_id,id,submitted.message,submitted.photos,result.delivery.state==='queued'?CompanionConversation.queueKey(null):null);

@@ -120,15 +120,20 @@
   </main>
   <button id="new-chat" class="new-chat-button" type="button" aria-label="Create new chat" disabled><svg class="ui-icon" aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><use href="#icon-compose"/></svg><span>New chat</span></button>
   <dialog id="new-chat-dialog" class="phone-sheet" aria-labelledby="new-chat-heading">
-    <div class="dialog-heading"><h2 id="new-chat-heading"><svg class="ui-icon" aria-hidden="true"><use href="#icon-compose"/></svg>New chat</h2><button id="new-chat-close" type="button" class="quiet-button">Close</button></div>
+    <div class="dialog-heading"><h2 id="new-chat-heading" tabindex="-1" autofocus>New chat</h2>
+      <button id="new-chat-close" type="button" class="quiet-button" aria-label="Close"><svg class="ui-icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+    </div>
     <form id="new-chat-form">
-      <div class="destination-heading"><label for="new-chat-target">Project</label><span id="new-chat-destination"></span></div>
-      <div class="destination-picker"><svg class="ui-icon" aria-hidden="true"><use href="#icon-folder"/></svg><select id="new-chat-target" required disabled><option value="">Loading projects…</option></select></div>
-      <div id="new-chat-recent" role="group" aria-label="Quick project choices" hidden></div>
+      <div class="new-chat-settings">
+        <label><span class="setting-title">Project</span><span class="destination-picker"><select id="new-chat-target" aria-label="Project" required disabled><option value="">Loading projects…</option></select></span></label>
+        <label><span class="setting-title">Model</span><span class="destination-picker"><select id="new-chat-model" aria-label="Model" disabled><option value="">Mac default</option></select></span></label>
+      </div>
+      <span id="new-chat-destination"></span>
+      <span id="new-model-note" role="status" hidden></span>
       <button id="new-chat-retry" class="quiet-button" type="button" hidden>Retry projects</button>
       <div class="new-composer">
         <div id="new-photo-drafts" class="photo-drafts" hidden></div>
-        <textarea id="new-chat-prompt" autocomplete="off" aria-label="First message" rows="4" maxlength="8000" placeholder="What would you like to do?" aria-describedby="new-chat-naming"></textarea>
+        <textarea id="new-chat-prompt" autocomplete="off" aria-label="First message" rows="3" maxlength="8000" placeholder="Message Codex…"></textarea>
         <div class="new-input-actions">
           <button id="new-add-photo" type="button" class="quiet-button" aria-label="Add photos to new chat" aria-expanded="false" aria-controls="new-photo-menu"><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"/></svg>Photos</button>
           <div id="new-photo-menu" class="photo-menu" role="group" aria-label="New chat photos" hidden><button id="new-choose-photo" type="button">Choose photos</button><button id="new-paste-photo" type="button">Paste photo</button><p>You can also paste directly into your message.</p></div>
@@ -137,7 +142,6 @@
           <button id="new-chat-create" class="primary-button" disabled>Start chat</button>
         </div>
       </div>
-      <p id="new-chat-naming" class="panel-help">Opens on your Mac. Queues if controls are offline.</p>
     </form>
     <p id="new-chat-result" role="status"></p>
     <div class="new-chat-recovery"><button id="new-chat-open" class="quiet-button" type="button" hidden>Open previous chat</button><button id="new-chat-another" class="quiet-button" type="button" hidden>Start another chat</button></div>
