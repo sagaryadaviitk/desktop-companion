@@ -41,6 +41,9 @@ window.ChatMarkdown = (() => {
     media.src=asset.url;
     const link=node('a',label||asset.name);
     link.href=asset.url;link.target='_blank';link.rel='noopener noreferrer';
+    link.setAttribute('data-preview',asset.kind);
+    link.setAttribute('data-filename',asset.name);
+    link.setAttribute('aria-haspopup','dialog');
     const save=node('a','Download');save.href=asset.url;save.download=asset.name;
     const status=node('span',asset.cloud?' Loads from cloud storage on demand.':'');
     media.addEventListener('error',()=>{status.textContent=' Playback unavailable. Try downloading the file.';});
@@ -86,10 +89,15 @@ window.ChatMarkdown = (() => {
               result=node('span');const show=node('button','Show image');show.type='button';show.className='quiet-button';
               show.addEventListener('click',()=>{show.disabled=true;const image=node('img',undefined,'chat-image');image.alt=label||'Linked image';
                 image.crossOrigin='anonymous';image.referrerPolicy='no-referrer';image.addEventListener('error',()=>{image.remove();show.textContent='Open original image';show.hidden=true;});
-                image.addEventListener('load',()=>{show.hidden=true;});image.src=remote.href;result.append(image);});
+                image.addEventListener('load',()=>{show.hidden=true;link.setAttribute('data-preview','remote');link.append(image);});image.src=remote.href;});
               result.append(show,document.createTextNode(' '),link);
             }else result=link;
           }else result=node('span',(label||'Image')+' · Image unavailable');
+        }
+        if(source&&(!asset||asset.kind==='image')){
+          result.setAttribute('data-preview','image');
+          result.setAttribute('aria-haspopup','dialog');
+          if(asset?.name)result.setAttribute('data-filename',asset.name);
         }
       }
       else if (token[0] === "[") {
@@ -100,8 +108,11 @@ window.ChatMarkdown = (() => {
           parent.append(player(asset,label));cursor=match.index+token.length;continue;
         }
         let url;
+        const localImage=!asset&&privateImage(target);
+        const inlinePhoto=localImage&&/^\/api\/(?:photos\/|media\/|response\/[\w-]+\/generated\/)/.test(localImage);
         const chat=/^codex:\/{1,2}threads\/([\w-]{1,100})$/.exec(target);
-        if(chat)url=new URL('/?chat='+chat[1],window.location.origin);
+        if(localImage)url=new URL(localImage,window.location.origin);
+        else if(chat)url=new URL('/?chat='+chat[1],window.location.origin);
         else if(/^\/api\/media\/[a-z0-9-]{1,80}\/(video|poster|download|captions)$/.test(target)||/^\/media\?item=[a-z0-9-]{1,80}$/.test(target))url=new URL(target,window.location.origin);
         else try {url = asset?new URL(asset.url,window.location.origin):new URL(target);} catch (_) {}
         if (!asset&&url&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&!['127.0.0.1','localhost','[::1]'].includes(new URL(window.location.origin).hostname)){
@@ -110,6 +121,15 @@ window.ChatMarkdown = (() => {
         if (url && !url.username&&!url.password&&["http:", "https:"].includes(url.protocol)) {
           result = node("a"); result.href = url.href; result.target = "_blank"; result.rel = "noopener noreferrer";
         } else {result = node("span"); result.title = target;}
+        if(asset?.kind==='image'||asset?.kind==='snapshot'||inlinePhoto){
+          result.setAttribute('data-preview','image');
+          result.setAttribute('aria-haspopup','dialog');
+          if(asset?.name)result.setAttribute('data-filename',asset.name);
+        }
+        if(!asset&&/^\/api\/media\/[a-z0-9-]{1,80}\/video$/.test(target)){
+          result.setAttribute('data-preview','video');
+          result.setAttribute('aria-haspopup','dialog');
+        }
         inline(result, label, depth + 1,responses);
         if(asset?.cloud)result.append(document.createTextNode(' · Load from cloud'));
       } else {

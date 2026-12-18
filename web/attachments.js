@@ -33,3 +33,228 @@ window.CompanionAttachments={
     document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!menu.hidden){close();trigger.focus();}});
   }
 };
+
+// Keep private previews inside the paired app, including preview links added
+// by later chat refreshes. Only retain URLs for the lifetime of the dialog.
+window.CompanionViewer=(()=>{
+  function thumbnail(img){
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='preview-thumbnail';
+    button.dataset.preview='image';
+    button.setAttribute('aria-haspopup','dialog');
+    button.setAttribute('aria-label','Preview '+(img.alt||'photo'));
+    button.append(img);
+    return button;
+  }
+
+  function entry(trigger){
+    const img=trigger.querySelector('img');
+    const url=trigger.href||img?.src, kind=trigger.dataset.preview;
+    if(!url||!['image','remote','video','audio'].includes(kind))return null;
+    const parsed=new URL(url,location.href);
+    if(kind==='remote'){
+      // Only an external image the reader explicitly loaded can be enlarged.
+      if(!img?.naturalWidth||img.src!==url||parsed.protocol!=='https:')return null;
+    }else if(parsed.origin!==location.origin||!/^\/api\/(photos|media|response)\//.test(parsed.pathname))return null;
+    const filename=trigger.dataset.filename||'';
+    const name=filename||img?.alt||trigger.textContent.trim()||'Photo';
+    return {kind,url,name,filename};
+  }
+
+  function gallery(trigger){
+    const current=entry(trigger);
+    if(!current)return [];
+    if(current.kind!=='image')return [current];
+    const group=trigger.closest('.photo-drafts,.queued-photos,#photo-storage-drafts,#messages,#response-assets');
+    const items=new Map();
+    for(const link of group?.querySelectorAll('[data-preview="image"]')||[]){
+      const item=entry(link);
+      if(item&&!items.has(item.url))items.set(item.url,item);
+    }
+    items.set(current.url,current);
+    return [...items.values()];
+  }
+
+  function install(){
+    const get=id=>document.getElementById('viewer-'+id);
+    const dialog=document.getElementById('viewer'),stage=get('stage'),save=get('save');
+    let items=[],index=0,source=null,media=null,scale=1,origin='',pushed=false;
+    let loadingTimer,gesture=null;
+    const levels=[1,1.5,2,3,4,6,8];
+
+    function layout(next=scale,x=stage.clientWidth/2,y=stage.clientHeight/2){
+      if(!media?.naturalWidth||!stage.clientWidth||!stage.clientHeight)return;
+      const relativeX=(stage.scrollLeft+x-media.offsetLeft)/Math.max(1,media.clientWidth);
+      const relativeY=(stage.scrollTop+y-media.offsetTop)/Math.max(1,media.clientHeight);
+      scale=Math.max(1,Math.min(8,next));
+      const fit=Math.min(stage.clientWidth/media.naturalWidth,stage.clientHeight/media.naturalHeight,1);
+      media.style.width=Math.round(media.naturalWidth*fit*scale)+'px';
+      media.style.height=Math.round(media.naturalHeight*fit*scale)+'px';
+      stage.scrollLeft=scale===1?0:relativeX*media.clientWidth+media.offsetLeft-x;
+      stage.scrollTop=scale===1?0:relativeY*media.clientHeight+media.offsetTop-y;
+      get('out').disabled=scale<=1;
+      get('in').disabled=scale>=8;
+      get('fit').textContent=scale===1?'Fit':Number(scale.toFixed(1))+'×';
+    }
+
+    function release(){
+      clearTimeout(loadingTimer);
+      gesture=null;
+      if(media){
+        if(media.pause)media.pause();
+        media.removeAttribute('src');
+        if(media.load)media.load();
+        media=null;
+      }
+      stage.replaceChildren();
+      save.removeAttribute('href');
+    }
+
+    function show(position){
+      if(position<0||position>=items.length)return;
+      release();
+      index=position;
+      const item=items[index],image=item.kind==='image'||item.kind==='remote';
+      get('name').textContent=item.name;
+      get('index').textContent=items.length>1?(index+1)+' of '+items.length:'';
+      get('nav').hidden=items.length<2;
+      get('prev').disabled=index===0;
+      get('next').disabled=index===items.length-1;
+      get('zoom').hidden=true;
+      get('retry').hidden=true;
+      get('status').textContent='Loading…';
+      get('feedback').hidden=false;
+      save.hidden=item.kind==='remote';
+      if(!save.hidden){save.href=item.url;save.download=item.filename;}
+      scale=1;
+      const node=document.createElement(image?'img':item.kind);
+      media=node;
+      if(image){
+        node.alt=item.name;
+        node.draggable=false;
+        if(item.kind==='remote')node.crossOrigin='anonymous';
+      }else{
+        node.controls=true;
+        node.playsInline=true;
+        node.preload='metadata';
+        node.setAttribute('aria-label',item.name);
+      }
+      node.referrerPolicy='no-referrer';
+      const ready=()=>{
+        if(media!==node)return;
+        clearTimeout(loadingTimer);
+        get('feedback').hidden=true;
+        get('zoom').hidden=!image;
+        if(image)layout(1);
+      };
+      node.addEventListener(image?'load':'loadedmetadata',ready);
+      node.addEventListener('error',()=>{
+        if(media!==node)return;
+        clearTimeout(loadingTimer);
+        node.hidden=true;
+        get('zoom').hidden=true;
+        get('status').textContent='Preview unavailable. Check your connection or reopen the chat if the file changed.';
+        get('retry').hidden=false;
+        get('feedback').hidden=false;
+      });
+      loadingTimer=setTimeout(()=>{
+        get('status').textContent='Still loading. Cloud files can take longer.';
+        get('retry').hidden=false;
+      },10000);
+      stage.append(node);
+      node.src=item.url;
+    }
+
+    function dismiss(traverse=true){
+      if(!dialog.open)return;
+      const goBack=traverse&&pushed&&history.state?.companionPreview;
+      pushed=false;
+      release();
+      dialog.close();
+      if(source?.isConnected)source.focus({preventScroll:true});
+      items=[];source=null;
+      get('name').textContent=get('index').textContent=save.download='';
+      if(goBack){
+        try{history.back();}catch(_){origin='';}
+      }else origin='';
+    }
+    function handleBack(){
+      // Never reselect a chat, clear a draft or jump to the latest message
+      // just because the reader dismissed a preview with browser Back.
+      const same=origin===location.href;
+      if(same&&dialog.open&&history.state?.companionPreview)return true;
+      if(dialog.open)dismiss(false);
+      origin='';
+      return same;
+    }
+    document.addEventListener('click',event=>{
+      if(event.defaultPrevented||event.button>0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||dialog.open)return;
+      const trigger=event.target.closest('[data-preview]');
+      if(!trigger||!dialog.showModal)return;
+      const group=gallery(trigger);
+      if(!group.length)return;
+      event.preventDefault();
+      for(const player of document.querySelectorAll('#messages audio,#messages video')){
+        if(!player.paused)player.pause();
+      }
+      source=trigger;
+      items=group;
+      dialog.showModal();
+      show(items.findIndex(item=>item.url===entry(trigger).url));
+      origin=location.href;
+      try{
+        if(!history.state?.companionPreview)history.pushState({...history.state,companionPreview:true},'');
+        pushed=true;
+      }catch(_){pushed=false;origin='';}
+    });
+    get('close').onclick=()=>dismiss();
+    dialog.addEventListener('cancel',event=>{event.preventDefault();dismiss();});
+    dialog.addEventListener('click',event=>{
+      if(event.target===stage&&scale===1)dismiss();
+      if(event.target===dialog){
+        const rect=dialog.getBoundingClientRect();
+        if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)dismiss();
+      }
+    });
+    get('prev').onclick=()=>show(index-1);
+    get('next').onclick=()=>show(index+1);
+    get('retry').onclick=()=>show(index);
+    get('in').onclick=()=>layout(levels.find(n=>n>scale)??8);
+    get('out').onclick=()=>layout(levels.filter(n=>n<scale).pop()??1);
+    get('fit').onclick=()=>layout(1);
+    dialog.addEventListener('keydown',event=>{
+      if(event.metaKey||event.ctrlKey||event.altKey||!media?.naturalWidth)return;
+      if(event.key==='+'||event.key==='=')get('in').click();
+      else if(event.key==='-')get('out').click();
+      else if(event.key==='0')layout(1);
+      else if(event.key==='ArrowRight'&&scale===1)show(index+1);
+      else if(event.key==='ArrowLeft'&&scale===1)show(index-1);
+      else return;
+      event.preventDefault();
+    });
+    stage.addEventListener('dblclick',event=>{
+      if(event.target!==media||!media.naturalWidth)return;
+      const rect=stage.getBoundingClientRect();
+      layout(scale===1?2:1,event.clientX-rect.left,event.clientY-rect.top);
+    });
+    // Zoom only the picture so the close control stays reachable on iOS.
+    function distance(a,b){return Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);}
+    stage.addEventListener('touchstart',event=>{
+      if(event.touches.length!==2||!media?.naturalWidth)return;
+      event.preventDefault();
+      const [a,b]=event.touches,rect=stage.getBoundingClientRect();
+      gesture={distance:Math.max(1,distance(a,b)),scale,x:(a.clientX+b.clientX)/2-rect.left,y:(a.clientY+b.clientY)/2-rect.top};
+    },{passive:false});
+    stage.addEventListener('touchmove',event=>{
+      if(!gesture||event.touches.length!==2)return;
+      event.preventDefault();
+      layout(gesture.scale*distance(...event.touches)/gesture.distance,gesture.x,gesture.y);
+    },{passive:false});
+    for(const type of ['touchend','touchcancel'])stage.addEventListener(type,()=>{gesture=null;});
+    if(window.ResizeObserver)new ResizeObserver(()=>layout()).observe(stage);
+    else window.addEventListener('resize',()=>layout());
+    return {handleBack,reset:()=>dismiss(false)};
+  }
+  return {install,thumbnail,gallery};
+})();

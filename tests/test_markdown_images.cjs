@@ -62,3 +62,19 @@ test('desktop thread links navigate to the paired mobile chat',()=>{
  const link=walk(fixture('[Chat](codex://threads/chat-a)')).find(n=>n.tag==='a');
  assert.equal(link.href,'https://phone.example/?chat=chat-a');
 });
+test('inline, linked and cloud images opt into the viewer while documents keep their normal links',()=>{
+ const url='/api/response/chat/project/42_'+hash;
+ for(const kind of ['image','file','video','audio']){
+  for(const prefix of ['', '!']){
+   const root=fixture(prefix+'[Open](output)',[{kind,url,name:'sample',aliases:['output'],cloud:true}]);
+   const links=walk(root).filter(n=>n.tag==='a');
+   assert.equal(links[0]['data-preview'],kind==='file'?undefined:kind);
+   if(kind!=='file')assert.equal(links[0]['aria-haspopup'],'dialog');
+   assert.ok(!links.find(link=>link.download&&link['data-preview']));
+   assert.equal(images(root).length,0);
+  }
+ }
+ for(const target of ['https://example.org/page','/api/media/short/download','/api/response/chat/shared/report']){
+  assert.equal(walk(fixture('[Open]('+target+')')).find(n=>n.tag==='a')['data-preview'],undefined);
+ }
+});

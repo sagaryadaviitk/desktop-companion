@@ -11,7 +11,7 @@ window.CompanionNewChat={install({api,post,preparePhoto,isConnected,onCreated,ge
   const destination=targets.find(t=>t.id===target.value);el('new-chat-destination').textContent=loadingTargets?'Loading projects…':destination?'Starts in '+destination.name+(destination.id==='personal'?'': ' · '+destination.folder):'Choose a destination';
   const panel=el('new-photo-drafts');panel.replaceChildren();panel.hidden=!photos.length&&!uploading;
   for(const photo of photos){const card=document.createElement('div');card.className='photo-draft';const image=document.createElement('img');image.src=photo.url;image.alt=photo.name;const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.className='remove-photo';remove.disabled=locked;remove.setAttribute('aria-label','Remove '+photo.name);
-   remove.addEventListener('click',async()=>{photos=photos.filter(p=>p.id!==photo.id);saveDraft();update();try{await post('/api/photos/remove',{draft_id:draftId,photo_id:photo.id});}catch(error){result(error.message);}});card.append(image,remove);panel.append(card);}
+   remove.addEventListener('click',async()=>{photos=photos.filter(p=>p.id!==photo.id);saveDraft();update();try{await post('/api/photos/remove',{draft_id:draftId,photo_id:photo.id});}catch(error){result(error.message);}});card.append(CompanionViewer.thumbnail(image),remove);panel.append(card);}
   if(uploading){const note=document.createElement('span');note.textContent='Adding photo…';note.className='photo-progress';panel.append(note);}
   el('new-chat-open').hidden=!createdResult?.thread_id;
  }

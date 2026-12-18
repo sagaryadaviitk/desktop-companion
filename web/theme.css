@@ -433,3 +433,52 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
 .message-text .chat-player audio {width:100%}
 .message-text .chat-player a[download] {display:inline-flex;align-items:center;min-height:44px}
 .message-text .chat-player span {color:var(--muted)}
+
+/* Media previews stay inside the chat. Only the image surface scrolls. */
+.preview-thumbnail {display:block;border:0;padding:0;flex:none;border-radius:10px;background:none;line-height:0;cursor:zoom-in}
+.photo-draft .preview-thumbnail {width:100%;height:100%}
+[data-preview=image],[data-preview=remote] img {cursor:zoom-in}
+#response-assets a {min-height:44px;padding:0 10px;border:1px solid var(--border);border-radius:12px;background:var(--field)}
+#response-assets a:hover {background:var(--raised)}
+#response-assets a img {margin-left:-6px}
+#viewer[open] {
+ display:grid;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);overflow:hidden;
+ width:min(1040px,calc(100% - 24px));height:min(880px,calc(100dvh - 40px));
+ max-width:none;max-height:none;padding:0;margin:auto;border:1px solid var(--border);border-radius:20px;
+ background:var(--panel);color:var(--text);box-shadow:0 16px 72px #0004;
+}
+#viewer::backdrop {background:#06090ecc}
+#viewer header,#viewer footer {display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 14px}
+#viewer header {border-bottom:1px solid var(--border)}
+#viewer header div {min-width:0}
+#viewer-name {display:block;font-size:15px;line-height:21px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#viewer-index {display:block;font-size:12px;line-height:17px;color:var(--muted);font-variant-numeric:tabular-nums}
+#viewer footer {border-top:1px solid var(--border)}
+#viewer footer div,#viewer button,#viewer a {display:flex;align-items:center;justify-content:center;flex:none}
+#viewer footer div {background:var(--raised);border-radius:14px}
+#viewer button,#viewer a {min-height:44px;min-width:44px;padding:0 6px;border:0;border-radius:13px;background:transparent;color:var(--text);font-size:23px;line-height:1;touch-action:manipulation}
+#viewer button:disabled {opacity:.35}
+#viewer #viewer-close,#viewer #viewer-retry {background:var(--accent-soft);color:var(--accent);padding:0 14px;font-size:15px;font-weight:600;gap:7px}
+#viewer-close span {font-size:21px;font-weight:400}
+#viewer #viewer-fit {font-size:14px;font-weight:600;color:var(--accent)}
+#viewer #viewer-prev,#viewer #viewer-next {font-size:30px;padding-bottom:4px}
+#viewer #viewer-save {background:var(--raised);margin-left:auto}
+#viewer #viewer-zoom {margin:0}
+#viewer #viewer-nav:not([hidden])~#viewer-save {margin-left:0}
+#viewer button:focus-visible,#viewer a:focus-visible {outline-offset:-3px}
+@media(hover:hover){#viewer footer button:enabled:hover,#viewer a:hover {background:var(--border)}}
+#viewer-stage {grid-area:2/1;min-width:0;min-height:0;position:relative;display:flex;overflow:auto;overscroll-behavior:contain;background:var(--bg);touch-action:pan-x pan-y}
+#viewer-stage img {display:block;flex:none;margin:auto;max-width:none;max-height:none;user-select:none;cursor:zoom-in}
+#viewer-stage video,#viewer-stage audio {display:block;width:100%;max-height:100%;margin:auto}
+#viewer-stage audio {max-width:520px}
+#viewer-feedback {grid-area:2/1;z-index:1;align-self:center;justify-self:center;display:grid;justify-items:center;gap:12px;text-align:center;max-width:340px;padding:14px;overflow:auto;max-height:100%;line-height:1.5;background:var(--bg);border-radius:12px}
+@media(max-width:760px),(max-height:540px){
+ #viewer[open] {
+  width:calc(100% - 20px - env(safe-area-inset-right) - env(safe-area-inset-left));
+  height:min(86dvh,calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  top:env(safe-area-inset-top);bottom:env(safe-area-inset-bottom);
+ }
+ #viewer footer,#viewer header {padding:7px 10px}
+}
+@media(max-width:360px){#viewer footer {padding-inline:4px;gap:2px}#viewer #viewer-fit {padding:0 2px}}
+@media(max-height:450px){#viewer header,#viewer footer {padding-block:3px}}

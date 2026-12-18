@@ -104,5 +104,29 @@
     </form>
   </dialog>
   <dialog id="phone-dialog"><div class="dialog-heading"><h2>Connect your phone</h2><button id="phone-close" class="quiet-button">Close</button></div><p>Open this HTTPS address in your phone's browser:</p><p id="phone-address" class="phone-address"></p><p id="phone-help">The remote connection has not been activated.</p><button id="pair-create" class="primary-button" disabled>Create one-use pairing code</button><div id="private-code-area" hidden><p>Enter this code on your phone. It expires in five minutes.</p><output id="private-pairing-code"></output><p class="privacy-note">Treat this code as a temporary password. Keep it out of chat messages and screenshots.</p></div><h3>Paired browsers</h3><div id="devices"></div><p id="device-error" role="alert"></p></dialog>
+  <dialog id="viewer" aria-labelledby="viewer-name">
+    <header>
+      <div><strong id="viewer-name"></strong><span id="viewer-index"></span></div>
+      <button type="button" id="viewer-close" autofocus>Close <span aria-hidden="true">×</span></button>
+    </header>
+    <div id="viewer-stage" tabindex="0" aria-label="Preview"></div>
+    <div id="viewer-feedback" role="status"><span id="viewer-status"></span>
+      <button type="button" id="viewer-retry" hidden>Try again</button>
+    </div>
+    <footer>
+      <div id="viewer-nav">
+        <button id="viewer-prev" aria-label="Previous image">‹</button>
+        <button id="viewer-next" aria-label="Next image">›</button>
+      </div>
+      <div id="viewer-zoom">
+        <button id="viewer-out" aria-label="Zoom out">−</button>
+        <button id="viewer-fit" aria-label="Fit image">Fit</button>
+        <button id="viewer-in" aria-label="Zoom in">+</button>
+      </div>
+      <a id="viewer-save" download aria-label="Download" title="Download">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+      </a>
+    </footer>
+  </dialog>
 </body>
 </html>
