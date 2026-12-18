@@ -196,7 +196,8 @@ function updateComposer(){
   expand.querySelector('path').setAttribute('d',expanded?'M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7':'M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7');
   const count=input.value.length;el("composer-meta").hidden=count<7000;el("draft-count").textContent=count>=7000?`${count.toLocaleString()} / 8,000`:"";el("draft-count").classList.toggle("limit",count>=8000);
   const height=window.visualViewport?.height||window.innerHeight;
-  const limit=CompanionShell.draftHeight(height,expanded,phone,photoCount>0||uploading>0);
+  const promptVisible=!el('questions-banner').hidden||!el('approvals-banner').hidden;
+  const limit=CompanionShell.draftHeight(height,expanded,phone,photoCount>0||uploading>0,promptVisible);
   CompanionShell.sizeInput(input,limit,expanded,phone?44:52);
   if(atBottom&&activeView==="conversation")jumpLatest();
 }
@@ -650,7 +651,7 @@ function renderQuestions(){
     const submit=note('button',busy?'Sending…':submitted?'Reply submitted':ready?'Send reply':'Connect & send','primary-button');submit.type='submit';
     const failure=questionErrors.get(key);
     const retry=ready&&failure?.retryable?'Connected again. Tap Send reply.':failure?.message;
-    const feedback=note('p',(!submitted&&retry)||(question.delivery==='queued'?'Your reply is queued.':question.delivery==='unknown'?'Delivery is unconfirmed. Check the desktop queue and conversation before trying again.':question.delivery==='steered'||question.delivery==='sent'?'Reply delivered to the desktop chat.':submitted?'A reply was already attempted. Check the conversation on your Mac.':!available?'Replies are unavailable until this chat reconnects. Your draft is kept.':question.receiver_ready?'Your agent is waiting on the Mac.':!ready?'Live replies are disconnected. We’ll try opening this chat on your Mac. Your answer stays here if it can’t connect.':''),'question-feedback');feedback.setAttribute('role','status');
+    const feedback=note('p',(!submitted&&retry)||(question.delivery==='queued'?'Your reply is queued.':question.delivery==='unknown'?'Delivery is unconfirmed. Check the desktop queue and conversation before trying again.':question.delivery==='steered'||question.delivery==='sent'?'Reply delivered to the desktop chat.':submitted?'A reply was already attempted. Check the conversation on your Mac.':!available?'Replies are unavailable until this chat reconnects. Your draft is kept.':question.receiver_ready?'Your agent is waiting on the Mac.':!ready?'Opens this chat on your Mac. If it can’t connect, your draft stays here.':''),'question-feedback');feedback.setAttribute('role','status');
     function update(){submit.disabled=!available||submitted||busy||!textarea.value.trim();}
     textarea.addEventListener('input',()=>{questionDrafts.set(key,textarea.value);for(const radio of options.querySelectorAll('input'))radio.checked=radio.value===textarea.value;update();});
     form.addEventListener('submit',async event=>{
@@ -687,24 +688,29 @@ function renderQuestions(){
 }
 el('questions-banner').addEventListener('click',()=>{questionSignature='';el('questions-dialog').showModal();renderQuestions();});
 el('questions-close').addEventListener('click',()=>el('questions-dialog').close());
-let viewportFrame=0,viewportBaseline=window.innerHeight;
+const keyboard=CompanionShell.keyboardTracker();
+let viewportFrame=0,lastHeight=0,lastEditor=null;
 function fitViewport(){
   cancelAnimationFrame(viewportFrame);viewportFrame=requestAnimationFrame(()=>{
     const viewport=window.visualViewport,unzoomed=!viewport||Math.abs(viewport.scale-1)<.05;
     // Pinch zoom must keep its native panning and magnification behavior.
     if(!unzoomed)return;
     const panel=el("messages"),atBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
-    const editing=document.activeElement?.matches("input,textarea,select");
+    const editor=document.activeElement;
+    const editing=editor?.matches("input,textarea,select");
     const height=viewport?.height||window.innerHeight;
-    if(!editing)viewportBaseline=height;else viewportBaseline=Math.max(viewportBaseline,window.innerHeight,height);
-    document.body.classList.toggle("keyboard-open",Boolean(editing&&viewportBaseline-height>120));
+    const open=keyboard.update(height,window.innerHeight,window.innerWidth,Boolean(editing));
+    document.body.classList.toggle("keyboard-open",open);
+    document.body.classList.toggle("short-keyboard",open&&height<370);
     document.documentElement.style.setProperty("--app-height",height+"px");
     document.documentElement.style.setProperty("--viewport-top",(viewport?.offsetTop||0)+"px");
+    if(open&&editing&&(lastHeight!==height||lastEditor!==editor))CompanionShell.revealEditor(editor);
+    lastHeight=height;lastEditor=editor;
     updateComposer();if(atBottom&&activeView==="conversation")jumpLatest();else updateJump();
   });
 }
 window.visualViewport?.addEventListener("resize",fitViewport);window.visualViewport?.addEventListener("scroll",fitViewport);
-window.addEventListener("resize",fitViewport);window.addEventListener("orientationchange",()=>{viewportBaseline=0;fitViewport();});
+window.addEventListener("resize",fitViewport);window.addEventListener("orientationchange",()=>{keyboard.reset();fitViewport();});
 document.addEventListener("focusin",fitViewport);document.addEventListener("focusout",fitViewport);
 CompanionShell.installKeyboard({isMobile:mobile});
 conversationScroll=CompanionConversation.scroller(el("messages"),{changed:()=>{updateJump();scheduleMarkViewed();}});
@@ -1295,12 +1301,10 @@ function placePhoneControls(){
   for(const id of ['file-sheet','filter-sheet'])if(el(id).open)el(id).close();
   if(phone){
     el('file-list').append(el('response-assets'));
-    el('sidebar-footer').append(el('new-chat'));
     el('filter-content').append(filterBar,el('projects'));
     el('browse-options').open=true;
   }else{
     el('files-home').after(el('response-assets'));
-    el('new-chat-dialog').before(el('new-chat'));
     el('inbox-message').before(filterBar);
     el('browse-options').open=false;
     el('chats').before(el('projects'));
@@ -1573,7 +1577,13 @@ el("login-form").addEventListener("submit",async event=>{
   catch(error){el("login-error").textContent=error.message;}
   finally{el("login-submit").disabled=false;}
 });
-el('account-trigger').addEventListener('click',()=>{el('reload-result').textContent='';el('refresh-help').textContent=CompanionShell.standalone()?'Tap ↻ to update without losing your draft. Pull down from the app header to reload the full page. Pull inside a list/reader at its top for a soft refresh.':'Tap ↻ or pull down inside a list/reader at its top to update without losing your draft. Pulling from the header keeps the browser’s own refresh gesture. Use Reload app for a full interface reload.';el('account-dialog').showModal();});
+el('account-trigger').addEventListener('click',()=>{
+  el('reload-result').textContent='';
+  el('refresh-help').textContent='Pull down at the top of the list or chat to refresh without losing your draft.'+
+    (CompanionShell.standalone()?' Pull down from the header to reload the app.':'');
+  el('account-dialog').showModal();
+});
+el('manual-refresh').addEventListener('click',()=>{if(el('account-dialog').open)el('account-dialog').close();});
 el('account-close').addEventListener('click',()=>el('account-dialog').close());
 if(window.CompanionHealth)healthFlow=CompanionHealth.install({api,getVersion:()=>authVersion});
 el('system-open').addEventListener('click',()=>{el('account-dialog').close();healthFlow?.open();});

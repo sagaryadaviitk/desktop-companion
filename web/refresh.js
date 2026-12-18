@@ -15,7 +15,7 @@ function fullReload(){
     // A blocked reload must never fall back to a soft refresh.
     if(reload()!==true){cancelPull();return false;}
     manualRefreshing=true;el('manual-refresh').disabled=true;el('manual-refresh').setAttribute('aria-busy','true');showPullRefresh('Reloading app…',true);return true;
-  }catch(_){showPullRefresh('Couldn’t reload. Use ↻ or Reload app.');pullTimer=setTimeout(()=>{el('pull-refresh').hidden=true;},4000);return false;}
+  }catch(_){showPullRefresh('Couldn’t reload. Try Reload app in settings.');pullTimer=setTimeout(()=>{el('pull-refresh').hidden=true;},4000);return false;}
 }
 async function manualRefresh(fromPull=false){
   if(manualRefreshing||document.body.classList.contains('signed-out'))return;

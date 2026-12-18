@@ -119,4 +119,41 @@ test('phone draft height reserves space for the header, actions and attachments'
  }
  assert.ok(ui.draftHeight(436,true,true,false)>ui.draftHeight(436,false,true,false));
  assert.equal(ui.draftHeight(844,false,false,false),158);
+ assert.equal(ui.draftHeight(350,true,true,true,true),50);
+ assert.equal(ui.draftHeight(245,true,true,true,true),44);
+});
+
+test('keyboard tracking survives focus transitions and resets when the viewport recovers',()=>{
+ const tracker=fixture().ui.keyboardTracker();
+ for(const layoutResizes of [true,false]){
+  tracker.reset();
+  const event=(h,editing)=>tracker.update(h,layoutResizes?h:932,430,editing);
+  assert.equal(event(932,false),false);
+  assert.equal(event(868,true),false); // Browser chrome, not the keyboard.
+  assert.equal(event(458,true),true);
+  assert.equal(event(460,false),true); // Tapping Photos blurs before the keyboard moves.
+  assert.equal(event(458,true),true);
+  assert.equal(event(830,true),true);
+  assert.equal(event(932,false),false);
+  assert.equal(event(458,false),false);
+ }
+});
+test('rotation and width changes discard the previous keyboard baseline',()=>{
+ const tracker=fixture().ui.keyboardTracker();
+ assert.equal(tracker.update(458,932,430,true),true);
+ assert.equal(tracker.update(390,390,844,true),false);
+ assert.equal(tracker.update(245,390,844,true),true);
+ tracker.reset();
+ assert.equal(tracker.update(244,244,844,true),false);
+});
+test('revealing a clipped answer includes its action and uses only the containing scroll area',()=>{
+ const {ui}=fixture(),box=(top,bottom)=>({getBoundingClientRect:()=>({top,bottom,height:bottom-top})});
+ const dialog={...box(0,300),scrollTop:0},inner={...box(50,250),scrollTop:0};
+ const elements={'dialog[open]':dialog,'.question-form':{querySelector:()=>box(295,340)}};
+ const field={...box(170,270),matches:()=>true,closest:key=>elements[key]};
+ ui.revealEditor(field);assert.equal(dialog.scrollTop,46);
+ elements['.queue-dialog-body']=inner;delete elements['.question-form'];
+ ui.revealEditor(field);assert.equal(inner.scrollTop,26);assert.equal(dialog.scrollTop,46);
+ ui.revealEditor({...field,...box(65,220)});assert.equal(inner.scrollTop,26);
+ ui.revealEditor({...field,...box(50,125)});assert.equal(inner.scrollTop,20);
 });

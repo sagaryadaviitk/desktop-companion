@@ -9,12 +9,42 @@ window.CompanionShell=(()=>{
   if(typeof navigator.vibrate!=='function')return false;
   try{return navigator.vibrate(kind==='complete'?6:10)===true;}catch(_){return false;}
  }
+ // iOS can blur the editor before the keyboard moves, or briefly focus a
+ // button while switching fields. Keep the full height until it actually returns.
+ function keyboardTracker(){
+  let baseline=0,width=0,open=false;
+  return {
+   reset(){baseline=width=0;open=false;},
+   update(visible,layout,currentWidth,editing){
+    if(width!==currentWidth){width=currentWidth;baseline=layout;open=false;}
+    if(!editing&&!open)baseline=Math.max(layout,visible);
+    else baseline=Math.max(baseline,layout,visible);
+    open=(editing||open)&&baseline-visible>(open?80:120);
+    if(!open&&!editing)baseline=layout;
+    return open;
+   }
+  };
+ }
+ // Scroll only the dialog's own content and only when the focused control
+ // would be clipped. Let readers scroll freely after the keyboard settles.
+ function revealEditor(input){
+  const dialog=input?.closest('dialog[open]');
+  if(!dialog||!input.matches('textarea,input:not([type=radio],[type=checkbox]),select'))return;
+  const container=input.closest('.queue-dialog-body')||dialog;
+  const action=input.closest('.question-form')?.querySelector('button[type=submit],.primary-button')||
+   input.closest('#rename-form')?.querySelector('#rename-save');
+  const bounds=container.getBoundingClientRect(),field=input.getBoundingClientRect();
+  const actionBottom=action?.getBoundingClientRect().bottom||field.bottom;
+  const bottom=actionBottom-field.top<=bounds.height-16?actionBottom:field.bottom;
+  if(field.top<bounds.top+6)container.scrollTop+=field.top-bounds.top-6;
+  else if(bottom>bounds.bottom-6)container.scrollTop+=bottom-bounds.bottom+6;
+ }
  // Bound the editor against the visible viewport, including the keyboard.
  // Leave space for the two headers, attachment tray and bottom controls.
- function draftHeight(height,expanded,phone,photos){
+ function draftHeight(height,expanded,phone,photos,prompt=false){
   const preferred=expanded?Math.max(96,Math.min(height*.58,height-220,520)):Math.max(72,Math.min(158,height*.29));
   if(!phone)return preferred;
-  const available=height-190-(photos?66:0);
+  const available=height-190-(photos?66:0)-(prompt?44:0);
   return Math.max(44,Math.floor(Math.min(preferred,available)));
  }
  function sizeInput(input,maxHeight=Math.min(160,window.innerHeight*.3),expanded=false,minimum=52){
@@ -60,5 +90,5 @@ window.CompanionShell=(()=>{
   document.addEventListener('touchend',cancel,{passive:true});
   document.addEventListener('touchcancel',cancel,{passive:true});
  }
- return {standalone,haptic,draftHeight,sizeInput,repaintCaret,installKeyboard};
+ return {standalone,haptic,keyboardTracker,revealEditor,draftHeight,sizeInput,repaintCaret,installKeyboard};
 })();
