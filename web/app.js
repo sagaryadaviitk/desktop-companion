@@ -256,11 +256,6 @@ function renderHome(visible=visibleChats()){
 }
 function statsKey(chats){return [chats.length,chats.filter(chat=>chat.unread).length,chats.filter(chat=>executionStatus(chat)==='working').length];}
 
-function projectTone(name){
-  let hash=0;
-  for(const letter of name||'')hash=(hash*31+letter.charCodeAt(0))>>>0;
-  return String(hash%5);
-}
 function projectLabel(chat){const keys=chat.project_keys||[chat.project_key],filter=el('project-filter').value;return projects.find(project=>project.id===filter&&keys.includes(project.id))||projects.find(project=>project.kind==='project'&&keys.includes(project.id))||projects.find(project=>keys.includes(project.id))||{id:chat.project_key||'',name:chat.workspace||'Personal chat',kind:'folder'};}
 function canArchive(chat){
   return Boolean(connected&&currentStatus?.control?.available&&!chat.archived&&!chat.subagent&&!chat.has_queued_messages&&!workingChat(chat));
@@ -424,7 +419,7 @@ function chatCard(chat,home=false){
   const preview=document.createElement('span');preview.className='chat-preview';preview.textContent=chat.preview?(chat.preview_role==='user'?'You: ':'')+chat.preview:'Open the recorded conversation';
   const meta=document.createElement('span'),workspace=document.createElement('span'),project=projectLabel(chat);
   meta.className='chat-meta';
-  workspace.className='project-label';workspace.dataset.tone=projectTone(project.name);
+  workspace.className='project-label';
   workspace.append(el('folder-icon').content.cloneNode(true),project.name);
   workspace.title=(project.kind==='project'?'Project: ':'Folder: ')+project.name;
   const time=document.createElement('time'),stamp=chat.last_activity_at||chat.last_message_at||chat.updated_at;
@@ -1179,7 +1174,6 @@ async function readCurrentChat() {
     renderQuestions();
     renderPanels(data);
     el("title").textContent=data.title; el("workspace").textContent=projectLabel(data).name||data.workspace||'Personal';
-    el('workspace').dataset.tone=projectTone(el('workspace').textContent);
     const execution=data.control.live?.execution;
     const sync=data.control.live?.connected?'Synced with Mac':'Viewing Mac history';
     const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
