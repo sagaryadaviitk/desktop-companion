@@ -176,11 +176,20 @@ window.CompanionConversation={
   }
   return isCurrent()?'timeout':'cancelled';
  },
+ // A short reader can sit between a keyboard, photo tray and pending actions.
+ // A floating action must fit inside it without covering those controls.
+ showJump(panel){
+  return panel.clientHeight>=64&&panel.scrollHeight-panel.scrollTop-panel.clientHeight>=140;
+ },
  scroller(panel,{changed=()=>{},frame=requestAnimationFrame,Resize=window.ResizeObserver,Mutation=window.MutationObserver}={}){
   let following=true,scheduled=false,adjusting=false;
   function visible(){return panel.clientHeight>0;}
   function bottom(){following=true;if(!visible())return;adjusting=true;panel.scrollTop=panel.scrollHeight;frame(()=>{adjusting=false;changed();});}
-  function schedule(){if(scheduled||!following)return;scheduled=true;frame(()=>{scheduled=false;if(following)bottom();});}
+  function schedule(){
+   if(scheduled)return;
+   scheduled=true;
+   frame(()=>{scheduled=false;if(following)bottom();else if(visible())changed();});
+  }
   panel.addEventListener('scroll',()=>{if(!visible()||adjusting)return;following=panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;changed();},{passive:true});
   // Touch/wheel intent cancels a scheduled follow before a late image can pull it back.
   panel.addEventListener('wheel',event=>{if(event.deltaY<0)following=false;},{passive:true});

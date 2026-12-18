@@ -366,7 +366,7 @@ test('offline cancels an old chat refresh, keeps the draft and lets the outstand
  const {ctx}=networkFixture((url,opts)=>new Promise(resolve=>{
   if(opts.method==='POST')resolveSend=resolve;else resolveChat=resolve;
  }));
- const nodes={instruction:{value:'draft text'}};
+ const nodes={instruction:{value:'draft text'},'mobile-state':{dataset:{state:'working'}}};
  Object.assign(ctx,{connected:true,selected:'A',selectedData:{control:{available:true,live:{connected:true}}},
   chatRequestVersion:5,selectionVersion:1,conversationRevision:'saved',displayedRevision:'rev',currentStatus:{execution:{}},
   el:id=>nodes[id]??={},renderPanels(){},renderQuestions(){},renderMessages(){},showNotice(){},
@@ -376,6 +376,7 @@ test('offline cancels an old chat refresh, keeps the draft and lets the outstand
   source.slice(source.indexOf('function goOffline('),source.indexOf("window.addEventListener('offline'")),ctx);
  const pending=ctx.readCurrentChat(),delivery=ctx.api('/api/command',{method:'POST'});
  ctx.goOffline();
+ assert.equal(nodes['mobile-state'].dataset.state,'offline');
  assert.equal(nodes.connection.textContent,'Disconnected');assert.equal(nodes['new-chat'].disabled,true);
  assert.equal(pauses,1);assert.equal(composerAvailable,false);assert.equal(ctx.selectedData.control.live.connected,false);
  assert.equal(ctx.conversationRevision,'');assert.equal(ctx.displayedRevision,null);assert.equal(nodes.instruction.value,'draft text');
@@ -401,7 +402,7 @@ test('a sustained outage spends one fast retry per endpoint and rearms only afte
  status=502;await assert.rejects(read());assert.equal(calls,11);
 });
 test('workspace success leaves the selected chat retry visible until chat recovery',()=>{
- const source=fs.readFileSync(__dirname+'/../web/app.js','utf8'),nodes={};
+ const source=fs.readFileSync(__dirname+'/../web/app.js','utf8'),nodes={'mobile-state':{dataset:{}}};
  const ctx={chatWarning:null,el:id=>nodes[id]??={},selected:'A',selectedData:null,currentStatus:null,renderQuestions(){},
   renderMessages(){},updateComposer(){},document:{body:{classList:{contains:()=>false}}}};
  vm.runInNewContext(source.slice(source.indexOf('function showNotice('),source.indexOf('function updateComposer('))+
@@ -522,4 +523,14 @@ test('questions, links, attachments and code stay visible in completed replies',
  for(const fields of [{question_total:1},{photos:[{}]},{text:'Are you ready?'},{text:'[See](/image.jpg)'},{text:'https://example.org'},{text:'```sh\nls\n```'}]){
   assert.equal(ui.progressGroups([{...progress,...fields},final]).size,0);
  }
+});
+
+test('latest messages only appears away from the end with room above the composer',()=>{
+ const panel={clientHeight:600,scrollHeight:1000,scrollTop:400};
+ assert.equal(ui.showJump(panel),false);
+ panel.scrollTop=261;assert.equal(ui.showJump(panel),false);
+ panel.scrollTop=260;assert.equal(ui.showJump(panel),true);
+ panel.clientHeight=63;assert.equal(ui.showJump(panel),false);
+ panel.clientHeight=0;assert.equal(ui.showJump(panel),false);
+ panel.clientHeight=640;panel.scrollHeight=500;panel.scrollTop=0;assert.equal(ui.showJump(panel),false);
 });

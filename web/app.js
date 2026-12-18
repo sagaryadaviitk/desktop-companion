@@ -122,6 +122,7 @@ function lockScreen(){
   el('inbox-message').textContent='';
   el("search").value="";el("chat-filter").value="active";el("projects").hidden=true;el("projects-toggle").setAttribute("aria-pressed","false");
   renderPower();
+  el('weekly-level').setAttribute('stroke-dasharray','0 100');
   el('weekly-value').textContent='Checking…';el('weekly-usage').dataset.tone='neutral';el('weekly-usage').classList.remove('low','stale');el('inbox-overview').replaceChildren();el('home-chats').replaceChildren();
   for(const id of ["projects","changes-panel","details-panel"])el(id).replaceChildren();
   el("project-filter").replaceChildren(new Option("All projects & folders",""));el("workspace-summary").textContent="";
@@ -200,7 +201,7 @@ function updateComposer(){
   if(atBottom&&activeView==="conversation")jumpLatest();
 }
 function jumpLatest(){const panel=el("messages");if(conversationScroll)conversationScroll.bottom();else panel.scrollTop=panel.scrollHeight;conversationNeedsScroll=false;updateJump();scheduleMarkViewed();}
-function updateJump(){const panel=el("messages");el("mobile-latest").hidden=el("jump-latest").hidden=!selected||activeView!=="conversation"||panel.scrollHeight-panel.scrollTop-panel.clientHeight<140;}
+function updateJump(){const panel=el("messages");el("jump-latest").hidden=!selected||activeView!=="conversation"||!CompanionConversation.showJump(panel);}
 
 function inConversation(){return selected&&activeView==='conversation'&&!document.hidden&&!document.querySelector('dialog[open]')&&!document.body.classList.contains('home-open')&&(!mobile()||document.body.classList.contains('chat-open'));}
 function scheduleMarkViewed(){cancelAnimationFrame(readFrame);readFrame=requestAnimationFrame(()=>markViewed());}
@@ -434,6 +435,7 @@ function renderUsage(){
   const presentation=CompanionStatus.allowance(main?.remaining_percent,usage?.stale);
   el('weekly-value').textContent=presentation.value!==null?`${presentation.value}% left`:usage?.loading||!usage?'Checking…':'Unavailable';
   el('weekly-usage').dataset.tone=presentation.tone;
+  el('weekly-level').setAttribute('stroke-dasharray',(presentation.value??0)+' 100');
   el('weekly-usage').setAttribute('aria-label','Weekly allowance: '+el('weekly-value').textContent+(usage?.stale?' · Last known reading':''));
   el('weekly-usage').classList.toggle('stale',Boolean(usage?.stale));
   el('weekly-usage').title=main?.resets_at?`Resets ${shortTime(main.resets_at*1000)}${usage.stale?' · Last known reading':''}`:usage?.reason||'Weekly account allowance';
@@ -445,6 +447,7 @@ function renderUsage(){
 function renderPower(power={},stale=false){
   const presentation=CompanionStatus.power(power,stale),button=el('host-power');
   button.dataset.tone=presentation.tone;button.title=presentation.title+' · Click for Mac status';button.setAttribute('aria-label',presentation.title+' · Mac status');
+  el('battery-level').setAttribute('width',String(15*(presentation.percent??0)/100));
   el('host-battery').textContent=presentation.battery;el('host-lid').textContent=presentation.lid;el('host-power-icon').toggleAttribute('hidden',!presentation.charging);
 }
 
@@ -671,7 +674,11 @@ window.addEventListener("resize",fitViewport);window.addEventListener("orientati
 document.addEventListener("focusin",fitViewport);document.addEventListener("focusout",fitViewport);
 CompanionShell.installKeyboard({isMobile:mobile});
 conversationScroll=CompanionConversation.scroller(el("messages"),{changed:()=>{updateJump();scheduleMarkViewed();}});
-el("messages").addEventListener("scroll",()=>{updateJump();markViewed();},{passive:true});el("jump-latest").addEventListener("click",jumpLatest);el("mobile-latest").addEventListener("click",jumpLatest);
+// Keep the keyboard and draft selection in place when jumping while writing.
+el("jump-latest").addEventListener("pointerdown",event=>{
+  if(document.activeElement===el('instruction'))event.preventDefault();
+});
+el("jump-latest").addEventListener("click",jumpLatest);
 fitViewport();
 
 function visibleChats(){
@@ -852,7 +859,7 @@ async function selectChat(id,navigate=true) {
   el("instruction").value=drafts.get(id)||"";
   el("instruction").disabled=true; el("send").disabled=true;
   el("messages").replaceChildren();el("pending").replaceChildren();el("title").textContent=chats.find(chat=>chat.id===id)?.title||"Loading conversation…";el("activity").textContent="Loading the recorded conversation…";
-  el("workspace").textContent='';el('mobile-state').textContent='Loading…';
+  el("workspace").textContent='';el('mobile-state').textContent='Loading…';el('mobile-state').dataset.state='loading';
   for(const id of ["changes-panel","details-panel"])el(id).replaceChildren();
   document.body.classList.add("chat-open");
   setView("conversation");updateComposer();syncChatSelection();
@@ -1126,7 +1133,7 @@ async function readCurrentChat() {
     const timestamps=data.messages.map(message=>message.timestamp||0);
     const latest=Math.max(data.updated_at||0,...timestamps);
     el('mobile-state').textContent=status;
-    el('mobile-state').dataset.busy=String(state==='working');
+    el('mobile-state').dataset.state=execution?.approval_count?'attention':queue.waiting.length?'waiting':state;
     el("activity").textContent=`${sync} · ${status} · ${shortTime(latest)}`;
     const available=data.control.available;
     const signature=JSON.stringify([queue.queued,available,queueUI.canSendNow(data),data.queue_recovery]);
@@ -1153,7 +1160,7 @@ function markChatStale(id,message){
   if(selectedData)selectedData={...selectedData,control:{...selectedData.control,available:false,reason:'Reconnecting. Your draft is kept; sending resumes after a fresh check.',live:{connected:false,execution:{status:'unknown'}}}};
   conversationRevision='';displayedRevision=null;
   if(currentStatus?.execution)currentStatus.execution[id]={status:'unknown'};
-  el('mobile-state').textContent='Reconnecting';
+  el('mobile-state').textContent='Reconnecting';el('mobile-state').dataset.state='offline';
   el('activity').textContent='Reconnecting · showing the last saved update';
   if(selectedData)renderPanels(selectedData);
   renderQuestions();renderMessages();updateComposer();
