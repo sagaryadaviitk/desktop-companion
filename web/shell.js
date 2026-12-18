@@ -9,6 +9,14 @@ window.CompanionShell=(()=>{
   if(typeof navigator.vibrate!=='function')return false;
   try{return navigator.vibrate(kind==='complete'?6:10)===true;}catch(_){return false;}
  }
+ // Bound the editor against the visible viewport, including the keyboard.
+ // Leave space for the two headers, attachment tray and bottom controls.
+ function draftHeight(height,expanded,phone,photos){
+  const preferred=expanded?Math.max(96,Math.min(height*.58,height-220,520)):Math.max(72,Math.min(158,height*.29));
+  if(!phone)return preferred;
+  const available=height-190-(photos?66:0);
+  return Math.max(44,Math.floor(Math.min(preferred,available)));
+ }
  function sizeInput(input,maxHeight=Math.min(160,window.innerHeight*.3),expanded=false,minimum=52){
   const width=input.clientWidth;if(!width)return;
   const signature=JSON.stringify([input.value,width,maxHeight,expanded,minimum]);if(sizes.get(input)===signature)return;
@@ -52,5 +60,5 @@ window.CompanionShell=(()=>{
   document.addEventListener('touchend',cancel,{passive:true});
   document.addEventListener('touchcancel',cancel,{passive:true});
  }
- return {standalone,haptic,sizeInput,repaintCaret,installKeyboard};
+ return {standalone,haptic,draftHeight,sizeInput,repaintCaret,installKeyboard};
 })();

@@ -267,7 +267,6 @@ select:focus-visible,summary:focus-visible {outline:2px solid #7db796;outline-of
   .change-card summary {font-size:12px;min-height:44px}.change-card pre {font-size:12px}
   .workspace-panel dt {font-size:12px}.workspace-panel dd {font-size:13px}
   .earlier-button,.quiet-button,.primary-button,.project-card {min-height:44px}.earlier-button {font-size:12px}.history-note {font-size:11px}
-  .keyboard-open .topbar {display:none}
   .keyboard-open .conversation-heading {padding-top:4px;padding-bottom:4px}
   .keyboard-open .conversation-heading h2 {-webkit-line-clamp:1;font-size:14px}
   .keyboard-open #activity,.keyboard-open .eyebrow,.keyboard-open .control-status {display:none}
@@ -279,7 +278,7 @@ select:focus-visible,summary:focus-visible {outline:2px solid #7db796;outline-of
 }
 @media (pointer:coarse) {input,textarea,select {font-size:16px!important}button,summary {touch-action:manipulation}}
 @media (max-height:500px) and (max-width:1000px) {
-  .topbar {display:none}.conversation-heading {padding-top:4px;padding-bottom:4px}.conversation-heading h2 {font-size:14px;margin:0}#activity,.conversation-heading .eyebrow {display:none}
+  .conversation-heading {padding-top:4px;padding-bottom:4px}.conversation-heading h2 {font-size:14px;margin:0}#activity,.conversation-heading .eyebrow {display:none}
   .control-status {display:none}.composer-area {padding-top:6px;padding-bottom:6px}.sidebar-heading,.sidebar-footer {display:none}
 }
 @media (prefers-reduced-motion:reduce) {*,*::before,*::after {scroll-behavior:auto!important;transition:none!important}}
@@ -346,13 +345,13 @@ select:focus-visible,summary:focus-visible {outline:2px solid #7db796;outline-of
   .inbox-actions {font-size:10px;padding-bottom:0;min-height:40px}.text-button {font-size:11px;min-height:44px}
   .chat {padding:14px 13px;margin:5px 0}.chat-title {font-size:15px}.chat-preview {font-size:13px;line-height:1.55;margin-top:7px}.chat-meta {margin-top:9px}.new-tag {font-size:9px}
   .sidebar-footer {padding-top:9px;margin-top:8px;font-size:10px}
-  .keyboard-open .inbox-overview,.keyboard-open .inbox-tabs,.keyboard-open .browse-options,.keyboard-open .inbox-actions {display:none}
+  .keyboard-open .inbox-overview {display:none}
   .header-metrics #host-power {max-width:56%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 }
 .power-pill {border:0;background:transparent;color:inherit;text-align:left;font:inherit;padding:0;min-height:32px;cursor:pointer}
 @media(max-width:760px), (max-width:1000px) and (max-height:500px) and (pointer:coarse) {.power-pill {min-height:44px}}
 @media (max-height:500px) and (max-width:1000px) {
-  .topbar,.inbox-overview,.inbox-tabs {display:none}
+  .inbox-overview {display:none}
 }
 @media (max-height:700px) and (max-width:760px) {.inbox-overview {display:none}.sidebar-heading {margin-bottom:8px}}
 
@@ -382,7 +381,6 @@ select:focus-visible,summary:focus-visible {outline:2px solid #7db796;outline-of
   .chat-tags:has(>.status-tag.completed:only-child),.chat-tags:has(>.status-tag.unknown:only-child) {display:none}
   .sidebar-footer {padding-top:5px;margin-top:2px;font-size:10px;line-height:1.3;flex-shrink:0}
   .sidebar-footer br,.sidebar-footer>span:not(#footer-connection):not(.footer-dot) {display:none}
-  .keyboard-open .browse-toolbar {display:none}
 }
 .composer-area:not(.has-draft) .control-status {display:none}
 

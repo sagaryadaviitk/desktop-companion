@@ -68,7 +68,13 @@
       <button id="questions-banner" class="questions-banner" hidden><span id="questions-summary"></span><strong id="questions-action">View &amp; reply →</strong></button>
       <div class="composer-area">
         <p id="control-status" class="control-status">Choose a chat to queue a follow-up.</p>
-        <div id="photo-menu" class="photo-menu" role="group" aria-label="Add photos" hidden><button id="choose-photo" type="button">Choose photos</button><button id="paste-photo" type="button">Paste photo</button><p>You can also paste an image directly into your message.</p></div><div id="photo-drafts" class="photo-drafts" hidden></div><input id="photo-input" type="file" accept="image/*" multiple hidden>
+        <div id="photo-menu" class="photo-menu" role="group" aria-label="Add photos" hidden>
+          <button id="choose-photo" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>Choose photos</button>
+          <button id="paste-photo" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 12h8M8 16h6"/></svg>Paste photo</button>
+          <p id="photo-limit">Up to 3 photos per message</p>
+        </div>
+        <div id="photo-drafts" class="photo-drafts" role="group" aria-label="Attached photos" hidden></div>
+        <input id="photo-input" type="file" accept="image/*" multiple hidden>
         <form id="composer">
           <label class="sr-only" for="instruction">Instruction for the selected chat</label>
           <textarea id="instruction" rows="1" maxlength="8000" aria-describedby="control-status draft-count" placeholder="Choose a conversation" disabled></textarea>

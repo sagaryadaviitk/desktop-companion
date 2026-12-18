@@ -11,8 +11,22 @@ window.CompanionAttachments={
     function close(){menu.hidden=true;trigger.setAttribute('aria-expanded','false');}
     async function upload(files){const input=el('instruction'),context=getContext();try{await addFiles(files);if(context===getContext())window.CompanionShell?.repaintCaret(input);}catch(_){onError('This photo could not be added. Try again from the message box.');}}
     trigger.addEventListener('click',()=>{menu.hidden=!menu.hidden;trigger.setAttribute('aria-expanded',String(!menu.hidden));});
-    el('choose-photo').addEventListener('click',()=>{close();el('photo-input').click();});
-    el('photo-input').addEventListener('change',()=>{const files=Array.from(el('photo-input').files);el('photo-input').value='';if(canAdd())return upload(files);});
+    let pickerContext;
+    const picker=el('photo-input');
+    el('choose-photo').addEventListener('click',()=>{
+      close();
+      if(!canAdd())return;
+      pickerContext=getContext();
+      picker.click();
+    });
+    picker.addEventListener('change',()=>{
+      const files=Array.from(picker.files),context=pickerContext;
+      picker.value='';pickerContext=undefined;
+      if(!files.length)return;
+      if(context!==getContext()){onError('The selected chat changed. Choose photos again in the intended chat.');return;}
+      if(!canAdd()){onError('Photo not added. Check the connection and try again.');return;}
+      return upload(files);
+    });
     el('instruction').addEventListener('paste',event=>{
       const files=window.CompanionAttachments.files(event.clipboardData);if(!files.length)return;
       // Mixed text + image paste keeps the browser's text insertion and undo.

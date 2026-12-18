@@ -144,7 +144,8 @@ function updateComposer(){
   const input=el("instruction"),available=Boolean(selectedData?.control?.available);
   const photoCount=(photoDrafts.get(selected)||[]).length,uploading=photoUploads.get(selected)||0;
   document.querySelector('.composer-area').classList.toggle('has-draft',Boolean(input.value.trim()||photoCount));
-  el('add-photo').disabled=!available||!connected||sending||uploading>0||photoCount>=3;renderPhotoDrafts();
+  el('add-photo').disabled=!available||!connected||sending||uploading>0||photoCount>=3;
+  renderPhotoDrafts();
   // A temporary connection failure must never prevent drafting. Sending still
   // requires a fresh, available control channel below.
   input.disabled=!selectedData||Boolean(selectedData.archived);
@@ -182,15 +183,20 @@ function updateComposer(){
   el('model-trigger').disabled=!selectedData||sending||modelSaving;
   el('model-trigger').setAttribute('aria-label','Model and reasoning, '+el('model-label').textContent+(effort?', '+effortLabel(effort):''));
   const expand=el('expand-draft');
-  if(!input.value||expandedChat!==selected)expandedChat=null;
+  if(expandedChat!==selected||(!input.value&&document.activeElement!==input))expandedChat=null;
   const expanded=Boolean(expandedChat);
-  expand.hidden=!input.value||mobile()&&!expanded&&input.value.length<32&&!input.value.includes('\n');
+  const phone=mobile(),composer=el('composer');
+  const writing=phone&&Boolean(input.value||photoCount||uploading||document.activeElement===input||
+    composer.classList.contains('writing')&&composer.contains(document.activeElement));
+  composer.classList.toggle('writing',writing);
+  expand.hidden=phone?!writing:!input.value;
   expand.setAttribute('aria-pressed',String(expanded));
   expand.setAttribute('aria-label',expanded?'Collapse draft':'Expand draft');
   expand.querySelector('path').setAttribute('d',expanded?'M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7':'M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7');
   const count=input.value.length;el("composer-meta").hidden=count<7000;el("draft-count").textContent=count>=7000?`${count.toLocaleString()} / 8,000`:"";el("draft-count").classList.toggle("limit",count>=8000);
   const height=window.visualViewport?.height||window.innerHeight;
-  CompanionShell.sizeInput(input,expanded?Math.max(96,Math.min(height*.58,height-220,520)):Math.max(72,Math.min(158,height*.29)),expanded,mobile()?44:52);
+  const limit=CompanionShell.draftHeight(height,expanded,phone,photoCount>0||uploading>0);
+  CompanionShell.sizeInput(input,limit,expanded,phone?44:52);
   if(atBottom&&activeView==="conversation")jumpLatest();
 }
 function jumpLatest(){const panel=el("messages");if(conversationScroll)conversationScroll.bottom();else panel.scrollTop=panel.scrollHeight;conversationNeedsScroll=false;updateJump();scheduleMarkViewed();}
@@ -487,10 +493,16 @@ let photoSignature='';
 function renderPhotoDrafts(){
   const photos=photoDrafts.get(selected)||[],uploading=photoUploads.get(selected)||0,panel=el('photo-drafts');
   const sending=sendingChats.has(selected);
-  const signature=JSON.stringify([selected,photos,uploading,sending]);if(signature===photoSignature)return;photoSignature=signature;
+  const signature=JSON.stringify([selected,photos,uploading,sending,el('add-photo').disabled]);if(signature===photoSignature)return;photoSignature=signature;
   panel.replaceChildren();panel.hidden=!photos.length&&!uploading;
+  el('photo-limit').textContent=photos.length?`${photos.length} of 3 photos attached`:'Up to 3 photos per message';
+  panel.setAttribute('aria-label',`Attached photos, ${photos.length} of 3`);
+  if(el('add-photo').disabled){
+    el('photo-menu').hidden=true;
+    el('add-photo').setAttribute('aria-expanded','false');
+  }
   for(const photo of photos){const card=document.createElement('div');card.className='photo-draft';const img=document.createElement('img');img.src=photo.url;img.alt=photo.name;const remove=document.createElement('button');remove.type='button';remove.className='remove-photo';remove.textContent='×';remove.disabled=sending;remove.setAttribute('aria-label','Remove '+photo.name);remove.addEventListener('click',async()=>{const target=selected;photoDrafts.set(target,(photoDrafts.get(target)||[]).filter(p=>p.id!==photo.id));updateComposer();try{await api('/api/photos/remove',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:target,photo_id:photo.id})});}catch(error){showCommandResult(error.message);}});card.append(CompanionViewer.thumbnail(img),remove);panel.append(card);}
-  if(uploading){const note=document.createElement('span');note.className='photo-progress';note.textContent='Adding photo…';note.setAttribute('role','status');panel.append(note);}
+  if(uploading){const note=document.createElement('span');note.className='photo-progress';note.textContent=photos.length?'Adding…':'Adding photo…';note.setAttribute('role','status');panel.append(note);}
 }
 
 async function preparePhoto(file){
@@ -1288,8 +1300,9 @@ el('mark-all-read').addEventListener('click',async()=>{
 });
 el('expand-draft').addEventListener('pointerdown',event=>event.preventDefault());
 el('expand-draft').addEventListener('click',()=>{
+  el('instruction').focus({preventScroll:true});
   expandedChat=expandedChat===selected?null:selected;
-  updateComposer();el('instruction').focus({preventScroll:true});
+  updateComposer();
 });
 let modelDialogChat=null,copyReview=null,modelOptions='',modelRoute=null;
 function modelState(){

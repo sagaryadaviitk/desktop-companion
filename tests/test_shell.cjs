@@ -105,3 +105,18 @@ test('the composer has a full-width text row and model controls before typing',(
  for(const id of ['model-trigger','expand-draft','add-photo'])assert.match(form,new RegExp('id="'+id+'" type="button"'));
  assert.doesNotMatch(fs.readFileSync(__dirname+'/../web/style.css','utf8'),/not\(\.has-draft\) \.composer-tools/);
 });
+
+test('phone draft height reserves space for the header, actions and attachments',()=>{
+ const {ui}=fixture();
+ for(const height of [260,320,390,436,844]){
+  for(const expanded of [false,true]){
+   const plain=ui.draftHeight(height,expanded,true,false);
+   const photos=ui.draftHeight(height,expanded,true,true);
+   assert.ok(photos>=44&&photos<=plain);
+   assert.ok(photos<=Math.max(44,height-256));
+   assert.ok(plain<=Math.max(44,height-190));
+  }
+ }
+ assert.ok(ui.draftHeight(436,true,true,false)>ui.draftHeight(436,false,true,false));
+ assert.equal(ui.draftHeight(844,false,false,false),158);
+});

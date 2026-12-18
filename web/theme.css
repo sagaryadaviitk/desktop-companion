@@ -182,6 +182,7 @@ dialog p,.panel-help {font-size:13px;line-height:1.65}
 #chat-actions-title,#new-chat-destination {color:var(--muted)}
 .photo-menu {background:var(--panel);border-color:var(--border);box-shadow:var(--shadow-raised)}
 .photo-menu button:hover {background:var(--raised)}
+#photo-menu svg {width:19px;height:19px;vertical-align:middle;margin-right:6px;color:var(--accent)}
 .sign-out-button {background:var(--danger-bg);border-color:var(--border);color:var(--danger)}
 .appearance-settings {margin:22px 0;padding:20px 0;border-block:1px solid var(--border)}
 .appearance-settings h3 {font-size:14px;font-weight:600;margin:0 0 12px}
@@ -325,7 +326,11 @@ a.system-open {text-decoration:none}
  #new-chat-create {box-shadow:none}
 }
 @media(max-width:410px) {#host-lid {display:none}}
-@media(max-width:360px) {.header-metrics,.header-metrics .usage-pill {gap:2px}.header-metrics #host-power {flex:none}.map-support .map-node {width:calc(33.333% - 5.34px)}.map-path .map-node-title {font-size:11px;letter-spacing:-.3px;overflow-wrap:normal}}
+@media(max-width:360px) {
+ .topbar {padding-inline:5px;column-gap:3px}
+ .header-metrics,.header-metrics .usage-pill {gap:3px;font-size:11px}
+ .header-metrics #host-power {flex:none}
+ .map-support .map-node {width:calc(33.333% - 5.34px)}.map-path .map-node-title {font-size:11px;letter-spacing:-.3px;overflow-wrap:normal}}
 /* The reader and chat list share one charcoal canvas. Color belongs to content. */
 .conversation-live {max-width:900px;margin:0 auto;min-width:0}
 .delivery-receipt {margin:0 0 16px auto;padding:16px 18px;border-radius:20px;max-width:92%;background:var(--bubble);color:var(--bubble-text);overflow-wrap:anywhere}
@@ -354,7 +359,9 @@ html {background:var(--bg)}
  .browse-options summary {font-size:14px;font-weight:600;min-height:44px;gap:9px;padding-inline:4px;color:var(--text)}
  .browse-options summary::before {font-size:21px;color:var(--muted)}
  .inbox-actions .text-button {font-size:12px;min-height:44px;padding-inline:6px}
- .keyboard-open .conversation-heading {padding-top:calc(4px + env(safe-area-inset-top,0px))}
+ .keyboard-open .topbar {padding-block:env(safe-area-inset-top,0px) 0;min-height:calc(45px + env(safe-area-inset-top,0px))}
+ .keyboard-open.chat-open .conversation-heading {padding-block:0}
+ .embedded.chat-open .conversation-heading {padding-top:calc(3px + env(safe-area-inset-top,0px))}
  html[data-standalone=true],html[data-standalone=true] body {overscroll-behavior-y:none}
  html[data-standalone=true] body {position:fixed;inset:0 0 auto;top:var(--viewport-top,0px);overflow:hidden}
 }
@@ -417,7 +424,6 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
 }
 @media(max-width:360px){
  #composer #model-trigger {gap:3px;padding-inline:3px;font-size:12px}
- .composer-area.has-draft #effort-label {display:none}
 }
 .queued-answer {background:var(--accent-soft);color:var(--accent);padding:9px 12px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:760px), (max-width:1000px) and (max-height:500px) and (pointer:coarse){
@@ -483,7 +489,7 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
 @media(max-width:360px){#viewer footer {padding-inline:4px;gap:2px}#viewer #viewer-fit {padding:0 2px}}
 @media(max-height:450px){#viewer header,#viewer footer {padding-block:3px}}
 
-/* At phone widths the reader, inbox and secondary panels each get one header. */
+/* The phone inbox and reader share the same Mac and usage header. */
 .mobile-only {display:none}
 .search-tools {display:contents}
 #catalog-more {display:block;width:100%;margin:8px 0;min-height:44px}
@@ -491,10 +497,10 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
  .mobile-only {display:block}
  .icon-action,#back,#chat-options {display:inline-grid;place-items:center;position:relative;flex:none;width:44px;height:44px;min-width:44px;min-height:44px;border:0;padding:0;border-radius:14px;color:var(--text);background:none}
  .icon-action:active,#back:active,#chat-options:active {background:var(--raised)}
- body.chat-open .topbar,.chat-open #refresh,.chat-open #activity,.chat-open .conversation-tabs,.chat-open #jump-latest {display:none}
+ .chat-open #refresh,.chat-open #activity,.chat-open .conversation-tabs,.chat-open #jump-latest {display:none}
  .chat-open .conversation-heading {
   display:flex;gap:0;align-items:center;
-  padding:calc(5px + env(safe-area-inset-top,0px)) max(5px,env(safe-area-inset-right)) 5px max(5px,env(safe-area-inset-left));
+  padding:3px max(5px,env(safe-area-inset-right)) 3px max(5px,env(safe-area-inset-left));
  }
  .chat-open #back {align-self:center;color:var(--accent)}
  #back svg {width:26px;height:26px}
@@ -538,9 +544,12 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
  .chat-open .message-text .chat-player {margin-block:5px}
  .chat-open .message-text .chat-player :is(video,audio) {margin:5px 0 0}
  .chat-open .message-text .chat-player a[download] {font-size:13px}
- .chat-open .composer-area {padding:6px max(10px,env(safe-area-inset-right)) max(7px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));border-top:1px solid var(--border)}
+ /* When alerts, a keyboard and photos compete for height, shrink the
+    editor before letting any action fall outside the visible viewport. */
+ .chat-open .conversation {overflow-y:auto;overscroll-behavior:contain}
+ .chat-open .composer-area {display:flex;flex-direction:column;flex-shrink:1;min-height:0;padding:6px max(10px,env(safe-area-inset-right)) max(7px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));border-top:1px solid var(--border)}
  .chat-open.keyboard-open .composer-area {padding-bottom:5px}
- .chat-open #composer {display:grid;grid-template-columns:44px minmax(0,1fr) auto auto 44px;align-items:end;gap:1px;padding:3px;border-radius:26px}
+ .chat-open #composer {display:grid;min-height:52px;grid-template-columns:44px minmax(0,1fr) auto auto 44px;align-items:end;gap:1px;padding:3px;border-radius:26px}
  #composer .composer-tools {display:contents}
  #composer #instruction {grid-area:1/2;min-width:0;min-height:44px;height:44px;line-height:22px;padding:11px 5px}
  #composer #add-photo {grid-area:1/1;align-self:end;background:none;border:0;color:var(--accent)}
@@ -550,13 +559,33 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
  #composer #model-trigger svg {width:20px}
  #composer #expand-draft {grid-area:1/4}
  #composer #send {grid-area:1/5}
- #composer:has(#expand-draft:not([hidden])) #instruction {grid-column:2/4}
- #composer:has(#expand-draft:not([hidden])) #model-trigger {display:none}
- #composer:has(#expand-draft[aria-pressed=true]) #instruction {grid-row:1;grid-column:1/-1;padding-inline:12px}
- #composer:has(#expand-draft[aria-pressed=true]) :is(#add-photo,#model-trigger,#expand-draft,#send) {grid-row:2}
- #composer:has(#expand-draft[aria-pressed=true]) #model-trigger {display:inline-flex}
- .photo-drafts {padding-bottom:5px}
- .photo-draft {width:60px;height:60px}
+ /* Keep the resting composer compact. Give the draft the entire line as
+    soon as editing begins, with a stable row of controls below it. */
+ .chat-open #composer.writing {grid-template-rows:minmax(0,1fr) 44px;min-height:100px;grid-template-columns:44px minmax(0,1fr) 44px 44px;padding:4px;border-radius:20px;gap:2px}
+ #composer.writing #instruction {grid-area:1/1/2/-1;max-height:100%;padding:10px 11px 6px}
+ #composer.writing #add-photo {grid-area:2/1}
+ #composer.writing #model-trigger {grid-area:2/2;min-width:44px;width:fit-content;max-width:100%;padding:0 7px;gap:5px;font-size:12px;justify-content:flex-start;color:var(--text)}
+ #composer.writing #model-label {display:block}
+ #composer.writing #effort-label:not(:empty) {display:block;flex:none}
+ #composer.writing #model-trigger .mobile-only {color:var(--accent)}
+ #composer.writing #expand-draft {grid-area:2/3}
+ #composer.writing #send {grid-area:2/4}
+ #composer #add-photo[aria-expanded=true] {background:var(--accent-soft)}
+ #composer #add-photo[aria-expanded=true] svg {transform:rotate(45deg)}
+ #composer #expand-draft[aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}
+ .chat-open .composer-area>:not(#composer) {flex:none}
+ .photo-drafts {gap:5px;padding:2px 0 6px;overscroll-behavior-x:contain;scrollbar-width:thin}
+ .photo-draft {width:auto;height:auto;display:flex;align-items:center;gap:0;background:var(--raised);border:1px solid var(--border);border-radius:14px}
+ .photo-draft .preview-thumbnail {width:clamp(44px,14vw,56px);height:clamp(44px,14vw,56px)}
+ .photo-draft img {display:block;border-radius:13px;border:0}
+ .photo-draft .remove-photo {position:static;display:grid;place-items:center;min-width:44px;min-height:44px;padding:0;font-size:21px;background:transparent;color:var(--muted)}
+ .photo-draft .remove-photo:active {color:var(--danger);background:var(--panel)}
+ .photo-progress {display:flex;align-items:center;gap:6px;min-height:44px;white-space:nowrap}
+ .photo-progress::before {content:'';width:14px;height:14px;flex:none;border-radius:50%;border:2px solid var(--border-strong);border-top-color:var(--accent);animation:refresh-spin 1s linear infinite}
+ #photo-menu {left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));bottom:calc(100% + 2px);width:auto;max-width:390px;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px;max-height:calc(var(--app-height,100dvh) - 115px);overflow:auto;background:var(--panel)}
+ #photo-menu button {display:flex;align-items:center;justify-content:center;gap:7px;padding:6px;font-size:14px;font-weight:550;border-radius:12px;background:var(--raised)}
+ #photo-menu svg {margin-right:0}
+ #photo-menu p {grid-column:1/-1;text-align:center;padding:0 4px 2px;font-size:12px}
  .chat-open .questions-banner {margin:4px 10px;min-height:44px;padding:6px 12px}
  .chat-open .notice {margin:4px 10px;max-height:24dvh;overflow:auto;padding:6px 10px}
  .chat-open .notice button {flex:none}
@@ -569,6 +598,7 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
  #sidebar .search-tools {display:flex;align-items:center;gap:5px;margin-bottom:6px;flex:none}
  .search-tools .search-label {flex:1;min-width:0;margin:0}
  #sidebar .inbox-tabs {margin-bottom:6px}
+ .keyboard-open #sidebar {padding-block:4px}
  #create-slot {flex:none}
  #create-slot #new-chat {position:static;display:flex;min-height:44px;height:44px;width:44px;padding:0;border-radius:15px;align-items:center;justify-content:center;box-shadow:none}
  #create-slot #new-chat span {display:none}
@@ -638,10 +668,13 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
  .chat-open .pending:not(:empty) {flex-shrink:1;min-height:44px}
 }
 @media(max-height:500px) and (max-width:1000px) and (pointer:coarse){
- .chat-open .conversation-heading {padding-block:env(safe-area-inset-top) 0}
+ .chat-open .conversation-heading {padding-block:0}
+ .topbar {padding-block:env(safe-area-inset-top,0px) 0;min-height:calc(45px + env(safe-area-inset-top,0px))}
  .chat-open .composer-area {padding-block:3px max(3px,env(safe-area-inset-bottom))}
  .chat-open .messages {padding-inline:max(20px,env(safe-area-inset-left)) max(20px,env(safe-area-inset-right))}
- .ready.home-open:not(.keyboard-open) .topbar {display:grid}
- .home-open:not(.keyboard-open) #sidebar .inbox-tabs {display:flex}
- .chat-open #composer:has(#expand-draft[aria-pressed=true]) #instruction {max-height:calc(var(--app-height,100dvh)*.42)}
 }
+@media(max-width:360px) {
+ #composer.writing #model-trigger {gap:3px;padding-inline:3px}
+ #composer.writing #effort-label:not(:empty) {display:none}
+}
+@media(prefers-reduced-motion:reduce) {.photo-progress::before {animation:none}}
