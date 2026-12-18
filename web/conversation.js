@@ -2,6 +2,26 @@
 // Transient delivery receipts, independent reads, and deliberate scroll following.
 // Command delivery is handled by the composer.
 window.CompanionConversation={
+ // Only fold a run when its final answer is present in the loaded window.
+ // Keep standalone messages, files, questions and ongoing work in the timeline.
+ progressGroups(messages){
+  const groups=new Map();
+  let run=[];
+  for(const message of messages){
+   const text=message.text||'';
+   if(message.role==='assistant'&&message.phase==='commentary'&&!message.question_total&&
+      !message.photos?.length&&!/[?？]|\]\(|https?:|:codex-|```|\/api\//i.test(text)){
+    run.push(message);
+    continue;
+   }
+   if(run.length&&message.role==='assistant'&&message.phase==='final_answer'&&text.trim()){
+    const group={key:String(message.id),count:run.length};
+    for(const item of run)groups.set(item.id,group);
+   }
+   run=[];
+  }
+  return groups;
+ },
  answerReceipt(message){
   const answers=message.answered_questions;
   if(!answers?.length)return '';

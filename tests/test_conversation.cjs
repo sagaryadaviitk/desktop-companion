@@ -458,6 +458,15 @@ test('Chats returns immediately even if traversal stalls, throws or has no previ
  assert.deepEqual(navigationFixture({length:1,back(){called=true;}}).urls,['/?embedded=1']);
  assert.equal(called,false);
 });
+test('browser navigation back to the inbox dismisses chat-specific sheets',()=>{
+ const {ctx}=navigationFixture();
+ for(const id of ['file-sheet','chat-actions-dialog','questions-dialog','approvals-dialog']){
+  const sheet=ctx.el(id);
+  sheet.open=true;sheet.close=()=>{sheet.open=false;};
+  ctx.showList();
+  assert.equal(sheet.open,false);
+ }
+});
 test('the navigation fallback leaves a newer history entry alone',()=>{
  const {ctx,timers,urls}=navigationFixture();
  ctx.history.state={view:'chat',id:'B'};
@@ -495,4 +504,22 @@ test('phone history reveals cached batches before paging the Mac and preserves a
  await ctx.loadEarlier();assert.equal(requests.length,1);
  for(let i=0;i<4;i++)await ctx.loadEarlier();
  assert.equal(ctx.visible().length,241);assert.equal(ctx.visible()[0].ordinal,0);
+});
+test('only progress leading directly to a saved final answer is grouped',()=>{
+ const progress={id:'p',phase:'commentary',text:'Reading the details.',role:'assistant'};
+ const final={id:'f',phase:'final_answer',text:'Finished',role:'assistant'};
+ const groups=ui.progressGroups([progress,{...progress,id:'p2'},final]);
+ assert.equal(groups.size,2);
+ assert.equal(groups.get('p').count,2);
+ assert.equal(groups.get('p2').key,'f');
+ for(const end of [null,{...final,role:'user'},{...final,phase:''},{...final,text:''}]){
+  assert.equal(ui.progressGroups([progress,...(end?[end]:[])]).size,0);
+ }
+});
+test('questions, links, attachments and code stay visible in completed replies',()=>{
+ const progress={id:'1',phase:'commentary',text:'Checking',role:'assistant'};
+ const final={id:'2',phase:'final_answer',text:'Done',role:'assistant'};
+ for(const fields of [{question_total:1},{photos:[{}]},{text:'Are you ready?'},{text:'[See](/image.jpg)'},{text:'https://example.org'},{text:'```sh\nls\n```'}]){
+  assert.equal(ui.progressGroups([{...progress,...fields},final]).size,0);
+ }
 });

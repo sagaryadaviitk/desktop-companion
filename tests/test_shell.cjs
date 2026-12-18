@@ -14,6 +14,9 @@ test('photo and polling updates do not repeatedly collapse an unchanged focused 
  input.value='A caption';f.ui.sizeInput(input);assert.equal(height,'90px');const size=writes.length;f.ui.sizeInput(input);assert.equal(writes.length,size);
  input.clientWidth=180;input.scrollHeight=180;f.ui.sizeInput(input,120);assert.equal(height,'120px');
  input.value='';f.ui.sizeInput(input);assert.equal(height,'52px');
+ f.ui.sizeInput(input,160,false,44);assert.equal(height,'44px');
+ input.value='Short';input.scrollHeight=42;f.ui.sizeInput(input,160,false,44);assert.equal(height,'44px');
+ f.ui.sizeInput(input,160,false);assert.equal(height,'52px');
 });
 test('photo layout reanchors the current selection without moving focus or overwriting newer typing',()=>{
  const f=fixture(),ranges=[],input={isConnected:true,disabled:false,selectionStart:2,selectionEnd:4,selectionDirection:'forward',setSelectionRange:(...args)=>ranges.push(args)};

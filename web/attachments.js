@@ -69,6 +69,7 @@ window.CompanionViewer=(()=>{
     const group=trigger.closest('.photo-drafts,.queued-photos,#photo-storage-drafts,#messages,#response-assets');
     const items=new Map();
     for(const link of group?.querySelectorAll('[data-preview="image"]')||[]){
+      if(link.hidden)continue;
       const item=entry(link);
       if(item&&!items.has(item.url))items.set(item.url,item);
     }
