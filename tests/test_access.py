@@ -292,6 +292,24 @@ class GatewayTests(unittest.TestCase):
             self.request('/api/queue/recovery/dismiss','POST',{},cookie=cookie,headers={'X-Companion-CSRF':csrf})
             self.request('/api/control/status',local=True);self.assertEqual(read.call_count,3)
 
+    def test_new_tab_preview_requires_auth_and_never_reads_history(self):
+        cookie,_=self.pair()
+        self.request('/api/chats?limit=40',cookie=cookie)
+        def check(token):
+            return json.loads(self.request('/api/auth/status',cookie=token,
+                headers={'X-Companion-Inbox':'preview'})[2])
+        with patch.object(self.history,'list_threads',side_effect=AssertionError('extra scan')):
+            self.assertNotIn('opening_rows',check(None))
+            self.assertNotIn('opening_rows',json.loads(self.request('/api/auth/status',cookie=cookie)[2]))
+            first=check(cookie)['opening_rows'][0]
+            self.assertEqual(first['id'],CHAT)
+            self.assertNotIn('message_revision',first)
+            self.assertNotIn('unread',first)
+            self.assertNotIn('last_recorded_turn',first)
+            with patch.object(self.remote,'inbox_preview',(0,[first])):
+                with patch('companion.time.monotonic',return_value=61):
+                    self.assertEqual(self.remote.opening_rows(),[])
+
     def test_two_paired_browsers_have_consistent_receipts_and_cached_pages_require_session(self):
         one,_=self.pair()
         two,_=self.pair()

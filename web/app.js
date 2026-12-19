@@ -9,6 +9,7 @@ let projects=[], projectTones=new Map(), projectSignature="", panelSignature="",
 let pendingSignature="",selectionVersion=0,authVersion=0,connected=false,starting=false;
 const sendingChats=new Set();
 const commandAttempts=CompanionConversation.draftMap('attempts');
+const inboxPreview=CompanionConversation.inboxPreview();
 const recentChats=CompanionConversation.recentChats();
 let previewResponses=[];
 const messageSignatures=new WeakMap();
@@ -107,7 +108,7 @@ async function api(path, options = {}) {
 }
 
 function lockScreen(){
-  recentChats.clear();previewResponses=[];
+  inboxPreview.clear();recentChats.clear();previewResponses=[];
   viewer.reset();
   el('file-search').value='';
   retryUsed.clear();chatWarning=null;
@@ -270,7 +271,7 @@ function renderHome(visible=visibleChats()){
     if(homeSignature){el('home-chats').replaceChildren();homeSignature='';}
     return;
   }
-  const signature=JSON.stringify([new Date().toDateString(),visible.map(chat=>[chat.id,chat.last_recorded_turn?.status,chat.has_queued_messages,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),requestKinds(chat),chat.project_keys,executionStatus(chat),jobLabel(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
+  const signature=JSON.stringify([new Date().toDateString(),visible.map(chat=>[chat.id,chat.previewOnly,chat.last_recorded_turn?.status,chat.has_queued_messages,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),requestKinds(chat),chat.project_keys,executionStatus(chat),jobLabel(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
   if(signature===homeSignature)return;homeSignature=signature;
   const stats=[[String(unread.length),'Unread updates'],[String(main.filter(workingChat).length),'Chats in progress'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
   el('inbox-overview').replaceChildren();el('home-stats').replaceChildren();
@@ -289,7 +290,7 @@ function statsKey(chats){return [chats.length,chats.filter(chat=>chat.unread).le
 
 function projectLabel(chat){const keys=chat.project_keys||[chat.project_key],filter=el('project-filter').value;return projects.find(project=>project.id===filter&&keys.includes(project.id))||projects.find(project=>project.kind==='project'&&keys.includes(project.id))||projects.find(project=>keys.includes(project.id))||{id:chat.project_key||'',name:chat.workspace||'Personal chat',kind:'folder'};}
 function canArchive(chat){
-  return Boolean(connected&&currentStatus?.control?.available&&!chat.archived&&!chat.subagent&&!chat.has_queued_messages&&!workingChat(chat));
+  return Boolean(!chat.previewOnly&&connected&&currentStatus?.control?.available&&!chat.archived&&!chat.subagent&&!chat.has_queued_messages&&!workingChat(chat));
 }
 function chatRow(chat,home=false){
   const card=chatCard(chat,home);
@@ -514,7 +515,7 @@ function chatCard(chat,home=false){
   }
   headingRow.append(time);
   const render=CompanionConversation.renderView(renderJob(chat),chat.last_recorded_turn);
-  meta.append(workspace,tags,chatStatusBadge(status.kind==='attention'?status:render||status));
+  meta.append(workspace,tags,chatStatusBadge(chat.previewOnly?{kind:'offline',icon:'history',label:'Updating…'}:status.kind==='attention'?status:render||status));
   button.append(headingRow,preview,meta);button.addEventListener('click',()=>openSelectedChat(chat.id));return button;
 }
 
@@ -847,7 +848,7 @@ function renderChats() {
   // gesture, keyboard focus or all the other rows' handlers.
   for(const [index,chat] of ordered.entries()){
     const project=projectLabel(chat);
-    const signature=JSON.stringify([day,chat.title,chat.preview,chat.preview_role,chat.last_activity_at||chat.last_message_at||chat.updated_at,
+    const signature=JSON.stringify([day,chat.previewOnly,chat.title,chat.preview,chat.preview_role,chat.last_activity_at||chat.last_message_at||chat.updated_at,
       chat.last_recorded_turn?.status,chat.unread,chat.archived,chat.subagent,chat.has_queued_messages,
       executionStatus(chat),jobLabel(chat),approvalCount(chat),requestKinds(chat),questionCount(chat),canArchive(chat),
       project.id,project.name,project.kind,projectTones.get(project.id)]);
@@ -1014,7 +1015,7 @@ async function selectChat(id,navigate=true) {
       label.className='message-role';
       label.textContent=chat.preview_role==='user'?'You · Preview':'ChatGPT · Preview';
       const body=document.createElement('div');
-      body.className='message-text';body.textContent=chat.preview;
+      body.className='message-text';body.textContent=chat.preview+(chat.preview_more||'');
       preview.append(label,body);el('messages').append(preview);
     }
   }
@@ -1409,6 +1410,7 @@ async function refreshWorkspace(skipChat=false,force=false){
     if(!list.unchanged){
       if(!Array.isArray(list.chats))throw new Error('The Mac returned an incomplete list.');
       chats=list.chats;projects=list.projects||[];catalogRevision=list.revision||'';
+      if(limit===catalogPageSize)inboxPreview.save(chats);
       catalogMore=Boolean(limit&&list.has_more);
       applyReadAcknowledgements();renderProjects();
     }
@@ -2002,13 +2004,26 @@ async function initialize(){
   starting=true;el('startup-retry').hidden=true;
   el('startup-message').textContent='Loading your conversations…';
   try{
-    const auth=await api('/api/auth/status');
+    const auth=await api('/api/auth/status',inboxPreview.available()?{}:{headers:{'X-Companion-Inbox':'preview'}});
     if(epoch!==workspaceEpoch)return;
     if(!auth.authenticated){lockScreen();return false;}
     if(!auth.csrf||!auth.draft_scope)throw new Error('Session details are missing. Try again.');
     csrf=auth.csrf;connected=true;
     for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts,recentChats])store.bind(auth.draft_scope);
+    // Only restore after the current pairing is verified. Always fetch the
+    // live list, even if a previous tab had a matching validator.
+    const saved=inboxPreview.restore(auth.draft_scope);
+    const opening=saved.length?saved:inboxPreview.opening(auth.opening_rows);
     const params=new URLSearchParams(location.search),requested=params.get('chat');
+    if(initialSelectionPending&&opening.length){
+      chats=opening;catalogRevision='';
+      document.body.classList.remove('booting','signed-out');document.body.classList.add('ready');
+      renderChats();
+      if(!requested||!/^[A-Za-z0-9_-]{1,100}$/.test(requested)){
+        initialSelectionPending=false;
+        document.body.classList.add('home-open');el('home-screen').hidden=false;
+      }
+    }
     const video=params.get('media');
     if(video&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(video)){
       params.delete('media');

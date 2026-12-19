@@ -684,3 +684,21 @@ test('tab previews are limited, isolated, expire and never restore commands or r
  cache.remember(5,page);cache.clear();
  assert.equal(cache.get(5),undefined);
 });
+test('inbox preview is pairing-bound, display-only and bounded even for long previews',()=>{
+ const data=new Map();let time=100;
+ scope.sessionStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+ const inbox=ui.inboxPreview(()=>time);
+ const rows=Array.from({length:45},(_,n)=>({id:'id'+n,title:'chat',preview:'text',preview_more:'z'.repeat(1200),
+    control:{available:true},questions:['hidden'],unread:true,has_queued_messages:true,message_revision:'hidden'}));
+ inbox.restore('A');inbox.save(rows);
+ const saved=ui.inboxPreview(()=>time).restore('A');
+ assert.equal(saved.length,40);assert.equal(saved[0].previewOnly,true);
+ assert.equal(saved[0].control,undefined);assert.equal(saved[0].unread,undefined);
+ assert.equal(saved[0].preview_more,undefined);assert.equal(saved[0].preview,'text');
+ assert(![...data.values()][0].includes('hidden'));
+ assert.equal(inbox.restore('B').length,0);assert.equal(data.size,0);
+ inbox.save(rows);time+=300000;assert.equal(inbox.restore('B').length,0);
+ inbox.save(rows);inbox.clear();assert.equal(data.size,0);
+ scope.sessionStorage={getItem(){throw Error('blocked')},setItem(){throw Error('full')}};
+ assert.equal(inbox.restore('A').length,0);inbox.save(rows);
+});

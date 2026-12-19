@@ -10,6 +10,51 @@ const minuteFormat=new Intl.DateTimeFormat([],shortDate);
 const secondFormat=new Intl.DateTimeFormat([],{...shortDate,second:'2-digit'});
 const projectPalette=['blue','mint','violet','sand','rose','aqua'];
 window.CompanionConversation={
+ // A single, display-only first page. Never persist unread receipts, live
+ // controls, question IDs, files or the session credential with it.
+ inboxPreview(clock=Date.now){
+   const key='companion.inbox.v1';
+   let scope;
+   function clear(){try{sessionStorage.removeItem(key);}catch(_){}}
+   function row({id,title,workspace,project_key,preview,preview_role,preview_more,last_activity_at,pinned}){
+     if(typeof id!=='string'||!/^[-a-zA-Z0-9_]{1,100}$/.test(id)||typeof title!=='string')throw Error('Invalid chat');
+     return {id,title,workspace,project_key,preview,preview_role,preview_more,last_activity_at,pinned,previewOnly:true};
+   }
+   return {
+     clear(){scope=null;clear();},
+     available(){try{return Boolean(sessionStorage.getItem(key));}catch(_){return false;}},
+     opening(rows){
+       try{return Array.isArray(rows)?rows.slice(0,10).map(row):[];}catch(_){return [];}
+     },
+     restore(session){
+       scope=session;
+       try{
+         const saved=JSON.parse(sessionStorage.getItem(key));
+         if(!saved)return [];
+         const age=clock()-saved.at;
+         if(!scope||saved.scope!==scope||!(age>=0&&age<300000)||!Array.isArray(saved.rows)||saved.rows.length>40){
+           clear();return [];
+         }
+         return saved.rows.map(row);
+       }catch(_){clear();return [];}
+     },
+     save(chats){
+       if(!scope)return;
+       try{
+         const rows=chats.slice(0,40).map(row);
+         if(!rows.length){clear();return;}
+         const encode=()=>JSON.stringify({scope,at:clock(),rows});
+         let value=encode();
+         if(value.length>48000){
+           for(const item of rows)delete item.preview_more;
+           value=encode();
+         }
+         if(value.length<=48000)sessionStorage.setItem(key,value);
+         else clear();
+       }catch(_){clear();}
+     }
+   };
+ },
  // Read-only previews stay in this tab. Never carry actions or delivery state across selections.
  recentChats(clock=Date.now){
    const pages=new Map();

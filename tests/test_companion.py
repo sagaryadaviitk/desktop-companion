@@ -157,6 +157,20 @@ class HistoryTests(unittest.TestCase):
             """)
             db.execute("INSERT INTO thread_history_projection_state VALUES (?, 'first', 101, 101)",(CHAT,))
 
+    def test_opening_excerpt_uses_only_the_latest_redacted_message(self):
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            text='a'*240+' password=nevervisible123 '+('z'*1200)
+            db.execute("UPDATE thread_items SET item_json=? WHERE item_id='4'",(json.dumps({'text':text}),))
+        with patch.object(self.history,'read_thread',side_effect=AssertionError('full chat read')):
+            item=self.history.list_threads()[0]
+        self.assertEqual(item['preview'],'a'*220)
+        self.assertEqual(len(item['preview_more']),981)
+        self.assertTrue(item['preview_more'].endswith('…'))
+        self.assertIn('[hidden]',item['preview_more'])
+        self.assertNotIn('nevervisible',str(item))
+        self.assertNotIn('PRIVATE_TOOL_OUTPUT',str(item))
+        self.assertNotIn('preview_more',self.history.read_thread(CHAT))
+
     def test_page_reuse_requires_complete_revision_and_rechecks_turn(self):
         from unittest.mock import patch
         self.indexed_projection()

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- After pairing verification, display a recent inbox while the Mac refreshes it. First visits can show a longer text excerpt immediately. The complete transcript and actions still require a live read.
+
 - Open chats with a recent message preview and start drafting while the Mac refreshes. The web service compresses large chat reads for compatible clients and reuses unchanged history pages. Run `python3 service.py restart-web` after updating and refresh the phone.
 
 - Reload app restores saved drafts without asking for confirmation. If a draft cannot be restored, the tab stays open with an inline notice.

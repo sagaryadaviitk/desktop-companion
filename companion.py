@@ -449,7 +449,12 @@ class History:
                             preview=re.sub(r'(?m)^\s{0,3}(?:#{1,6}|>|[-*+])\s+','',text)
                             preview=re.sub(r'!?\[([^\]]+)\]\([^\n)]*\)',r'\1',preview)
                             preview=re.sub(r'[`*_~]','',preview)
-                            summary.update(preview=re.sub(r'\s+',' ',preview).strip()[:220],preview_role='assistant' if row['item_type']=='agentMessage' else 'user',last_message_at=row['created_at_ms'])
+                            # The list has already paid for decoding and redaction. Keep a
+                            # bounded continuation for opening the chat without another scan.
+                            preview=re.sub(r'\s+',' ',preview).strip()
+                            if len(preview)>220:
+                                summary['preview_more']=preview[220:1200]+('…' if len(preview)>1200 else '')
+                            summary.update(preview=preview[:220],preview_role='assistant' if row['item_type']=='agentMessage' else 'user',last_message_at=row['created_at_ms'])
                         if row['item_type']=='agentMessage':
                             summary['message_revision']=hashlib.sha256(json.dumps([row['item_id'],row['rollout_ordinal'],text]).encode()).hexdigest()
                         break
@@ -682,6 +687,7 @@ class History:
         if before is None:
             merge_tail(messages,self.session_tail.messages(row['rollout_path'],thread_id,self.public_text))
         thread["messages"] = messages
+        summary.pop("preview_more", None)
         thread.update(summary)
         thread["next_before"] = next_before
         thread["last_recorded_turn"] = dict(turn) if turn else None
@@ -1095,6 +1101,9 @@ class CompanionServer(ThreadingHTTPServer):
         self.runtime = runtime
         self.reads = read_cache if read_cache is not None else ReadCache()
         self.catalog_pages = ReadCache(capacity=2)
+        # One short-lived, display-only first screen for new tabs. Populate
+        # from ordinary reads. Never run a history query on the auth path.
+        self.inbox_preview = None
         self.permissions = None
         self.read_executor = ThreadPoolExecutor(max_workers=4,thread_name_prefix='companion-read')
         self.photos=photos
@@ -1154,8 +1163,21 @@ class CompanionServer(ThreadingHTTPServer):
         chats=self.history.list_threads(**options)
         more=limit is not None and len(chats)>limit
         chats=self.inbox.decorate(chats[:limit])
+        # Bound search and large catalogs as well as the first phone page.
+        budget = 40 * 1024
+        for chat in chats:
+            more_text = chat.pop('preview_more', '')
+            if more_text and budget:
+                chat['preview_more'] = more_text[:budget]
+                budget -= len(chat['preview_more'])
         projects=self.history.list_projects(chats)
         return chats,projects,more
+
+    def opening_rows(self):
+        snapshot = self.inbox_preview
+        if snapshot and time.monotonic() - snapshot[0] < 60:
+            return snapshot[1]
+        return []
 
     def catalog(self,limit,tag):
         before=self.history.catalog_revision(self.inbox,self.journal)
@@ -1173,6 +1195,11 @@ class CompanionServer(ThreadingHTTPServer):
         else:
             # Fingerprint the visible page so unrelated writes do not force a download.
             revision=hashlib.sha256(json.dumps([limit,chats,projects,more],sort_keys=True).encode()).hexdigest()
+            if limit == 40:
+                fields = ('id','title','workspace','project_key','preview','preview_role','last_activity_at','pinned')
+                self.inbox_preview = (time.monotonic(), [
+                    {key:chat.get(key) for key in fields} for chat in chats[:10]
+                ])
             if tag=='"'+revision+'"':
                 return None,revision
         return {'chats':chats,'projects':projects,'revision':revision,'has_more':more,
@@ -1466,6 +1493,8 @@ class Handler(BaseHTTPRequestHandler):
                 auth={'remote':self.server.remote,'authenticated':ready}
                 if ready:
                     auth.update(csrf=session['csrf'] if session else self.server.csrf,draft_scope=session['id'] if session else 'mac')
+                    if self.headers.get('X-Companion-Inbox') == 'preview':
+                        auth['opening_rows'] = self.server.opening_rows()
                 return self.reply(200,auth)
             if self.server.remote and not session:
                 return self.reply(401, {"error": "Pair this browser before viewing conversations.", "auth_required": True})

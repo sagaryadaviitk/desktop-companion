@@ -34,8 +34,8 @@ test('a fresh status can update an idle phone tab while its chat catalog is stil
  const fragment=source.slice(source.indexOf('async function refreshWorkspace('),source.indexOf('async function changeCatalog('));
  let releaseCatalog;
  const catalog=new Promise(done=>{releaseCatalog=done;}),store={bind(){}};
- const ctx={workspaceEpoch:0,catalogEpoch:0,lastStatusCheck:0,statusError:"",selectedData:null,statusPromise:null,authVersion:1,catalogLimit:40,catalogRevision:'',refreshing:false,connected:false,csrf:'',currentStatus:null,
-  recentChats:store,drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,questionDrafts:{bind(){}},modelAttempts:store,updater:f,el:()=>({open:false}),
+ const ctx={workspaceEpoch:0,catalogEpoch:0,lastStatusCheck:0,statusError:"",selectedData:null,statusPromise:null,authVersion:1,catalogPageSize:40,catalogLimit:40,catalogRevision:'',refreshing:false,connected:false,csrf:'',currentStatus:null,
+  inboxPreview:{save(){}},recentChats:store,drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,questionDrafts:{bind(){}},modelAttempts:store,updater:f,el:()=>({open:false}),
   api:path=>path==='/api/status'?Promise.resolve({build:'b'.repeat(16)}):catalog};
  vm.runInNewContext(fragment,ctx);
  const refresh=ctx.refreshWorkspace();
@@ -75,7 +75,7 @@ function workspaceFixture(){
    catalogError:'',statusError:'',selectedData:null,refreshPromise:null,catalogReads:new Set(),
    inboxView:'recent',recentLimit:40,catalogPageSize:40,shownCount:40,markingAll:false,
    chats:[],projects:[],connected:true,csrf:'fixture',currentStatus:null,initialSelectionPending:true,starting:false,
-   recentChats:store,drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,questionDrafts:store,modelAttempts:store,
+   inboxPreview:{save(){}},recentChats:store,drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,questionDrafts:store,modelAttempts:store,
    applyReadAcknowledgements(){},renderProjects(){},renderChats(){},renderUsage(){},renderPower(){},updateComposer(){},
    showNotice(message){ctx.notice=message;},newChatFlow:null,updater:null,refreshChat:async()=>true,
    api(path){return new Promise((resolve,reject)=>jobs.push({path,resolve,reject}));}};
