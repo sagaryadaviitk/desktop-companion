@@ -4,8 +4,8 @@ window.CompanionStatus={
  power(power={},stale=false){
   const percent=Number.isFinite(power.battery_percent)&&power.battery_percent>=0&&power.battery_percent<=100?power.battery_percent:null;
   const plugged=power.source==='adapter',charging=plugged&&power.charging===true;
-  const tone=stale?'neutral':percent!==null&&percent<20?'danger':charging?'positive':plugged?'warning':'neutral';
-  const source=plugged?(charging?'Charging':power.charging===false?'Plugged in, not charging':'Plugged in; charging status unavailable'):power.source==='battery'?'On battery':'Power source unavailable';
+  const tone=stale||percent===null?'neutral':percent<=20?'danger':percent<=30?'warning':percent>=50?'positive':'normal';
+  const source=plugged?(charging?'Charging':percent===100?'Fully charged':power.charging===false?'Plugged in, not charging':'Plugged in; charging status unavailable'):power.source==='battery'?'On battery':'Power source unavailable';
   const lid=power.lid_closed===true?'Lid closed':power.lid_closed===false?'Lid open':'';
   return {battery:'Mac '+(percent===null?'—':percent+'%'),percent,lid,tone,charging:charging&&!stale,title:(stale?'Last known: ':'')+source+(percent===null?'':' · '+percent+'%')+(lid?' · '+lid:'')};
  },
@@ -18,7 +18,7 @@ window.CompanionStatus={
  },
  allowance(percent,stale=false){
   const valid=Number.isFinite(percent)&&percent>=0&&percent<=100;
-  return {value:valid?percent:null,tone:!valid||stale?'neutral':percent<=10?'danger':percent<=25?'warning':'positive'};
+  return {value:valid?percent:null,tone:!valid||stale?'neutral':percent<=10?'danger':percent<=25?'warning':percent>=50?'positive':'normal'};
  }
 };
 

@@ -1756,6 +1756,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.server.bridge.availability()['available']:return self.reply(409,{'error':'Approval responses are disabled in this viewer.'})
                 hook = self.server.permissions if identity.startswith(permission_bridge.PREFIX) else None
                 if not hook and (not self.server.runtime or not hasattr(self.server.runtime,'respond_approval')):return self.reply(409,{'error':'Live approvals are disconnected. Open this chat on your Mac.'})
+                # Reject forged choices before claiming the one decision slot.
+                if hook:
+                    view = next((v for v in hook.views(thread_id) if v['id']==identity and v['revision']==revision),None)
+                    if view and (answers or not any(c['id']==choice for c in view['choices'])):
+                        return self.reply(409,{'error':'That response is unavailable for this request.'})
                 canonical={'thread_id':thread_id,'approval_id':identity,'revision':revision,'choice':choice,'answers':answers}
                 def respond():
                     try:

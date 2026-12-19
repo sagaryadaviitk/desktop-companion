@@ -450,6 +450,8 @@ class DesktopRuntime:
             after=client.conversation_state(thread_id,owner)
             if any(r.get('id')==params['requestId'] and type(r.get('id')) is type(params['requestId']) for r in pending_requests(after)):
                 raise RuntimeUnavailable('The desktop has not confirmed this response. Check the prompt on your Mac before trying again.')
+            if choice=='decline':
+                return {'state':'answered','message':'Your Mac accepted the decline for this request.'}
             return {'state':'answered','message':'Response accepted by your desktop. The requested action may still be running.'}
 
     @staticmethod

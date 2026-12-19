@@ -40,8 +40,7 @@ def parse_event(event, redact):
     if not isinstance(tool, str) or tool not in TOOLS or not isinstance(args, dict):
         return
     # Never hide additional tool arguments behind an Allow button.
-    if args.keys() - {'command', 'description'}:
-        return
+    hidden = bool(args.keys() - {'command', 'description'})
     folder, command = event.get('cwd'), args.get('command')
     reason = args.get('description') or ''
     if not all(isinstance(x, str) and x.strip() for x in (folder, command)) or not isinstance(reason, str):
@@ -49,10 +48,15 @@ def parse_event(event, redact):
     for value in (folder, command, reason):
         if (len(value) > 32000 or redact(value) != value or
                 re.search(r'[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069\ud800-\udfff]', value)):
-            return
+            hidden = True
     if not os.path.isabs(folder):
         return
     kind, title, label = TOOLS[tool]
+    if hidden:
+        return thread, turn, dict(kind=kind, title=title, message='', details=[], fields=[],
+            desktop_only=True, source='permission_hook',
+            note='Details are hidden. Decline this request here, or wait for Codex to prompt on your Mac.',
+            choices=[dict(id='decline', label='Decline')])
     return thread, turn, dict(kind=kind, title=title, message=reason,
         details=[dict(label=label, text=command), dict(label='Session folder', text=folder)],
         fields=[], desktop_only=False, source='permission_hook',
@@ -110,6 +114,7 @@ class PermissionBridge:
             return expired
         key, turn, view, conn, deadline = entry
         if (key != thread or revision != view['revision'] or choice not in ('allow', 'decline')
+                or not any(c['id']==choice for c in view['choices'])
                 or answers or not self.current(key, turn)):
             return expired
         with self.lock:
@@ -122,6 +127,8 @@ class PermissionBridge:
             # The waiting client returns a receipt only after flushing its output.
             if conn.recv(1) != b'1':
                 raise ConnectionError('No hook receipt')
+        if choice == 'decline':
+            return {'state':'answered','message':'Decline sent to Codex for this request.'}
         return {'state':'answered','message':'Decision returned to Codex. Check the chat for the outcome.'}
 
 

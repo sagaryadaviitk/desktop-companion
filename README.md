@@ -332,3 +332,11 @@ A response applies only to that pending request. A receipt means the hook return
 For a running chat monitoring a supported Blender project, Companion shows the percentage in the list and frame counts in the conversation. The estimate uses up to 60 recent frame timings and covers the frame render only. **Frames ready** means all numbered files are present. Encoding and review can still be running. **No new frames** means no recent log update for 90 seconds or Blender exited early. It does not prove a crash.
 
 The reader recognizes the local workflow that tails `work/logs/start`, `work/logs/mechanics` or the paired master and mobile logs, with numbered JPEGs under `work/render` and a frame bound in `source/render.py`. It checks the active turn and project directory, skips ambiguous matches and reads only metadata and bounded text. It never executes project scripts, copies frames or controls the render. Other workflows continue to use the normal chat status.
+
+### Declining a request
+
+**Decline** refuses one live action. **Stop turn** interrupts the current turn. Companion only offers the operations supported by the current request. When a supported hook request cannot show its full details, only Decline is available. It requires the reviewed hook described in SETUP.md. History and waiting notices alone have no live response channel. Neither dismissing a notice nor sending a normal message declines a request.
+
+### Header colors
+
+The Mac battery and weekly allowance show remaining percentages. Green starts at 50%. Blue indicates a moderate level. Battery turns amber at 30% and red at 20%. Weekly allowance turns amber at 25% and red at 10%. Missing or stale readings are gray. The lightning symbol indicates active charging independently of the level.

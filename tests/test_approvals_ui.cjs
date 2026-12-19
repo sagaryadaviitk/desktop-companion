@@ -94,3 +94,14 @@ test('history leads with the recorded reason and never invites a decision',()=>{
  assert.equal(walk(f.panel).filter(n=>n.tag==='button').length,2);
  f.update([f.request]);assert.equal(f.heading.textContent,'Review request');
 });
+
+test('decline-only prompts submit a refusal without any form or stop decision',async()=>{
+ const f=fixture();
+ f.update([{...f.request,desktop_only:true,choices:[{id:'decline',label:'Decline'},{id:'cancel',label:'Stop turn'}],fields:[{id:'private',required:true}]}]);
+ assert.equal(f.summary.textContent,'Decline available');
+ assert.equal(button(f,'Allow once'),undefined);
+ assert.equal(walk(f.panel).some(n=>n.tag==='textarea'),false);
+ await button(f,'Decline').emit('click');
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0].choice,'decline');
+ assert.equal(Object.keys(f.calls[0].answers).length,0);
+});

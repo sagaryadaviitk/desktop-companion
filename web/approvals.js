@@ -6,6 +6,8 @@ window.CompanionApprovals={
   const drafts=new Map(),busy=new Set(),attempts=new Map();
   const node=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const key=r=>context.thread+':'+r.id+':'+r.revision;
+  const canDeclineOnly=r=>r.kind!=='notice'&&r.choices?.some(c=>c.id==='decline')&&
+    r.choices.every(c=>c.id==='decline'||c.id==='cancel');
   function reset(){generation++;context=null;signature='';drafts.clear();busy.clear();attempts.clear();banner.hidden=true;panel.replaceChildren();if(dialog.open)dialog.close();}
   function update(value){
    if(context?.thread!==value?.thread){generation++;signature='';if(dialog.open)dialog.close();}
@@ -19,6 +21,7 @@ window.CompanionApprovals={
    summary.textContent='';
    if(requests.length>1)summary.textContent=macOnly?requests.length+' requests on Mac':requests.length+' requests to review';
    else if(macOnly)summary.textContent=single.kind!=='notice'?'Respond on Mac':single.source==='flag'?single.title:'May need approval on Mac';
+   else if(single&&canDeclineOnly(single))summary.textContent='Decline available';
    else if(single)summary.textContent=single.kind==='input'?'Question for you':'Approval requested';
    if(!value?.connected&&requests.length)summary.textContent='Reconnecting to check requests…';
    if(dialog.open)render();
@@ -36,7 +39,7 @@ window.CompanionApprovals={
     const notice=request.kind==='notice',history=notice&&request.source!=='flag';
     const macOnly=notice||!request.choices?.length;
     card.dataset.mode=macOnly?'mac':'live';
-    let label=history?'Terminal · Mac history':notice?'Live status':macOnly?'Mac only':'Live';
+    let label=history?'Terminal · Mac history':notice?'Live status':macOnly?'Mac only':canDeclineOnly(request)?'Decline available · Mac required to approve':'Live';
     if(history&&Number.isFinite(request.recorded_at)){
      const when=new Date(request.recorded_at);
      if(Number.isFinite(when.getTime()))label='Terminal · '+when.toLocaleString(undefined,{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
@@ -50,12 +53,13 @@ window.CompanionApprovals={
     }
     for(const detail of request.details||[]){const details=node('details',undefined,'approval-detail');details.open=true;details.append(node('summary',detail.label),node('pre',detail.text));card.append(details);}
     if(request.note)card.append(node('p',request.note,'panel-help'));
+    if(notice)card.append(node('p','No live request to decline from this phone.','approval-feedback'));
     if(request.kind==='notice'){panel.append(card);continue;}
     const form=node('form',undefined,'approval-form'),inputs=new Map();
     const saved=drafts.get(id)||{};
     const status=attempts.get(id)|| (request.response_state?{state:request.response_state,message:request.response_message}:null);
     const locked=busy.has(id)||Boolean(status);
-    for(const field of request.fields||[]){
+    for(const field of canDeclineOnly(request)?[]:request.fields||[]){
      let input;
      if(field.enum||field.type==='boolean'){
       input=node('select');const empty=node('option','Choose…');empty.value='';input.append(empty);
@@ -76,6 +80,7 @@ window.CompanionApprovals={
     for(const choice of request.choices||[]){
      const button=node('button',choice.label,choice.id==='allow'||choice.id==='reply'?'primary-button':'quiet-button');button.type='button';button.disabled=locked;
      if(choice.danger)button.classList.add('danger-action');
+     if(choice.id==='decline'&&canDeclineOnly(request))button.classList.add('decline-only');
      if(choice.scope){const scope=node('small',choice.scope);button.append(scope);}
      button.addEventListener('click',async()=>{
       if(locked||busy.has(id)||attempts.has(id)||generation!==version||!context?.connected||

@@ -16,13 +16,13 @@ test('blocked storage and unknown preferences cannot break boot or set arbitrary
 });
 const context={window:{}};vm.runInNewContext(fs.readFileSync(__dirname+'/../web/status.js','utf8'),context);const status=context.window.CompanionStatus;
 test('battery distinguishes plugged-in, actively charging, and low battery without hiding percentage',()=>{
- const base={source:'adapter',battery_percent:80,lid_closed:false};assert.equal(status.power(base).tone,'warning');assert.equal(status.power(base).charging,false);assert.equal(status.power({...base,charging:true}).tone,'positive');assert.equal(status.power({...base,charging:true}).charging,true);assert.equal(status.power({...base,battery_percent:19,charging:true}).tone,'danger');assert.equal(status.power({...base,battery_percent:20,source:'battery'}).tone,'neutral');assert.equal(status.power({...base,battery_percent:0}).battery,'Mac 0%');
+ const base={source:'adapter',battery_percent:80,lid_closed:false};assert.equal(status.power(base).tone,'positive');assert.equal(status.power(base).charging,false);assert.equal(status.power({...base,charging:true}).tone,'positive');assert.equal(status.power({...base,charging:true}).charging,true);assert.equal(status.power({...base,battery_percent:19,charging:true}).tone,'danger');assert.equal(status.power({...base,battery_percent:20,source:'battery'}).tone,'danger');assert.equal(status.power({...base,battery_percent:0}).battery,'Mac 0%');
 });
 test('unknown or disconnected telemetry does not report healthy battery or charging',()=>{
  assert.equal(status.power().battery,'Mac —');assert.equal(status.power({source:'battery',battery_percent:NaN}).tone,'neutral');assert.equal(status.power({source:'battery',battery_percent:70,charging:true}).charging,false);const stale=status.power({source:'adapter',battery_percent:50,charging:true},true);assert.equal(stale.tone,'neutral');assert.equal(stale.charging,false);assert.match(stale.title,/Last known/);
 });
 test('weekly colors use remaining allowance, with explicit low and stale boundaries',()=>{
- for(const [value,tone] of [[100,'positive'],[26,'positive'],[25,'warning'],[11,'warning'],[10,'danger'],[0,'danger'],[undefined,'neutral'],[-1,'neutral'],[101,'neutral']])assert.equal(status.allowance(value).tone,tone,String(value));assert.equal(status.allowance(99,true).tone,'neutral');
+ for(const [value,tone] of [[100,'positive'],[50,'positive'],[49,'normal'],[26,'normal'],[25,'warning'],[11,'warning'],[10,'danger'],[0,'danger'],[undefined,'neutral'],[-1,'neutral'],[101,'neutral']])assert.equal(status.allowance(value).tone,tone,String(value));assert.equal(status.allowance(99,true).tone,'neutral');
 });
 
 test('chat status ink distinguishes saved work from live work and stays legible on card surfaces',()=>{
@@ -50,4 +50,12 @@ test('chat status ink distinguishes saved work from live work and stays legible 
    }
   }
  }
+});
+
+test('battery health tracks remaining percentage independently of charging',()=>{
+ for(const [value,tone] of [[0,'danger'],[20,'danger'],[21,'warning'],[30,'warning'],[31,'normal'],[49,'normal'],[50,'positive'],[100,'positive'],[null,'neutral']]){
+  for(const source of ['battery','adapter'])for(const charging of [true,false])
+   assert.equal(status.power({battery_percent:value,source,charging}).tone,tone);
+ }
+ assert.match(status.power({source:'adapter',battery_percent:100,charging:false}).title,/Fully charged/);
 });

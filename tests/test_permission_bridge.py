@@ -25,8 +25,12 @@ def event(tool='Bash'):
 class HookTests(unittest.TestCase):
     def test_never_broaden_partial_or_unsupported_prompts(self):
         for extra in [dict(tool_input={'command':'echo sk-'+'X'*24}),dict(tool_input={'command':'x'*32001}),
-                      dict(tool_input={'command':'pwd','other':True}),dict(agent_id='child'),
-                      dict(tool_name='mcp__secure'),dict(tool_input={'command':'hi\u202e'}),
+                      dict(tool_input={'command':'pwd','other':True}),dict(tool_input={'command':'hi\u202e'})]:
+            _,_,v=parse_event({**event(),**extra},redact)
+            self.assertTrue(v['desktop_only'])
+            self.assertEqual([c['id'] for c in v['choices']],['decline'])
+            self.assertEqual((v['message'],v['details']),('',[]))
+        for extra in [dict(agent_id='child'), dict(tool_name='mcp__secure'),
                       dict(turn_id=None),dict(hook_event_name='PreToolUse')]:
             self.assertIsNone(parse_event({**event(),**extra},redact))
 
@@ -79,9 +83,11 @@ class PairedPermissions(unittest.TestCase):
         cookie,_=self.pair()
         csrf=json.loads(self.request('/api/auth/status',cookie=cookie)[2])['csrf']
         with patch.object(self.remote,'permissions',bridge),patch.object(self.remote.bridge,'availability',return_value={'available':True}),patch.object(self.remote.bridge,'send') as send:
-            for tool,choice,behavior in [('Bash','allow','allow'),('apply_patch','decline','deny')]:
+            for tool,choice,behavior in [('Bash','allow','allow'),('apply_patch','decline','deny'),('hidden','decline','deny')]:
+                prompt=event(tool) if tool!='hidden' else event()
+                if tool=='hidden':prompt['tool_input']['command']='echo sk-'+'X'*32
                 out=io.StringIO()
-                client=threading.Thread(target=run_hook,args=(path,json.dumps(event(tool)).encode(),out),daemon=True)
+                client=threading.Thread(target=run_hook,args=(path,json.dumps(prompt).encode(),out),daemon=True)
                 client.start()
                 for _ in range(50):
                     if bridge.counts():break
@@ -92,8 +98,13 @@ class PairedPermissions(unittest.TestCase):
                 code,headers,data=self.request(chat,cookie=cookie)
                 self.assertEqual(code,200)
                 view,=json.loads(data)['control']['live']['execution']['approvals']
-                self.assertEqual(view['details'][0]['text'],event(tool)['tool_input']['command'])
-                self.assertEqual([c['id'] for c in view['choices']],['allow','decline'])
+                if tool=='hidden':
+                    self.assertEqual(view['details'],[])
+                    self.assertNotIn('X'*32,str(view))
+                    self.assertEqual([c['id'] for c in view['choices']],['decline'])
+                else:
+                    self.assertEqual(view['details'][0]['text'],event(tool)['tool_input']['command'])
+                    self.assertEqual([c['id'] for c in view['choices']],['allow','decline'])
                 payload=dict(thread_id=CHAT,approval_id=view['id'],revision=view['revision'],choice=choice,answers={})
                 url='/api/approvals/respond'
                 def submit(data):
@@ -102,6 +113,9 @@ class PairedPermissions(unittest.TestCase):
                 self.assertEqual(self.request(url,'POST',payload,cookie)[0],403)
                 self.assertEqual(submit({**payload,'thread_id':'wrong'}),409)
                 self.assertEqual(submit({**payload,'revision':'0'*64}),409)
+                if tool=='hidden':
+                    self.assertEqual(submit({**payload,'choice':'allow'}),409)
+                    self.assertEqual(bridge.respond(CHAT,view['id'],view['revision'],'allow',{})['state'],'rejected')
                 self.assertTrue(client.is_alive())
                 self.assertEqual(submit(payload),200)
                 client.join(2)
