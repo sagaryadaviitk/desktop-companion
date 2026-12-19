@@ -164,6 +164,8 @@ class History:
         self.photos = photos
         self.session_tail = SessionTail(self.home)
         self.summary_cache=ReadCache(capacity=1200)
+        self.activity_cache=ReadCache(capacity=1200)
+        self.changes_cache=ReadCache(capacity=2)
         self.personal_workspaces=[Path(p).resolve() for p in (personal_workspaces if personal_workspaces is not None else [PERSONAL_WORKSPACE,ROOT/'.state/chat-workspace'])]
 
     def catalog_revision(self,inbox,journal=None):
@@ -223,36 +225,73 @@ class History:
         path=Path(folder).resolve()
         return any(path.is_relative_to(root) for root in self.personal_workspaces)
 
-    def _public_thread(self, row, roots=(), personal_folder=None):
-        project_id = row["project_id"]
-        personal=not project_id and row['cwd'] and (personal_folder or self._personal_folder)(row['cwd'])
-        project_keys=["project:"+project_id] if project_id else []
-        if not project_id and row["cwd"] and not personal:
-            cwd=Path(row["cwd"]).expanduser()
-            matched_depth=0
-            for identifier,path in roots:
-                if cwd.is_relative_to(path):
-                    if matched_depth and len(path.parts)<matched_depth:break
-                    matched_depth=len(path.parts)
-                    project_keys.append("project:"+identifier)
-            project_keys=list(dict.fromkeys(project_keys))
-            if len(project_keys)>1:
-                project_keys=[]  # The folder is known, but it cannot identify one of several projects.
-        workspace_key = "folder:"+hashlib.sha256((row["cwd"] or "").encode()).hexdigest()[:24]
-        project_keys=project_keys or (['personal'] if personal else [workspace_key])
+    def _workspace(self, folder, project_id, roots):
+        if project_id:
+            key = 'project:' + project_id
+        elif folder and self._personal_folder(folder):
+            return 'personal', 'Personal'
+        else:
+            key = None
+            if folder:
+                cwd = Path(folder).expanduser()
+                # Longest roots come first. Keep a folder independent if
+                # more than one saved project shares the same deepest root.
+                matches = set()
+                depth = 0
+                for identifier, path in roots:
+                    if depth and len(path.parts) < depth:
+                        break
+                    if cwd.is_relative_to(path):
+                        depth = len(path.parts)
+                        matches.add(identifier)
+                if len(matches) == 1:
+                    key = 'project:' + matches.pop()
+            if key is None:
+                key = 'folder:' + hashlib.sha256((folder or '').encode()).hexdigest()[:24]
+        return key, Path(folder).name if folder else ''
+
+    def _public_thread(self, row, roots=(), workspace=None):
+        key, name = (workspace or self._workspace)(row["cwd"], row["project_id"], roots)
         return {
             "id": row["id"],
             "title": redact(row["name"] or row["title"] or "Untitled chat")[:300],
-            "workspace": 'Personal' if personal else Path(row["cwd"]).name if row["cwd"] else "",
+            "workspace": name,
             "updated_at": row["updated_at_ms"] or row["updated_at"] * 1000,
             "pinned": bool(row["is_pinned"]),
             "archived": bool(row["archived"]),
             "subagent": self._thread_kind(row)!='main',
-            "project_key": project_keys[0],"project_keys":project_keys,
+            "project_key": key, "project_keys": [key],
         }
 
     @staticmethod
-    def _activity_times(connection, identifiers, indexed):
+    def _item_versions(connection, identifiers):
+        """Read small change markers in the same transaction as the page."""
+        indexes = {row['name'] for row in connection.execute('PRAGMA index_list(thread_items)')}
+        if not {'idx_thread_items_updated_page', 'idx_thread_items_page'} <= indexes:
+            return {}
+        # Rebuilding the history projection can reuse an ordinal. A complete
+        # revision also covers corrections in place. Skip partial projections.
+        columns = {r['name'] for r in connection.execute('PRAGMA table_info(thread_history_projection_state)')}
+        if {'thread_id', 'items_revision', 'items_revision_byte_offset', 'next_rollout_byte_offset'} <= columns:
+            sql = ("SELECT thread_id,items_revision FROM thread_history_projection_state "
+                   "WHERE items_revision_byte_offset=next_rollout_byte_offset "
+                   "AND typeof(items_revision)='text' AND length(items_revision) BETWEEN 1 AND 128")
+            if len(identifiers) == 1:
+                return dict(connection.execute(sql + ' AND thread_id=?', identifiers))
+            revisions = dict(connection.execute(sql))
+            return {key: revisions[key] for key in identifiers if key in revisions}
+        return {key: connection.execute(
+            'SELECT MAX(updated_at_ordinal) FROM thread_items WHERE thread_id=?', (key,)).fetchone()[0]
+            for key in identifiers}
+
+    @staticmethod
+    def _item_read(cache, identifier, version, read):
+        if not version:
+            return read()
+        # Legacy schemas only track the update ordinal, a weaker validator.
+        return cache.get((identifier, version), read, ttl=600 if isinstance(version, str) else 60)
+
+    def _activity_times(self, connection, identifiers, indexed):
         # A page of chats must not walk the whole history. The desktop's
         # update ordinal includes completions and edits to earlier items. Also
         # consider the last appended item when a prior item is edited in place.
@@ -260,14 +299,14 @@ class History:
         eligible="item_type IN ('userMessage','agentMessage','steeringUserMessage','commandExecution','mcpToolCall','fileChange','webSearch','plan','collabAgentToolCall','subAgentActivity')"
         result={}
         query=f"SELECT {stamp} FROM thread_items WHERE thread_id=? AND {eligible}"
-        for identifier,version in indexed.items():
-            if not version:
-                continue
+        def latest_time(identifier):
             recent=connection.execute(query+' ORDER BY updated_at_ordinal DESC LIMIT 8',(identifier,))
             latest=connection.execute(query+' ORDER BY rollout_ordinal DESC LIMIT 1',(identifier,)).fetchone()
-            result[identifier]=max((row[0] for row in recent),default=0)
-            if latest:
-                result[identifier]=max(result[identifier],latest[0])
+            return max(max((row[0] for row in recent),default=0),latest[0] if latest else 0)
+        for identifier,version in indexed.items():
+            if version:
+                result[identifier]=self._item_read(self.activity_cache,identifier,version,
+                    lambda key=identifier:latest_time(key))
         # Older and partially migrated histories lack reliable update ordinals.
         missing=[key for key in identifiers if key not in result]
         for at in range(0,len(missing),500):
@@ -307,11 +346,7 @@ class History:
                     'WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',(ident,)).fetchone()
                 if turn:
                     statuses[ident]=dict(turn)
-            indexes={row['name'] for row in connection.execute('PRAGMA index_list(thread_items)')}
-            versions={}
-            if {'idx_thread_items_updated_page','idx_thread_items_page'} <= indexes:
-                for ident in identifiers:
-                    versions[ident]=connection.execute('SELECT MAX(updated_at_ordinal) FROM thread_items WHERE thread_id=?',(ident,)).fetchone()[0]
+            versions=self._item_versions(connection,identifiers)
             # A chat can move up on a new queue item or a tool completing,
             # even when the desktop's recency column has not caught up yet.
             activity=self._activity_times(connection,identifiers,versions)
@@ -331,11 +366,12 @@ class History:
                 version=versions.get(ident)
                 def read_summary(ident=ident):
                     return self.message_summaries(connection,[ident])[ident]
-                summaries[ident]=self.summary_cache.get((ident,version),read_summary,ttl=60) if version else read_summary()
+                summaries[ident]=self._item_read(self.summary_cache,ident,version,read_summary)
         result=[]
-        personal_folder=lru_cache(maxsize=128)(self._personal_folder)
+        workspace=lru_cache(maxsize=128)(self._workspace)
+        roots=tuple(roots)
         for row in rows:
-            value=self._public_thread(row,roots,personal_folder)
+            value=self._public_thread(row,roots,workspace)
             value["last_recorded_turn"]=statuses.get(row["id"])
             value['has_queued_messages']=row['id'] in queued
             value.update(summaries[row['id']]);receipt=receipts.get(row['id'])
@@ -509,13 +545,7 @@ class History:
                 + ("AND rollout_ordinal<? " if before is not None else "") +
                 "ORDER BY rollout_ordinal DESC LIMIT 121", (thread_id,before) if before is not None else (thread_id,)
             ).fetchall()
-            # Patches and plans have independent windows. Routine commands cannot evict them.
-            activity_rows = []
-            if before is None:
-                for item_type, window in (('fileChange',100),('plan',1)):
-                    activity_rows.extend(connection.execute(
-                        'SELECT item_type,item_json,created_at_ms FROM thread_items WHERE thread_id=? AND item_type=? '
-                        'ORDER BY rollout_ordinal DESC LIMIT ?', (thread_id,item_type,window)))
+            activity = self._changes(connection, thread_id) if before is None else ([], [], [])
             summary=self.message_summaries(connection,[thread_id])[thread_id]
             questions=self.questions_by_thread(connection,[thread_id])[thread_id]
         has_older = len(rows) > 120
@@ -589,8 +619,24 @@ class History:
         thread['questions']=questions
         thread["snapshot_at"] = int(time.time() * 1000)
         thread["details"]={"model":redact(row["model"] or "Unknown"),"reasoning_effort":redact(row['reasoning_effort'] or ''),"branch":redact(row["git_branch"] or ""),"folder":redact(row["cwd"] or ""),"history_source":"Local desktop history"}
-        thread["activity"],thread["plans"],thread["changes"]=self.public_activity(activity_rows)
+        thread["activity"],thread["plans"],thread["changes"]=activity
         return thread
+
+    def _changes(self, connection, thread_id):
+        def read():
+            # Plans and patches have independent windows. Routine commands
+            # cannot evict them. Only retain the redacted result.
+            rows = []
+            for kind, window in (('fileChange', 100), ('plan', 1)):
+                rows.extend(connection.execute(
+                    'SELECT item_type,item_json,created_at_ms FROM thread_items WHERE thread_id=? AND item_type=? '
+                    'ORDER BY rollout_ordinal DESC LIMIT ?', (thread_id, kind, window)))
+            return self.public_activity(rows)
+
+        revision = self._item_versions(connection, [thread_id]).get(thread_id)
+        if not isinstance(revision, str):
+            return read()
+        return self.changes_cache.get((thread_id, revision), read, ttl=15)
 
     @staticmethod
     def public_activity(rows):

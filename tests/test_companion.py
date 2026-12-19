@@ -144,6 +144,98 @@ class HistoryTests(unittest.TestCase):
         for identifier in ['missing','../../unsafe',None]:
             with self.assertRaises(KeyError):self.history.current_message_revision(identifier)
 
+    def indexed_projection(self):
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.executescript("""
+                ALTER TABLE thread_items ADD COLUMN updated_at_ordinal INTEGER DEFAULT 0;
+                CREATE INDEX idx_thread_items_updated_page ON thread_items(thread_id,updated_at_ordinal);
+                CREATE UNIQUE INDEX idx_thread_items_page ON thread_items(thread_id,rollout_ordinal);
+                UPDATE thread_items SET updated_at_ordinal=rollout_ordinal;
+                CREATE TABLE thread_history_projection_state(
+                    thread_id TEXT PRIMARY KEY, items_revision TEXT,
+                    items_revision_byte_offset INTEGER, next_rollout_byte_offset INTEGER);
+            """)
+            db.execute("INSERT INTO thread_history_projection_state VALUES (?, 'first', 101, 101)",(CHAT,))
+
+    def test_same_ordinal_correction_invalidates_activity_and_preview_in_one_snapshot(self):
+        self.indexed_projection()
+        initial=self.history.list_threads()[0]
+        # A turn can change independently of item text. Unchanged items
+        # must not cause a new preview scan, even across page sizes.
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_turns SET status='interrupted'")
+        with patch.object(self.history,'message_summaries',side_effect=AssertionError('duplicate preview')):
+            repeated=self.history.list_threads(limit=40)[0]
+        self.assertEqual(repeated['last_recorded_turn']['status'],'interrupted')
+        self.assertEqual(repeated['preview'],initial['preview'])
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_items SET item_json=?,completed_at_ms=13000 WHERE item_id='4'",
+                       (json.dumps({'text':'Changed','questions':[{'title':'Choose'}],'delivery':'async'}),))
+            db.execute("UPDATE thread_history_projection_state SET items_revision='second'")
+            db.execute("UPDATE thread_turns SET status='inProgress'")
+        changed=self.history.list_threads()[0]
+        self.assertEqual((changed['preview'],changed['last_activity_at'],changed['question_count']),('Changed',13000,1))
+        self.assertNotEqual(changed['message_revision'],initial['message_revision'])
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_turns SET status='completed'")
+        self.assertEqual(self.history.list_threads()[0]['question_count'],0)
+
+    def test_incomplete_projection_never_reuses_old_previews_or_timestamps(self):
+        self.indexed_projection()
+        self.history.list_threads()
+        for index,statement in enumerate((
+                "UPDATE thread_history_projection_state SET next_rollout_byte_offset=104",
+                "UPDATE thread_history_projection_state SET items_revision=NULL,items_revision_byte_offset=104",
+                "DELETE FROM thread_history_projection_state")):
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute(statement)
+                db.execute("UPDATE thread_items SET item_json=?,created_at_ms=? WHERE item_id='4'",
+                           (json.dumps({'text':str(index)}),16000+index))
+            row=self.history.list_threads()[0]
+            self.assertEqual((row['preview'],row['last_activity_at']),(str(index),16000+index))
+
+    def test_open_chat_reuses_only_redacted_changes_and_checks_active_turn_every_time(self):
+        self.indexed_projection()
+        secret='github_pat_'+'x'*30
+        def update(phase, revision):
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_items SET item_type='fileChange',item_json=? WHERE item_id='3'",
+                           (json.dumps({'changes':[{'path':'test.py','diff':phase+' '+secret}]}),))
+                db.execute("UPDATE thread_history_projection_state SET items_revision=?",(revision,))
+        update('one','first')
+        with patch.object(self.history,'public_activity',wraps=self.history.public_activity) as parse:
+            one=self.history.read_thread(CHAT)
+            self.assertNotIn(secret,str(self.history.changes_cache.values))
+            one['changes'][0]['diff']='mutated'
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_turns SET status='inProgress'")
+            two=self.history.read_thread(CHAT)
+            self.assertTrue(two['changes'][0]['diff'].startswith('one '))
+            self.assertEqual(two['last_recorded_turn']['status'],'inProgress')
+            self.assertEqual(self.history.read_thread(CHAT,before=3)['changes'],[])
+            self.assertEqual(parse.call_count,1)
+            update('two','new')
+            self.assertTrue(self.history.read_thread(CHAT)['changes'][0]['diff'].startswith('two '))
+            update('three',None)
+            self.assertTrue(self.history.read_thread(CHAT)['changes'][0]['diff'].startswith('three '))
+            self.assertEqual(parse.call_count,3)
+
+    def test_workspace_lookup_shared_only_inside_a_single_list(self):
+        with closing(sqlite3.connect(self.history.state)) as db,db:
+            db.execute('UPDATE threads SET project_id=NULL')
+            db.execute("INSERT INTO project_roots VALUES ('first','/repo',0)")
+            db.execute("INSERT INTO threads SELECT 'another',name,title,cwd,updated_at,updated_at_ms,is_pinned,archived,agent_path,recency_at_ms,project_id,model,git_branch FROM threads WHERE id=?",(CHAT,))
+        with patch.object(self.history,'_workspace',wraps=self.history._workspace) as lookup:
+            rows=self.history.list_threads()
+            self.assertEqual(lookup.call_count,1)
+            self.assertEqual([row['project_key'] for row in rows],['project:first']*2)
+            with closing(sqlite3.connect(self.history.state)) as db,db:
+                db.execute("UPDATE project_roots SET project_id='second'")
+            fresh=self.history.list_threads()
+            self.assertEqual(lookup.call_count,2)
+            self.assertEqual([row['project_key'] for row in fresh],['project:second']*2)
+            self.assertIsNot(fresh[0]['project_keys'],fresh[1]['project_keys'])
+
     def test_preview_and_receipt_keep_different_user_and_assistant_revisions(self):
         prior=self.history.current_message_revision(CHAT)
         with closing(sqlite3.connect(self.history.history)) as db,db:
