@@ -15,6 +15,7 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from email.utils import formatdate
@@ -29,6 +30,7 @@ from inbox import Inbox
 from runtime import RpcClient, AccountMonitor, SharedRuntime, RuntimeUnavailable, RpcRejected
 from questions import AnswerReceiver, pending_questions, answer_envelope, answer_identity, queued_question_answers, replies as question_replies
 from desktop_runtime import DesktopRuntime,DesktopSnapshotTooLarge,EarlierWorkPending,SendNotDispatched,submit_queue,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
+import permission_bridge
 from approvals import ApprovalChanged, digest as approval_digest
 from computer_use import computer_use_snapshot
 from read_cache import ReadCache
@@ -472,6 +474,18 @@ class History:
                                     "ORDER BY rollout_ordinal",(identifier,turn['rollout_ordinal'])).fetchall()
             result[identifier]=pending_questions(rows,redact)
         return result
+
+    def permission_current(self, thread_id, turn_id):
+        """Reject stale, archived and delegated hook events before display and response."""
+        with readonly_db(self.state) as db:
+            row = db.execute('SELECT archived,agent_path,' + self._thread_metadata_columns(db)
+                             + ' FROM threads WHERE id=?', (thread_id,)).fetchone()
+            if not row or row['archived'] or self._thread_kind(row) != 'main':
+                return False
+        with readonly_db(self.history) as db:
+            turn = db.execute('SELECT turn_id,status FROM thread_turns WHERE thread_id=? '
+                              'ORDER BY rollout_ordinal DESC LIMIT 1', (thread_id,)).fetchone()
+            return bool(turn and turn['turn_id'] == turn_id and turn['status'] == 'inProgress')
 
     def is_archived(self, thread_id):
         with readonly_db(self.state) as db:
@@ -1020,6 +1034,7 @@ class CompanionServer(ThreadingHTTPServer):
         self.runtime = runtime
         self.reads = read_cache if read_cache is not None else ReadCache()
         self.catalog_pages = ReadCache(capacity=2)
+        self.permissions = None
         self.read_executor = ThreadPoolExecutor(max_workers=4,thread_name_prefix='companion-read')
         self.photos=photos
         self.new_chat=new_chat
@@ -1029,6 +1044,16 @@ class CompanionServer(ThreadingHTTPServer):
         super().__init__(address, Handler)
 
     def execution_snapshot(self, timeout=.55):
+        result = self._owner_snapshot(timeout)
+        if self.permissions:
+            for key, count in self.permissions.counts().items():
+                item = dict(result.get(key) or {'status':'unknown','turn_id':None})
+                item['approval_count'] = item.get('approval_count', 0) + count
+                item['hook_count'] = count
+                result[key] = item
+        return result
+
+    def _owner_snapshot(self, timeout):
         """Return completed observations only. Slow owners finish in the background."""
         if not self.runtime or not hasattr(self.runtime,'execution_state'):
             return {}
@@ -1487,6 +1512,15 @@ class Handler(BaseHTTPRequestHandler):
                         live=runtime.capabilities(thread_id)
                 else:
                     live={'steer':False,'model_selection':False,'reason':SharedRuntime.REASON}
+                if self.server.permissions and value['control']['available'] and not value['archived']:
+                    waiting = self.server.permissions.views(thread_id)
+                    live = {**live, 'permission_channel':True}
+                    if waiting:
+                        execution = dict(live.get('execution') or {'status':'unknown','turn_id':None})
+                        execution['approvals'] = [*waiting, *execution.get('approvals', [])]
+                        execution['approval_count'] = len(execution['approvals'])
+                        execution['hook_count'] = len(waiting)
+                        live = {**live, 'execution':execution}
                 value['control']['live']=live
                 active_questions=value['control']['live'].get('execution',{}).get('async_question_ids')
                 if isinstance(active_questions,list):value['questions']=[q for q in value['questions'] if q['id'] in active_questions]
@@ -1659,10 +1693,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(thread_id,str) or not THREAD_ID.fullmatch(thread_id) or any(not isinstance(v,str) or not re.fullmatch(r'[a-f0-9]{64}',v) for v in (identity,revision)) or choice not in ('allow','session','decline','cancel','reply') or not isinstance(answers,dict):raise ValueError('Invalid approval response.')
                 if set(payload)-{'thread_id','approval_id','revision','choice','answers'}:raise ValueError('Unexpected approval fields.')
                 if not self.server.bridge.availability()['available']:return self.reply(409,{'error':'Approval responses are disabled in this viewer.'})
-                if not self.server.runtime or not hasattr(self.server.runtime,'respond_approval'):return self.reply(409,{'error':'Live approvals are disconnected. Open this chat on your Mac.'})
+                hook = self.server.permissions if identity.startswith(permission_bridge.PREFIX) else None
+                if not hook and (not self.server.runtime or not hasattr(self.server.runtime,'respond_approval')):return self.reply(409,{'error':'Live approvals are disconnected. Open this chat on your Mac.'})
                 canonical={'thread_id':thread_id,'approval_id':identity,'revision':revision,'choice':choice,'answers':answers}
                 def respond():
-                    try:return self.server.runtime.respond_approval(thread_id,identity,revision,choice,answers)
+                    try:
+                        if hook:
+                            return hook.respond(thread_id,identity,revision,choice,answers)
+                        return self.server.runtime.respond_approval(thread_id,identity,revision,choice,answers)
                     except ApprovalChanged as error:raise ControlError(str(error)) from error
                     except (RuntimeUnavailable,OSError,ValueError,KeyError) as error:raise ControlError('Approval delivery is unconfirmed. Check the prompt on your Mac; this response will not be resent automatically.',uncertain=True) from error
                 try:result=self.server.journal.execute('approval-'+approval_digest([thread_id,identity,revision]),canonical,respond)
@@ -2054,6 +2092,15 @@ def main():
     reads = ReadCache()
     gateway = CompanionServer(("127.0.0.1", args.remote_port), history, bridge, journal, access=access, remote=True, settings=settings, inbox=inbox, account=account, runtime=runtime,photos=photos,new_chat=new_chat,read_cache=reads)
     server = CompanionServer(("127.0.0.1", args.port), history, bridge, journal, access=access, settings=settings, gateway_port=gateway.server_port, inbox=inbox, account=account, runtime=runtime,photos=photos,new_chat=new_chat,read_cache=reads)
+    listener = None
+    if bridge.availability()['available']:
+        permissions = permission_bridge.PermissionBridge(history.permission_current, redact)
+        try:
+            listener = permission_bridge.listen(ROOT / '.state' / 'permissions.sock', permissions)
+        except OSError as error:
+            print('Mobile permission hook unavailable:', error, file=sys.stderr)
+        else:
+            gateway.permissions = server.permissions = permissions
     worker = threading.Thread(target=gateway.serve_forever, daemon=True)
     worker.start()
     print(f"Desktop Companion: http://127.0.0.1:{server.server_port}", flush=True)
@@ -2066,6 +2113,9 @@ def main():
         server.server_close()
         gateway.shutdown()
         gateway.server_close()
+        if listener:
+            listener.shutdown()
+            listener.server_close()
 
 
 if __name__ == "__main__":

@@ -122,6 +122,7 @@ function lockScreen(){
   if(el('archive-dialog').open)el('archive-dialog').close();
   archiveRequest=null;archiving=false;
   healthFlow?.reset();
+  el('other-requests').hidden=true;
   queueUI?.reset();approvalUI?.reset();el('photo-storage-drafts').replaceChildren();el('photo-storage-status').textContent='';
   chats=[];projects=[];selected=null;selectedData=null;csrf="";lastSignature="";panelSignature="";projectSignature="";initialSelectionPending=true;messageMap.clear();nextBefore=null;loadedEarlier=false;
   el("chat-rows").replaceChildren();el("messages").replaceChildren();el("pending").replaceChildren();el("instruction").value="";
@@ -225,9 +226,25 @@ async function markViewed(){
 }
 
 function mainChats(){return chats.filter(chat=>!chat.archived&&!chat.subagent);}
+function updateOtherRequests(){
+  const button=el('other-requests');
+  const home=document.body.classList.contains('home-open');
+  const pending=Object.entries(currentStatus?.execution||{}).filter(([id,live])=>
+    live?.approval_count>0&&(home||id!==selected));
+  button.hidden=!connected||!pending.length||home;
+  if(!button.hidden)button.textContent=pending.length===1?'Review a request in another chat →':pending.length+' other chats need review →';
+}
+el('other-requests').addEventListener('click',()=>{
+  chooseInbox('reply');
+});
 function renderHome(visible=visibleChats()){
+  updateOtherRequests();
   const main=mainChats(),unread=main.filter(chat=>chat.unread);
-  const replies=main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).length;
+  const waiting=new Set(main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).map(chat=>chat.id));
+  if(connected)for(const [id,state] of Object.entries(currentStatus?.execution||{})){
+    if(state?.approval_count)waiting.add(id);
+  }
+  const replies=waiting.size;
   for(const [view,count] of [['unread',unread.length],['reply',replies]]){
     const badge=el(view+'-count');
     badge.hidden=!count;
@@ -479,6 +496,7 @@ function chatCard(chat,home=false){
 
 function chooseInbox(view){
   inboxView=view;
+  if(view==='reply'){el('search').value='';el('project-filter').value='';}
   el('chat-filter').value=view==='working'?'working':'active';
   resetCatalogView();
   goHome();
@@ -593,7 +611,7 @@ else el('add-photo').addEventListener('click',()=>el('photo-input').click());
 
 approvalUI=CompanionApprovals.create({dialog:el('approvals-dialog'),banner:el('approvals-banner'),panel:el('approval-cards'),close:el('approvals-close'),summary:el('approvals-summary'),
   submit:payload=>api('/api/approvals/respond',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)}),
-  changed:result=>{if(result)showCommandResult(result.message,true);refreshChat(true);}});
+  changed:result=>{if(result)showCommandResult(result.message,true);refreshChat(true);workspacePoll.wake();}});
 function questionCount(chat){
   const live = connected ? currentStatus?.execution?.[chat.id] : null;
   if(Array.isArray(chat.unanswered_question_ids) && Array.isArray(live?.async_question_ids)){
@@ -605,7 +623,12 @@ function questionCount(chat){
     : chat.question_count || 0;
 }
 function approvalCount(chat){return connected?currentStatus?.execution?.[chat.id]?.approval_count||0:0;}
-function renderApprovals(){approvalUI.update({thread:selected,visible:Boolean(selected&&!document.body.classList.contains('home-open')),connected:Boolean(connected&&selectedData?.control?.live?.connected&&!selectedData?.archived),requests:selectedData?.control?.live?.execution?.approvals||[]});}
+function renderApprovals(){
+  const live=selectedData?.control?.live,requests=live?.execution?.approvals||[];
+  const ready=live?.connected||live?.permission_channel&&requests.every(item=>item.source==='permission_hook');
+  approvalUI.update({thread:selected,visible:Boolean(selected&&!document.body.classList.contains('home-open')),
+    connected:Boolean(connected&&ready&&!selectedData?.archived),requests});
+}
 async function renderPhotoStorage(){
  const version=authVersion,panel=el('photo-storage-drafts');
  try{
@@ -936,12 +959,12 @@ async function selectChat(id,navigate=true) {
     }catch(_){/* Browser history may be rate limited. Keep local navigation usable. */}
   }
   document.body.classList.remove('home-open');el('home-screen').hidden=true;
-  if(id===selected&&selectedData){document.activeElement?.blur();document.body.classList.add("chat-open");if(reopening){setView("conversation");syncChatSelection();conversationNeedsScroll=true;conversationScroll.open();jumpLatest();}renderQuestions();updateComposer();return refreshChat();}
+  if(id===selected&&selectedData){updateOtherRequests();document.activeElement?.blur();document.body.classList.add("chat-open");if(reopening){setView("conversation");syncChatSelection();conversationNeedsScroll=true;conversationScroll.open();jumpLatest();}renderQuestions();updateComposer();return refreshChat();}
   document.activeElement?.blur();cancelConversationReads();selectionVersion++;connectingChat=false;
   earlierResponses.clear();renderResponses([]);
   if(chatWarning){chatWarning=null;showNotice('');}
   visibleMessageCount=mobile()?phonePageSize:Infinity;
-  selected=id;conversationRevision=''; conversationScroll.open();selectedData=null;displayedRevision=null;deliveryMode='queue'; lastSignature="";panelSignature="";pendingSignature="";conversationNeedsScroll=true; messageMap.clear();nextBefore=null;loadedEarlier=false;loadingEarlier=false;el("command-result").textContent="";
+  selected=id;updateOtherRequests();conversationRevision=''; conversationScroll.open();selectedData=null;displayedRevision=null;deliveryMode='queue'; lastSignature="";panelSignature="";pendingSignature="";conversationNeedsScroll=true; messageMap.clear();nextBefore=null;loadedEarlier=false;loadingEarlier=false;el("command-result").textContent="";
   el("instruction").value=drafts.get(id)||"";
   el("instruction").disabled=true; el("send").disabled=true;
   el("messages").replaceChildren();el("pending").replaceChildren();el("title").textContent=chats.find(chat=>chat.id===id)?.title||"Loading conversation…";el("activity").textContent="Loading the recorded conversation…";
@@ -1235,6 +1258,7 @@ async function readCurrentChat() {
     }
     deliveryReceipts.observed(id,request,data.unchanged?selectedData:data);
     if(data.unchanged&&selectedData){
+      renderApprovals();
       // The transcript ETag omits the live check time. Work may have gone stale or just been confirmed.
       const execution=selectedData.control?.live?.execution;
       if(execution){
@@ -1374,7 +1398,7 @@ async function readStatus(){
     if(!current())return;
     // A selected chat can finish a fresher live check while status is pending.
     const live=selectedData?.control?.live?.execution;
-    if(live?.checked_at&&live.checked_at>(status.execution?.[selectedData.id]?.checked_at||0)&&Date.now()-live.checked_at<=15000){
+    if(!live?.hook_count&&!status.execution?.[selectedData?.id]?.hook_count&&live?.checked_at&&live.checked_at>(status.execution?.[selectedData.id]?.checked_at||0)&&Date.now()-live.checked_at<=15000){
       status.execution={...status.execution,[selectedData.id]:live};
     }
     csrf=status.csrf;currentStatus=status;connected=true;
@@ -1892,7 +1916,7 @@ function goOffline(){
   if(document.body.classList.contains('signed-out'))return;
   // Invalidate only reads. A pending command must still receive its receipt.
   for(const controller of refreshReads)controller.abort();
-  connected=false;chatRequestVersion++;
+  connected=false;chatRequestVersion++;renderApprovals();updateOtherRequests();
   showHistoryConnection(false);
   el('new-chat').disabled=true;
   const message='Your browser is offline. Updates will resume when you reconnect.';

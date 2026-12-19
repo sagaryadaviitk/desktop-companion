@@ -12,7 +12,9 @@ window.CompanionApprovals={
    context=value;
    const requests=value?.requests||[];
    banner.hidden=!value?.visible||!requests.length;
+   banner.disabled=!value?.connected;
    summary.textContent=`${requests.length} ${requests.length===1?'request needs':'requests need'} your response`;
+   if(!value?.connected&&requests.length)summary.textContent='Reconnecting to check requests…';
    if(dialog.open)render();
   }
   function render(){
@@ -56,7 +58,8 @@ window.CompanionApprovals={
      if(choice.danger)button.classList.add('danger-action');
      if(choice.scope){const scope=node('small',choice.scope);button.append(scope);}
      button.addEventListener('click',async()=>{
-      if(busy.has(id)||attempts.has(id)||generation!==version||!context?.connected)return;
+      if(locked||busy.has(id)||attempts.has(id)||generation!==version||!context?.connected||
+         !context.requests.some(item=>key(item)===id&&!item.response_state))return;
       const answers={};
       if(choice.id==='allow'||choice.id==='reply')for(const [name,{field,input}] of inputs){
        if(input.value===''){if(field.required){feedback.textContent='Complete every required field.';input.focus();return;}continue;}

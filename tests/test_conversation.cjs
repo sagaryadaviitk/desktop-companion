@@ -385,7 +385,7 @@ test('unchanged transcripts still switch between confirmed and saved work in all
   document:{body:{classList:{contains:()=>false}}},deliveryReceipts:ui.receipts(),selected:'A',connected:true,csrf:'test',
   selectedData:{id:'A',messages:[],waitingForPickup:[],activityView:{time:'10 AM',queued:0},last_recorded_turn:{status:'inProgress'},
     control:{live:{connected:true,execution:{status:'working',turn_id:'turn'}}}},
-  selectionVersion:1,chatRequestVersion:1,conversationRevision:'unchanged',conversationNeedsScroll:false,renderMessages(){}};
+  selectionVersion:1,chatRequestVersion:1,conversationRevision:'unchanged',conversationNeedsScroll:false,renderApprovals(){},renderMessages(){}};
  installChatStatus(ctx,source);
  vm.runInNewContext(source.slice(source.indexOf('function renderChatActivity('),source.indexOf('function markChatStale(')),ctx);
  const verify=async(kind,icon,label)=>{
@@ -417,7 +417,7 @@ test('offline cancels an old chat refresh, keeps the draft and lets the outstand
  const nodes={instruction:{value:'draft text'},'mobile-state':{dataset:{state:'working'}}};
  Object.assign(ctx,{connected:true,selected:'A',selectedData:{control:{available:true,live:{connected:true}}},
   chatRequestVersion:5,selectionVersion:1,conversationRevision:'saved',displayedRevision:'rev',currentStatus:{execution:{}},
-  el:id=>nodes[id]??={},renderPanels(){},renderQuestions(){},renderMessages(){},showNotice(){},
+  el:id=>nodes[id]??={},renderPanels(){},renderQuestions(){},renderApprovals(){},updateOtherRequests(){},renderMessages(){},showNotice(){},
   updateComposer(){composerAvailable=ctx.connected&&ctx.selectedData.control.available;},pauseReads(){pauses++;}});
  ctx.document.body={classList:{contains:()=>false,toggle(){}}};
  installChatStatus(ctx,source);

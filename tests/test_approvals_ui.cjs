@@ -62,3 +62,12 @@ test('live question counts override stale catalog questions in the To reply filt
  ctx.currentStatus.execution.chat.question_count=2;assert.equal(ctx.questionCount({id:'chat',question_count:13}),2);
  assert.equal(ctx.questionCount({id:'unloaded',question_count:1}),1);
 });
+
+test('a replaced approval or offline button cannot decide a later prompt',async()=>{
+ const f=fixture(),old=button(f,'Allow once');
+ f.update([{...f.request,revision:'replacement'}]);
+ await old.emit('click');assert.equal(f.calls.length,0);
+ f.update([f.request],false);assert.equal(f.banner.disabled,true);
+ f.update();assert.equal(f.banner.disabled,false);
+ await button(f,'Decline').emit('click');assert.equal(f.calls[0].choice,'decline');
+});
