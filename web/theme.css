@@ -942,3 +942,42 @@ button,summary,a,input,textarea,select {-webkit-tap-highlight-color:rgb(110 178 
  #new-chat-dialog .new-composer {margin-top:0}
  #new-chat-form {gap:6px;margin-top:0}
 }
+
+/* Mac requests keep the question visible and the close control in reach. */
+#approvals-dialog[open] {
+ width:min(480px,calc(100vw - 28px));padding:0;border-radius:var(--sheet-radius);
+ max-height:min(85dvh,calc(var(--app-height,100dvh) - 20px));overscroll-behavior:contain;
+}
+#approvals-dialog .dialog-heading {
+ position:sticky;top:0;z-index:2;background:var(--panel);border-bottom:1px solid var(--border);
+ padding:6px 10px 6px 18px;gap:10px;
+}
+#approvals-dialog .dialog-heading h2 {flex:1;font-size:17px;letter-spacing:-.3px}
+#approvals-dialog svg,#approvals-banner svg {
+ width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;
+}
+#approvals-dialog .dialog-heading>svg {color:var(--blue)}
+#approvals-close {
+ width:44px;height:44px;display:grid;place-items:center;border:0;background:none;color:var(--muted);padding:0;border-radius:50%;
+}
+#approvals-close svg {background:var(--raised);border-radius:50%;padding:6px;width:30px;height:30px}
+#approvals-close:focus-visible {outline-offset:-3px}
+#approval-cards .approval-card {padding:16px 18px 18px;border:0;overflow-wrap:anywhere}
+#approval-cards .approval-card+.approval-card {border-top:1px solid var(--border-strong)}
+.request-source {display:flex;align-items:center;gap:7px;color:var(--blue);font-weight:600;font-size:13px;line-height:1.45}
+.request-source::before {content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.approval-card[data-mode=mac] .request-source {color:var(--warn)}
+#approval-cards h3 {font-size:17px;line-height:1.4;margin:8px 0 0}
+#approval-cards .request-question {font-weight:550;line-height:1.48;white-space:pre-wrap}
+#approval-cards .request-message {font-size:15px;line-height:1.5;color:var(--text);margin:8px 0 0}
+#approval-cards .panel-help {margin:12px 0 0;font-size:13px;line-height:1.5}
+#approval-cards .approval-form {margin-top:14px;grid-template-columns:minmax(0,1fr)}
+#approval-cards .approval-detail {padding:0 12px}
+#approval-cards .approval-detail summary {line-height:20px;padding:12px 0;cursor:pointer}
+#approval-cards .approval-detail pre {margin:0 0 12px}
+#approval-cards .approval-actions button {flex-basis:116px;text-align:center;min-width:0}
+#approval-cards .approval-actions small {font-size:12px}
+#approval-cards>.approval-feedback {padding:18px}
+#approvals-banner {gap:8px;border-color:color-mix(in srgb,var(--warn) 38%,transparent)!important}
+#approvals-summary {text-align:left;flex:1;font-size:13px;line-height:1.35}
+#approvals-banner strong {font-size:13px}

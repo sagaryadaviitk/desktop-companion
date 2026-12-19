@@ -122,9 +122,9 @@ class HistoryNotices:
             if os.fstat(stream.fileno()).st_size != info.st_size:
                 return
         identity = hashlib.sha256(json.dumps([thread,turn,call['call_id']]).encode()).hexdigest()
-        return stamp, dict(id='notice-'+identity, revision=identity, kind='notice', source='history',
+        return stamp, dict(id='notice-'+identity, revision=identity, kind='notice', source='history', recorded_at=int(stamp*1000),
                            title='Terminal may need approval', message=' '.join(redact(reason).split())[:500],
-                           note='The Mac recorded an access request without a result. Check this chat on your Mac. The command may already be running.',
+                           note='No result recorded. Check this chat on your Mac to see if approval is still needed.',
                            desktop_only=True, choices=[], fields=[], details=[])
 
 
@@ -140,7 +140,7 @@ def with_waiting_flag(execution, status):
     else:
         return execution
     notice = dict(id='notice-live', revision=title, kind='notice', source='flag', title=title,
-                  message='Codex is waiting for you. Open this chat on your Mac to respond.',
-                  note='The live status does not include the full request.',
+                  message='Open this chat on your Mac to respond.',
+                  note='Only the waiting status is available here.',
                   desktop_only=True, choices=[], fields=[], details=[])
     return {**execution, 'approval_count':1, 'approvals':[notice]}

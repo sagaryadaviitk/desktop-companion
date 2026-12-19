@@ -232,7 +232,7 @@ function updateOtherRequests(){
   const pending=Object.entries(currentStatus?.execution||{}).filter(([id,live])=>
     live?.approval_count>0&&(home||id!==selected));
   button.hidden=!connected||!pending.length||home;
-  if(!button.hidden)button.textContent=pending.length===1?'Review a request in another chat →':pending.length+' other chats need review →';
+  if(!button.hidden)button.textContent=pending.length===1?'Another chat needs attention ›':pending.length+' other chats need attention ›';
 }
 el('other-requests').addEventListener('click',()=>{
   chooseInbox('reply');
@@ -609,7 +609,7 @@ async function addPhotoFiles(files){
 if(window.CompanionAttachments)CompanionAttachments.install({addFiles:addPhotoFiles,canAdd:()=>Boolean(selected&&connected&&selectedData?.control?.available&&!sendingChats.has(selected)),onError:showCommandResult,getContext:()=>authVersion+':'+selected});
 else el('add-photo').addEventListener('click',()=>el('photo-input').click());
 
-approvalUI=CompanionApprovals.create({dialog:el('approvals-dialog'),banner:el('approvals-banner'),panel:el('approval-cards'),close:el('approvals-close'),summary:el('approvals-summary'),
+approvalUI=CompanionApprovals.create({heading:el('approvals-heading'),dialog:el('approvals-dialog'),banner:el('approvals-banner'),panel:el('approval-cards'),close:el('approvals-close'),summary:el('approvals-summary'),
   submit:payload=>api('/api/approvals/respond',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)}),
   changed:result=>{if(result)showCommandResult(result.message,true);refreshChat(true);workspacePoll.wake();}});
 function questionCount(chat){

@@ -1,7 +1,7 @@
 "use strict";
 // Live approval responses never become ordinary messages or queued follow-ups.
 window.CompanionApprovals={
- create({dialog,banner,panel,close,summary,submit,changed=()=>{},document:doc=document}){
+ create({heading,dialog,banner,panel,close,summary,submit,changed=()=>{},document:doc=document}){
   let context=null,signature='',generation=0;
   const drafts=new Map(),busy=new Set(),attempts=new Map();
   const node=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
@@ -11,10 +11,15 @@ window.CompanionApprovals={
    if(context?.thread!==value?.thread){generation++;signature='';if(dialog.open)dialog.close();}
    context=value;
    const requests=value?.requests||[];
+   const single=requests.length===1?requests[0]:null;
+   const macOnly=requests.length>0&&requests.every(item=>item.kind==='notice'||!item.choices?.length);
+   if(heading)heading.textContent=macOnly?'Check on Mac':single?.kind==='input'?'Question':single?'Review request':'Mac requests';
    banner.hidden=!value?.visible||!requests.length;
    banner.disabled=!value?.connected;
-   summary.textContent=`${requests.length} ${requests.length===1?'request needs':'requests need'} your response`;
-   if(requests.length===1&&requests[0].kind==='notice')summary.textContent=requests[0].source==='flag'?requests[0].title:'May need approval on Mac';
+   summary.textContent='';
+   if(requests.length>1)summary.textContent=macOnly?requests.length+' requests on Mac':requests.length+' requests to review';
+   else if(macOnly)summary.textContent=single.kind!=='notice'?'Respond on Mac':single.source==='flag'?single.title:'May need approval on Mac';
+   else if(single)summary.textContent=single.kind==='input'?'Question for you':'Approval requested';
    if(!value?.connected&&requests.length)summary.textContent='Reconnecting to check requests…';
    if(dialog.open)render();
   }
@@ -28,10 +33,23 @@ window.CompanionApprovals={
    for(const request of requests){
     const id=key(request),version=generation,thread=context.thread;
     const card=node('section',undefined,'approval-card');card.dataset.request=request.id;
-    card.append(node('span',request.kind==='notice'?(request.source==='flag'?'LIVE STATUS':'MAC HISTORY'):request.kind==='input'?'LIVE QUESTION':'APPROVAL REQUEST','question-eyebrow'),node('h3',request.title));
-    if(request.message)card.append(node('p',request.message));
+    const notice=request.kind==='notice',history=notice&&request.source!=='flag';
+    const macOnly=notice||!request.choices?.length;
+    card.dataset.mode=macOnly?'mac':'live';
+    let label=history?'Terminal · Mac history':notice?'Live status':macOnly?'Mac only':'Live';
+    if(history&&Number.isFinite(request.recorded_at)){
+     const when=new Date(request.recorded_at);
+     if(Number.isFinite(when.getTime()))label='Terminal · '+when.toLocaleString(undefined,{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+    }
+    card.append(node('span',label,'request-source'));
+    if(history&&request.message){
+     card.append(node('h3',request.message,'request-question'));
+    }else{
+     card.append(node('h3',request.title));
+     if(request.message)card.append(node('p',request.message,'request-message'));
+    }
     for(const detail of request.details||[]){const details=node('details',undefined,'approval-detail');details.open=true;details.append(node('summary',detail.label),node('pre',detail.text));card.append(details);}
-    card.append(node('p',request.note,'panel-help'));
+    if(request.note)card.append(node('p',request.note,'panel-help'));
     if(request.kind==='notice'){panel.append(card);continue;}
     const form=node('form',undefined,'approval-form'),inputs=new Map();
     const saved=drafts.get(id)||{};
