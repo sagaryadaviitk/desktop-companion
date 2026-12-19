@@ -381,7 +381,7 @@ test('unchanged transcripts still switch between confirmed and saved work in all
  const source=fs.readFileSync(__dirname+'/../web/app.js','utf8');
  const nodes={'mobile-state':{dataset:{}}},lines=['mobile-state','activity','mobile-activity'];
  let checked=Date.now()-45000;
- const ctx={CompanionConversation:ui,el:id=>nodes[id]??={},api:async()=>({unchanged:true,checked_at:checked}),
+ const ctx={currentStatus:null,CompanionConversation:ui,el:id=>nodes[id]??={},api:async()=>({unchanged:true,checked_at:checked}),
   document:{body:{classList:{contains:()=>false}}},deliveryReceipts:ui.receipts(),selected:'A',connected:true,csrf:'test',
   selectedData:{id:'A',messages:[],waitingForPickup:[],activityView:{time:'10 AM',queued:0},last_recorded_turn:{status:'inProgress'},
     control:{live:{connected:true,execution:{status:'working',turn_id:'turn'}}}},
@@ -647,4 +647,15 @@ test('six saved projects get distinct colors even when their hashes collide',()=
  const tones=ui.projectTones(projects);
  assert.equal(new Set(tones.values()).size,6);
  assert.deepEqual([...ui.projectTones([{id:'folder',kind:'folder'},...projects.reverse()])],[...tones]);
+});
+
+test('frame progress is specific to an active turn and never claims the chat has finished',()=>{
+ const t={turn_id:'a',status:'inProgress'},job={turn_id:'a',done:999,total:1000,state:'rendering',seconds:91};
+ assert.equal(ui.renderView(job,t).label,'Rendering 99%');
+ assert.equal(ui.renderView(job,t).detail,'~2 min left');
+ assert.equal(ui.renderView(job,{...t,turn_id:'b'}),null);
+ assert.equal(ui.renderView(job,{...t,status:'completed'}),null);
+ assert.equal(ui.renderView({...job,state:'framesReady',done:1000},t).label,'Frames ready');
+ assert.equal(ui.renderView({...job,state:'quiet',updated:1000},t).kind,'paused');
+ assert.equal(ui.renderView({...job,state:'failed'},t).kind,'failed');
 });

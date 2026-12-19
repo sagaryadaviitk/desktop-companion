@@ -981,3 +981,17 @@ button,summary,a,input,textarea,select {-webkit-tap-highlight-color:rgb(110 178 
 #approvals-banner {gap:8px;border-color:color-mix(in srgb,var(--warn) 38%,transparent)!important}
 #approvals-summary {text-align:left;flex:1;font-size:13px;line-height:1.35}
 #approvals-banner strong {font-size:13px}
+
+/* A render is observed independently of live chat controls. */
+#render-progress {flex:none;margin:6px clamp(12px,4vw,32px) 8px;font-size:13px;font-variant-numeric:tabular-nums;color:var(--text);--meter:var(--blue)}
+.home-open #render-progress,.keyboard-open #render-progress {display:none}
+#render-progress>div {display:flex;justify-content:space-between;align-items:baseline;gap:3px 10px;flex-wrap:wrap}
+#render-frames {font-weight:550}
+#render-estimate {color:var(--muted);font-size:12px}
+#render-progress[data-state=paused] {--meter:var(--warn)}
+#render-progress[data-state=failed] {--meter:var(--danger)}
+#render-progress[data-state=completed] {--meter:var(--positive)}
+#render-meter {display:block;appearance:none;-webkit-appearance:none;width:100%;height:4px;margin-top:7px;border:none;border-radius:4px;overflow:hidden;background:var(--border);accent-color:var(--meter)}
+#render-meter::-webkit-progress-bar {background:var(--border)}
+#render-meter::-webkit-progress-value {background:var(--meter);border-radius:4px}
+#render-meter::-moz-progress-bar {background:var(--meter)}

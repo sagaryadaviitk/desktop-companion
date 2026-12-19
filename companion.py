@@ -32,6 +32,7 @@ from questions import AnswerReceiver, pending_questions, answer_envelope, answer
 from desktop_runtime import DesktopRuntime,DesktopSnapshotTooLarge,EarlierWorkPending,SendNotDispatched,submit_queue,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
 import permission_bridge
 from approval_notice import HistoryNotices
+from render_progress import RenderTracker
 from approvals import ApprovalChanged, digest as approval_digest
 from computer_use import computer_use_snapshot
 from read_cache import ReadCache
@@ -174,6 +175,7 @@ class History:
         self.photos = photos
         self.session_tail = SessionTail(self.home)
         self.notices = HistoryNotices(self.home)
+        self.renders = RenderTracker()
         self.summary_cache=ReadCache(capacity=1200)
         self.activity_cache=ReadCache(capacity=1200)
         self.changes_cache=ReadCache(capacity=2)
@@ -192,6 +194,15 @@ class History:
                     info=candidate.stat();values.append((info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns))
                 except FileNotFoundError:values.append(None)
         return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+    def render_progress(self, candidates):
+        if not candidates:
+            return {}
+        try:
+            with readonly_db(self.state) as state, readonly_db(self.history) as history:
+                return self.renders.snapshots(state, history, candidates)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            return {}
 
     def active_candidates(self):
         with readonly_db(self.state) as connection:
@@ -1076,8 +1087,9 @@ class CompanionServer(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(32)
         super().__init__(address, Handler)
 
-    def execution_snapshot(self, timeout=.55):
-        candidates = self.history.active_candidates()
+    def execution_snapshot(self, timeout=.55, candidates=None):
+        if candidates is None:
+            candidates = self.history.active_candidates()
         result = self._owner_snapshot(timeout, candidates)
         if self.permissions:
             for key, count in self.permissions.counts().items():
@@ -1486,8 +1498,10 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/status":
                 origin = self.server.settings.origin() if self.server.settings else None
                 account=self.server.account.snapshot() if self.server.account else {'usage':{'available':False,'weekly':[],'checked_at':None,'stale':False,'reason':'Account usage is unavailable in this viewer.'},'models':[]}
-                execution=self.server.execution_snapshot()
-                return self.reply(200, {"build":web_build(),"execution":execution,"mode": "remote" if self.server.remote else "local_preview", "remote_access": self.server.remote, "public_origin": origin, "phone_setup_available": bool(self.server.access) and not self.server.remote, "control": self.server.bridge.availability(), "draft_scope": session["id"] if session else "mac", "csrf": session["csrf"] if session else self.server.csrf, "power":cached_power_state(), "computer_use":computer_use_snapshot(ROOT/'.state'/'computer-use-check.json'), **account, "snapshot_at": int(time.time() * 1000)})
+                candidates=self.server.history.active_candidates()
+                execution=self.server.execution_snapshot(candidates=candidates)
+                renders=self.server.history.render_progress(candidates)
+                return self.reply(200, {"build":web_build(),"renders":renders,"execution":execution,"mode": "remote" if self.server.remote else "local_preview", "remote_access": self.server.remote, "public_origin": origin, "phone_setup_available": bool(self.server.access) and not self.server.remote, "control": self.server.bridge.availability(), "draft_scope": session["id"] if session else "mac", "csrf": session["csrf"] if session else self.server.csrf, "power":cached_power_state(), "computer_use":computer_use_snapshot(ROOT/'.state'/'computer-use-check.json'), **account, "snapshot_at": int(time.time() * 1000)})
             if parsed.path=='/api/components':
                 from control import read_snapshot
                 snapshot=self.server.reads.get('control',lambda:read_snapshot(ROOT),ttl=1)

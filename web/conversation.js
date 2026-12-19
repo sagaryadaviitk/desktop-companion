@@ -199,6 +199,19 @@ window.CompanionConversation={
   return turnOutcomes[recorded?.status]||'ready';
  },
  // Keep execution and delivery decisions independent of the label shown to the reader.
+ renderView(job,turn){
+  if(!job||turn?.status!=='inProgress'||!turn.turn_id||job.turn_id!==turn.turn_id||
+     !Number.isInteger(job.done)||!Number.isInteger(job.total)||job.done<1||job.total<job.done)return null;
+  const percent=Math.floor(job.done*100/job.total);
+  const count=job.done.toLocaleString()+' / '+job.total.toLocaleString()+' frames';
+  if(job.state==='framesReady')return {kind:'completed',icon:'done',label:'Frames ready',count,detail:'All frames saved'};
+  if(job.state==='failed')return {kind:'failed',icon:'error',label:'Render error',count,detail:'Check Blender'};
+  if(job.state==='quiet')return {kind:'paused',icon:'clock',label:'No new frames',count,detail:'Last frame '+new Date(job.updated).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})};
+  if(job.state!=='rendering')return null;
+  const minutes=Math.round(job.seconds/60);
+  const detail=Number.isFinite(job.seconds)&&job.seconds>=0?(job.seconds<60?'Under 1 min left':'~'+minutes+' min left'):'Estimating…';
+  return {kind:'working',icon:'working',label:'Rendering '+percent+'%',count,detail};
+ },
  chatStatus(state,{recorded,questions=0,requests=0,details=[],waiting=false,queued=false}={}){
   // Catalog counts include live input prompts. Only name an approval when its type is known.
   if(questions||requests){

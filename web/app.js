@@ -134,7 +134,7 @@ function lockScreen(){
   el('weekly-value').textContent='Checking…';el('weekly-usage').dataset.tone='neutral';el('weekly-usage').classList.remove('low','stale');el('inbox-overview').replaceChildren();el('home-chats').replaceChildren();
   for(const id of ["projects","changes-panel","details-panel"])el(id).replaceChildren();
   el("project-filter").replaceChildren(new Option("All projects & folders",""));el("workspace-summary").textContent="";
-  el("title").textContent="Choose a conversation";el("activity").textContent="";el("command-result").textContent="";
+  el("render-progress").hidden=true;el("title").textContent="Choose a conversation";el("activity").textContent="";el("command-result").textContent="";
   el("instruction").disabled=true;el("send").disabled=true;
   document.body.classList.remove("booting","ready","chat-open");document.body.classList.add("signed-out");
   setView("conversation");updateComposer();
@@ -266,7 +266,7 @@ function renderHome(visible=visibleChats()){
     if(homeSignature){el('home-chats').replaceChildren();homeSignature='';}
     return;
   }
-  const signature=JSON.stringify([new Date().toDateString(),visible.map(chat=>[chat.id,chat.last_recorded_turn?.status,chat.has_queued_messages,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),requestKinds(chat),chat.project_keys,executionStatus(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
+  const signature=JSON.stringify([new Date().toDateString(),visible.map(chat=>[chat.id,chat.last_recorded_turn?.status,chat.has_queued_messages,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),requestKinds(chat),chat.project_keys,executionStatus(chat),jobLabel(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
   if(signature===homeSignature)return;homeSignature=signature;
   const stats=[[String(unread.length),'Unread updates'],[String(main.filter(workingChat).length),'Chats in progress'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
   el('inbox-overview').replaceChildren();el('home-stats').replaceChildren();
@@ -458,6 +458,25 @@ function showChatStatus(status,prefix='',suffix=''){
     line.replaceChildren(prefix,mobile.firstElementChild.cloneNode(true),suffix);
   }
 }
+function renderJob(chat){
+  return connected&&currentStatus?.renders?.[chat.id];
+}
+function jobLabel(chat){
+  return CompanionConversation.renderView(renderJob(chat),chat.last_recorded_turn)?.label;
+}
+function showRenderProgress(data,status){
+  const job=renderJob(data);
+  const view=CompanionConversation.renderView(job,data.last_recorded_turn);
+  const panel=el('render-progress');
+  panel.hidden=!view;
+  if(!view)return status;
+  panel.dataset.state=view.kind;
+  el('render-frames').textContent='Blender · '+view.count;
+  el('render-estimate').textContent=view.detail;
+  const meter=el('render-meter');
+  meter.max=job.total;meter.value=job.done;
+  return status.kind==='attention'?status:view;
+}
 function chatCard(chat,home=false){
   const button=document.createElement('button');button.type='button';button.className=(home?'home-chat':'chat')+(!home&&chat.id===selected&&!document.body.classList.contains('home-open')?' selected':'')+(chat.unread?' unread':'');button.dataset.chat=chat.id;
   button.setAttribute('aria-pressed',String(!home&&chat.id===selected&&!document.body.classList.contains('home-open')));button.title=chat.title;
@@ -490,7 +509,8 @@ function chatCard(chat,home=false){
     headingRow.append(dot);
   }
   headingRow.append(time);
-  meta.append(workspace,tags,chatStatusBadge(status));
+  const render=CompanionConversation.renderView(renderJob(chat),chat.last_recorded_turn);
+  meta.append(workspace,tags,chatStatusBadge(status.kind==='attention'?status:render||status));
   button.append(headingRow,preview,meta);button.addEventListener('click',()=>openSelectedChat(chat.id));return button;
 }
 
@@ -825,7 +845,7 @@ function renderChats() {
     const project=projectLabel(chat);
     const signature=JSON.stringify([day,chat.title,chat.preview,chat.preview_role,chat.last_activity_at||chat.last_message_at||chat.updated_at,
       chat.last_recorded_turn?.status,chat.unread,chat.archived,chat.subagent,chat.has_queued_messages,
-      executionStatus(chat),approvalCount(chat),requestKinds(chat),questionCount(chat),canArchive(chat),
+      executionStatus(chat),jobLabel(chat),approvalCount(chat),requestKinds(chat),questionCount(chat),canArchive(chat),
       project.id,project.name,project.kind,projectTones.get(project.id)]);
     let row=existing.get(chat.id);
     if(row?.chatSignature!==signature){
@@ -853,7 +873,7 @@ function applyFilter(){
   if(selected&&!visibleChats().some(chat=>chat.id===selected)){
     cancelConversationReads();selected=null;selectedData=null;selectionVersion++;lastSignature="";panelSignature="";messageMap.clear();nextBefore=null;pendingSignature="";
     for(const id of ["messages","changes-panel","details-panel","pending"])el(id).replaceChildren();
-    el("title").textContent="Choose a conversation";el("activity").textContent="Select a chat from this project or filter.";el("instruction").value="";el("instruction").disabled=true;el("send").disabled=true;el("control-status").textContent="Choose an existing chat to queue a follow-up.";
+    el("render-progress").hidden=true;el("title").textContent="Choose a conversation";el("activity").textContent="Select a chat from this project or filter.";el("instruction").value="";el("instruction").disabled=true;el("send").disabled=true;el("control-status").textContent="Choose an existing chat to queue a follow-up.";
     writeListURL(false);
     document.body.classList.remove("chat-open");
     document.body.classList.add('home-open');el('home-screen').hidden=false;
@@ -968,7 +988,7 @@ async function selectChat(id,navigate=true) {
   el("instruction").value=drafts.get(id)||"";
   el("instruction").disabled=true; el("send").disabled=true;
   el("messages").replaceChildren();el("pending").replaceChildren();el("title").textContent=chats.find(chat=>chat.id===id)?.title||"Loading conversation…";el("activity").textContent="Loading the recorded conversation…";
-  el("workspace").textContent='';el('mobile-state').textContent='Loading…';el('mobile-state').dataset.state='loading';
+  el("workspace").textContent='';el('render-progress').hidden=true;el('mobile-state').textContent='Loading…';el('mobile-state').dataset.state='loading';
   for(const id of ["changes-panel","details-panel"])el(id).replaceChildren();
   document.body.classList.add("chat-open");
   setView("conversation");updateComposer();syncChatSelection();
@@ -1244,7 +1264,7 @@ function renderChatActivity(data){
     waiting:data.waitingForPickup.length,queued:data.activityView.queued
   });
   const sync=live?.connected?'Synced with Mac':'Viewing Mac history';
-  showChatStatus(status,sync+' · ',' · '+data.activityView.time);
+  showChatStatus(showRenderProgress(data,status),sync+' · ',' · '+data.activityView.time);
 }
 async function readCurrentChat() {
   if (!selected||document.body.classList.contains('home-open')) return true;
@@ -1306,6 +1326,7 @@ async function readCurrentChat() {
 function markChatStale(id,message){
   if(selectedData)selectedData={...selectedData,control:{...selectedData.control,available:false,reason:'Reconnecting. Your draft is kept; sending resumes after a fresh check.',live:{connected:false,execution:{status:'unknown'}}}};
   conversationRevision='';displayedRevision=null;
+  el('render-progress').hidden=true;
   if(currentStatus?.execution)currentStatus.execution[id]={status:'unknown'};
   showChatStatus({kind:'offline',icon:'reconnect',label:'Reconnecting'},'',' · showing the last saved update');
   if(selectedData)renderPanels(selectedData);
@@ -1403,7 +1424,9 @@ async function readStatus(){
     if(!independentRequest(live)&&!independentRequest(snapshot)&&live?.checked_at&&live.checked_at>(status.execution?.[selectedData.id]?.checked_at||0)&&Date.now()-live.checked_at<=15000){
       status.execution={...status.execution,[selectedData.id]:live};
     }
+    const updateRender=selectedData?.activityView&&(currentStatus?.renders?.[selectedData.id]||status.renders?.[selectedData.id]);
     csrf=status.csrf;currentStatus=status;connected=true;
+    if(updateRender&&!chatWarning)renderChatActivity(selectedData);
     for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(status.draft_scope);
     if(updater?.check(status.build))return;
     statusError='';lastStatusCheck=Date.now();
@@ -1425,6 +1448,8 @@ async function readStatus(){
     statusError='Mac status could not refresh. '+error.message;
     el('new-chat').disabled=true;
     if(currentStatus){
+      currentStatus.renders={};
+      el('render-progress').hidden=true;
       currentStatus.execution={};
       if(currentStatus.usage)currentStatus.usage.stale=true;
       currentStatus.control={available:false};
@@ -1928,7 +1953,7 @@ function goOffline(){
 }
 window.addEventListener('offline',goOffline);
 const pollingEnabled=()=>!document.hidden&&navigator.onLine!==false&&!document.body.classList.contains('signed-out');
-const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?15000:inboxView==='working'?2000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
+const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?(currentStatus?.renders?.[selected]?5000:15000):inboxView==='working'?2000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
 const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>{
   const live=selectedData?.control?.live;
   const recentPickup=selectedData?.waitingForPickup?.some(item=>Date.now()-item.timestamp<15000)||

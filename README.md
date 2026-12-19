@@ -326,3 +326,9 @@ A response applies only to that pending request. A receipt means the hook return
 ### Read-only notices on mobile
 
 **Check Mac** under **To reply** means a chat needs attention or may be waiting. Open **Review** to see what is known. A live Codex waiting flag can identify an approval or input request even when its details are unavailable. When live requests are unavailable, Companion also checks the latest active turn for a recent, unresolved Terminal escalation under user review. After ten seconds it can show the recorded reason as **May need approval on Mac**. A running command can look the same. This hint clears on subsequent activity, turn completion or after 24 hours. It does not require hook trust, run commands or allow a response. Requests that leave neither a live signal nor a supported history record may be invisible.
+
+### Blender progress
+
+For a running chat monitoring a supported Blender project, Companion shows the percentage in the list and frame counts in the conversation. The estimate uses up to 60 recent frame timings and covers the frame render only. **Frames ready** means all numbered files are present. Encoding and review can still be running. **No new frames** means no recent log update for 90 seconds or Blender exited early. It does not prove a crash.
+
+The reader recognizes the local workflow that tails `work/logs/start`, `work/logs/mechanics` or the paired master and mobile logs, with numbered JPEGs under `work/render` and a frame bound in `source/render.py`. It checks the active turn and project directory, skips ambiguous matches and reads only metadata and bounded text. It never executes project scripts, copies frames or controls the render. Other workflows continue to use the normal chat status.
