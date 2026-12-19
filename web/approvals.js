@@ -14,6 +14,7 @@ window.CompanionApprovals={
    banner.hidden=!value?.visible||!requests.length;
    banner.disabled=!value?.connected;
    summary.textContent=`${requests.length} ${requests.length===1?'request needs':'requests need'} your response`;
+   if(requests.length===1&&requests[0].kind==='notice')summary.textContent=requests[0].source==='flag'?requests[0].title:'May need approval on Mac';
    if(!value?.connected&&requests.length)summary.textContent='Reconnecting to check requests…';
    if(dialog.open)render();
   }
@@ -27,10 +28,11 @@ window.CompanionApprovals={
    for(const request of requests){
     const id=key(request),version=generation,thread=context.thread;
     const card=node('section',undefined,'approval-card');card.dataset.request=request.id;
-    card.append(node('span',request.kind==='input'?'LIVE QUESTION':'APPROVAL REQUEST','question-eyebrow'),node('h3',request.title));
+    card.append(node('span',request.kind==='notice'?(request.source==='flag'?'LIVE STATUS':'MAC HISTORY'):request.kind==='input'?'LIVE QUESTION':'APPROVAL REQUEST','question-eyebrow'),node('h3',request.title));
     if(request.message)card.append(node('p',request.message));
     for(const detail of request.details||[]){const details=node('details',undefined,'approval-detail');details.open=true;details.append(node('summary',detail.label),node('pre',detail.text));card.append(details);}
     card.append(node('p',request.note,'panel-help'));
+    if(request.kind==='notice'){panel.append(card);continue;}
     const form=node('form',undefined,'approval-form'),inputs=new Map();
     const saved=drafts.get(id)||{};
     const status=attempts.get(id)|| (request.response_state?{state:request.response_state,message:request.response_message}:null);

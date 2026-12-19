@@ -31,6 +31,7 @@ from runtime import RpcClient, AccountMonitor, SharedRuntime, RuntimeUnavailable
 from questions import AnswerReceiver, pending_questions, answer_envelope, answer_identity, queued_question_answers, replies as question_replies
 from desktop_runtime import DesktopRuntime,DesktopSnapshotTooLarge,EarlierWorkPending,SendNotDispatched,submit_queue,queue_photo_message,photo_queue_supported,QueueNotClaimed,change_queued_message
 import permission_bridge
+from approval_notice import HistoryNotices
 from approvals import ApprovalChanged, digest as approval_digest
 from computer_use import computer_use_snapshot
 from read_cache import ReadCache
@@ -157,6 +158,12 @@ def readonly_db(path):
         connection.close()
 
 
+def needs_history_notice(execution):
+    return (execution.get('status') != 'idle' and not execution.get('approval_count')
+            and not execution.get('question_count')
+            and (execution.get('status') != 'working' or 'approval_count' not in execution))
+
+
 class History:
     """Version-specific read-only adapter; internal schema changes fail visibly."""
 
@@ -166,6 +173,7 @@ class History:
         self.history = self.home / "thread_history_1.sqlite"
         self.photos = photos
         self.session_tail = SessionTail(self.home)
+        self.notices = HistoryNotices(self.home)
         self.summary_cache=ReadCache(capacity=1200)
         self.activity_cache=ReadCache(capacity=1200)
         self.changes_cache=ReadCache(capacity=2)
@@ -473,6 +481,31 @@ class History:
                                     "OR item_type IN ('userMessage','steeringUserMessage') AND item_json LIKE '%send_user_message_question_reply%') "
                                     "ORDER BY rollout_ordinal",(identifier,turn['rollout_ordinal'])).fetchall()
             result[identifier]=pending_questions(rows,redact)
+        return result
+
+    def approval_notices(self, candidates):
+        if not candidates:
+            return {}
+        try:
+            with readonly_db(self.history) as db:
+                turns = {key: db.execute(
+                    'SELECT turn_id, status, rollout_byte_offset FROM thread_turns WHERE thread_id=? '
+                    'ORDER BY rollout_ordinal DESC LIMIT 1', (key,)).fetchone() for key in candidates}
+            with readonly_db(self.state) as db:
+                columns = self._thread_metadata_columns(db)
+                locations = {key: db.execute(
+                    'SELECT agent_path,rollout_path,' + columns + ' FROM threads WHERE id=? AND archived=0',
+                    (key,)).fetchone() for key, turn in turns.items() if turn and turn['status']=='inProgress'}
+        except sqlite3.Error:
+            # Older desktop indexes have no byte offsets.
+            return {}
+        result = {}
+        for key, row in locations.items():
+            if row and self._thread_kind(row) == 'main':
+                turn = turns[key]
+                notice = self.notices.view(row['rollout_path'], key, turn['turn_id'], turn['rollout_byte_offset'], redact)
+                if notice:
+                    result[key] = notice
         return result
 
     def permission_current(self, thread_id, turn_id):
@@ -1044,21 +1077,29 @@ class CompanionServer(ThreadingHTTPServer):
         super().__init__(address, Handler)
 
     def execution_snapshot(self, timeout=.55):
-        result = self._owner_snapshot(timeout)
+        candidates = self.history.active_candidates()
+        result = self._owner_snapshot(timeout, candidates)
         if self.permissions:
             for key, count in self.permissions.counts().items():
                 item = dict(result.get(key) or {'status':'unknown','turn_id':None})
+                if any(view.get('kind')=='notice' for view in item.get('approvals', [])):
+                    item.pop('approvals')
+                    item['approval_count'] = 0
                 item['approval_count'] = item.get('approval_count', 0) + count
                 item['hook_count'] = count
                 result[key] = item
+        missing = [key for key in candidates if needs_history_notice(result.get(key) or {})]
+        for key, notice in self.history.approval_notices(missing).items():
+            result[key] = {**(result.get(key) or {'status':'unknown','turn_id':None}),
+                           'approval_count':1, 'approvals':[{'kind':'notice'}]}
         return result
 
-    def _owner_snapshot(self, timeout):
+    def _owner_snapshot(self, timeout, candidates):
         """Return completed observations only. Slow owners finish in the background."""
         if not self.runtime or not hasattr(self.runtime,'execution_state'):
             return {}
         pending={}
-        for identifier in self.history.active_candidates():
+        for identifier in candidates:
             future=self.reads.submit(self.read_executor,('execution',identifier),
                 lambda key=identifier:self.runtime.execution_state(key),ttl=.75)
             if future is not None:
@@ -1517,14 +1558,20 @@ class Handler(BaseHTTPRequestHandler):
                     live = {**live, 'permission_channel':True}
                     if waiting:
                         execution = dict(live.get('execution') or {'status':'unknown','turn_id':None})
-                        execution['approvals'] = [*waiting, *execution.get('approvals', [])]
+                        execution['approvals'] = waiting + [v for v in execution.get('approvals', []) if v.get('kind') != 'notice']
                         execution['approval_count'] = len(execution['approvals'])
                         execution['hook_count'] = len(waiting)
                         live = {**live, 'execution':execution}
+                execution = live.get('execution') or {}
+                if not value['archived'] and needs_history_notice(execution):
+                    notice = self.server.history.approval_notices([thread_id]).get(thread_id)
+                    if notice:
+                        live = {**live, 'execution':{**execution, 'approval_count':1, 'approvals':[notice]}}
                 value['control']['live']=live
                 active_questions=value['control']['live'].get('execution',{}).get('async_question_ids')
                 if isinstance(active_questions,list):value['questions']=[q for q in value['questions'] if q['id'] in active_questions]
                 for approval in value['control']['live'].get('execution',{}).get('approvals',[]):
+                    if approval.get('kind') == 'notice':continue
                     attempt=self.server.journal.lookup('approval-'+approval_digest([thread_id,approval['id'],approval['revision']]))
                     if attempt:approval['response_state']=attempt['state'];approval['response_message']=attempt['message']
                 if value["archived"]:

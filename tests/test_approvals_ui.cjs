@@ -71,3 +71,11 @@ test('a replaced approval or offline button cannot decide a later prompt',async(
  f.update();assert.equal(f.banner.disabled,false);
  await button(f,'Decline').emit('click');assert.equal(f.calls[0].choice,'decline');
 });
+
+test('history notices have no controls and disappear on resolution',()=>{
+ const f=fixture();
+ f.update([{...f.request,kind:'notice'}]);
+ assert.equal(f.summary.textContent,'May need approval on Mac');
+ assert.equal(walk(f.panel).some(n=>n.tag==='form'||n.tag==='button'),false);
+ f.update([]);assert.equal(f.dialog.open,false);assert.equal(f.banner.hidden,true);
+});

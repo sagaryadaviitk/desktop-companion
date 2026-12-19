@@ -206,6 +206,9 @@ window.CompanionConversation={
     const label=questions===1?'Question':questions+' questions';
     return {kind:'attention',icon:'question',label:questions?label+' · Needs reply':'Needs reply'};
    }
+   if(requests===1&&details[0]?.kind==='notice'){
+    return {kind:'attention',icon:'approval',label:questions?'Question · Check Mac':'Check Mac'};
+   }
    const inputs=requests?details.filter(item=>item.kind==='input').length:0;
    const approvals=requests-inputs;
    questions+=inputs;

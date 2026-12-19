@@ -625,7 +625,7 @@ function questionCount(chat){
 function approvalCount(chat){return connected?currentStatus?.execution?.[chat.id]?.approval_count||0:0;}
 function renderApprovals(){
   const live=selectedData?.control?.live,requests=live?.execution?.approvals||[];
-  const ready=live?.connected||live?.permission_channel&&requests.every(item=>item.source==='permission_hook');
+  const ready=live?.connected||requests.every(item=>item.kind==='notice')||live?.permission_channel&&requests.every(item=>item.source==='permission_hook');
   approvalUI.update({thread:selected,visible:Boolean(selected&&!document.body.classList.contains('home-open')),
     connected:Boolean(connected&&ready&&!selectedData?.archived),requests});
 }
@@ -1398,7 +1398,9 @@ async function readStatus(){
     if(!current())return;
     // A selected chat can finish a fresher live check while status is pending.
     const live=selectedData?.control?.live?.execution;
-    if(!live?.hook_count&&!status.execution?.[selectedData?.id]?.hook_count&&live?.checked_at&&live.checked_at>(status.execution?.[selectedData.id]?.checked_at||0)&&Date.now()-live.checked_at<=15000){
+    const snapshot=status.execution?.[selectedData?.id];
+    const independentRequest=value=>value?.hook_count||value?.approvals?.some(item=>item.kind==='notice');
+    if(!independentRequest(live)&&!independentRequest(snapshot)&&live?.checked_at&&live.checked_at>(status.execution?.[selectedData.id]?.checked_at||0)&&Date.now()-live.checked_at<=15000){
       status.execution={...status.execution,[selectedData.id]:live};
     }
     csrf=status.csrf;currentStatus=status;connected=true;

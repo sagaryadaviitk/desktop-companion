@@ -12,6 +12,7 @@ import threading
 import time
 
 
+from approval_notice import with_waiting_flag
 from shared_control import SharedClient, RuntimeUnavailable, private_endpoint
 
 
@@ -264,7 +265,7 @@ class SharedRuntime:
                 state, turn_id = 'working', latest['id']
             else:
                 state = 'unknown'
-        return {'status': state, 'turn_id': turn_id, 'checked_at': int(time.time() * 1000)}
+        return with_waiting_flag({'status': state, 'turn_id': turn_id, 'checked_at': int(time.time() * 1000)}, thread['status'])
 
     def describe(self, client, thread):
         execution = self.execution(client, thread)
