@@ -45,6 +45,7 @@ from media import MediaStore, byte_range
 ROOT = Path(__file__).resolve().parent
 STATIC_FILES={'/':('index.html','text/html'),'/style.css':('style.css','text/css'),'/theme.css':('theme.css','text/css'),
               **{f'/{name}.js':(f'{name}.js','text/javascript') for name in ('app','markdown','refresh','attachments','updates','new_chat','appearance','status','queue','conversation','shell','approvals')}}
+LEGACY_MEDIA_PATHS = ('/media', '/media/')
 REPORT_POLICY="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 WEB_NAMES=sorted({name for name,_ in STATIC_FILES.values()})
 
@@ -1271,7 +1272,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         path = urlsplit(self.path).path
-        if path in ('/media', '/media/', '/api/media') or path.startswith(('/api/media/','/api/response/')):
+        if path in LEGACY_MEDIA_PATHS or path == '/api/media' or path.startswith(('/api/media/','/api/response/')):
             return self.do_GET()
         return self.reply(405, {'error': 'HEAD is available for media only.'})
 
@@ -1289,7 +1290,10 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if self.server.remote and self.command == "POST" and request_origin != expected_origin:
             return False
-        if self.command in ("GET", "HEAD") and urlsplit(self.path).path in STATIC_FILES:
+        # An old clip bookmark is a document redirect without any media.
+        # External links can navigate here just as they can to the homepage.
+        path = urlsplit(self.path).path
+        if self.command in ("GET", "HEAD") and (path in STATIC_FILES or path in LEGACY_MEDIA_PATHS):
             if self.headers.get("Sec-Fetch-Mode") == "navigate" and self.headers.get("Sec-Fetch-Dest") == "document":
                 return True
         return self.headers.get("Sec-Fetch-Site", "none") in ("same-origin", "none")
@@ -1337,7 +1341,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "This origin is not enabled."})
         parsed = urlsplit(self.path)
         try:
-            if parsed.path in ('/media','/media/'):
+            if parsed.path in LEGACY_MEDIA_PATHS:
                 # Old shared links now open one item inside the regular chat viewer.
                 # Never reflect arbitrary URL parameters in the redirect.
                 match=re.fullmatch(r'item=([a-z0-9][a-z0-9-]{0,79})',parsed.query)

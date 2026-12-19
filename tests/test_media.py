@@ -316,6 +316,21 @@ class MediaGatewayTests(unittest.TestCase):
                 self.assertEqual((status,headers['location'],body),(302,destination,b''))
                 self.assertEqual(headers['cache-control'],'no-store')
 
+    def test_old_external_bookmark_can_only_navigate_to_the_app_shell(self):
+        navigate={'Origin':None,'Sec-Fetch-Site':'cross-site',
+                  'Sec-Fetch-Mode':'navigate','Sec-Fetch-Dest':'document'}
+        clip='/media?item='+IDENTIFIER
+        with patch.object(self.server.media,'_records',side_effect=AssertionError('unexpected media read')):
+            for authenticated in (False,True):
+                status,headers,body=self.request(clip,headers=navigate,authenticated=authenticated)
+                self.assertEqual((status,headers['location'],body),(302,'/?media='+IDENTIFIER,b''))
+                self.assertEqual(headers['cache-control'],'no-store')
+                for path in (self.item['video_url'],'/api/media/'+IDENTIFIER+'/info','/api/chats'):
+                    self.assertEqual(self.request(path,headers=navigate,authenticated=authenticated)[0],403)
+                for field,bad in (('Origin','https://other.example'),('Sec-Fetch-Dest','iframe'),
+                                  ('Sec-Fetch-Mode','cors'),('X-Forwarded-Proto','http'),('Host','other.example')):
+                    self.assertEqual(self.request(clip,headers={**navigate,field:bad},authenticated=authenticated)[0],403)
+
     def test_only_the_requested_clip_is_described_and_revocation_still_applies(self):
         self.store.publish(self.source/'pilot.mp4','unrelated-clip','Another video')
         with patch.object(self.server.media,'catalog',side_effect=AssertionError('must not enumerate')):
