@@ -24,3 +24,30 @@ test('unknown or disconnected telemetry does not report healthy battery or charg
 test('weekly colors use remaining allowance, with explicit low and stale boundaries',()=>{
  for(const [value,tone] of [[100,'positive'],[26,'positive'],[25,'warning'],[11,'warning'],[10,'danger'],[0,'danger'],[undefined,'neutral'],[-1,'neutral'],[101,'neutral']])assert.equal(status.allowance(value).tone,tone,String(value));assert.equal(status.allowance(99,true).tone,'neutral');
 });
+
+test('chat status ink distinguishes saved work from live work and stays legible on card surfaces',()=>{
+ const css=fs.readFileSync(__dirname+'/../web/theme.css','utf8');
+ const palette=new Map();
+ for(const [,selectors,token] of css.matchAll(/\.chat-status([^{]+)\{\s*color:\s*var\(--([\w-]+)\)/g)){
+  for(const [,state] of selectors.matchAll(/\[data-state=(\w+)\]/g))palette.set(state,token);
+ }
+ const rgb=hex=>hex.match(/../g).map(x=>parseInt(x,16)/255);
+ const luminance=channels=>channels.reduce((sum,v,i)=>
+  sum+[.2126,.7152,.0722][i]*(v<=.04045?v/12.92:((v+.055)/1.055)**2.4),.05);
+ for(const selector of [':root ',':root[data-theme=dark]']){
+  const block=css.slice(css.indexOf(selector)).split('}')[0];
+  const values=new Map([...block.matchAll(/--([\w-]+):\s*#([0-9a-f]{6})\b/gi)].map(([,key,value])=>[key,value]));
+  const ink=state=>values.get(palette.get(state));
+  for(const state of ['working','recordedWorking','queued','completed','paused','attention','waiting','failed','offline']){
+   assert.ok(ink(state),state+' needs a shared color in '+selector);
+   assert.notEqual(ink(state),values.get('muted'),state);
+   if(state!=='recordedWorking')assert.notEqual(ink(state),ink('recordedWorking'),state);
+   const fg=rgb(ink(state)),text=luminance(fg);
+   for(const surface of ['bg','panel','raised','blue-soft']){
+    // Allow for the strongest card tint, including on the pressed surface.
+    const back=luminance(rgb(values.get(surface)).map((v,i)=>.94*v+.06*fg[i]));
+    assert.ok(Math.max(back/text,text/back)>=4.5,[selector,state,surface].join(' '));
+   }
+  }
+ }
+});

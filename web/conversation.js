@@ -217,10 +217,10 @@ window.CompanionConversation={
   if(waiting)return {kind:'waiting',icon:'clock',label:'Waiting for Mac'};
   // Idle is a runtime observation. Preserve the last known outcome when available.
   if(state==='idle'&&turnOutcomes[recorded])state=turnOutcomes[recorded];
-  if(queued&&state!=='working'&&state!=='recordedWorking')return {kind:'queued',icon:'clock',label:'Queued'};
+  if(queued&&state!=='working'&&state!=='recordedWorking')return {kind:'queued',icon:'queue',label:'Queued'};
   switch(state){
    case 'working':return {kind:state,icon:'working',label:'In progress'};
-   case 'recordedWorking':return {kind:state,icon:'clock',label:'Last seen working'};
+   case 'recordedWorking':return {kind:state,icon:'history',label:'Last seen working'};
    case 'completed':return {kind:state,icon:'done',label:'Completed'};
    case 'paused':return {kind:state,icon:'pause',label:'Interrupted'};
    case 'failed':return {kind:state,icon:'error',label:'Failed'};

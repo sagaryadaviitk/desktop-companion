@@ -42,13 +42,18 @@
     <symbol id="status-done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M7.5 12l3 3 6-6"/></symbol>
     <symbol id="status-pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/></symbol>
     <symbol id="status-question" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.4 2.65Q12 12.4 12 13.8M12 17h.01"/></symbol>
+    <symbol id="status-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.2 7M3 5.5V11h5.5M12 7v5l3.5 2"/></symbol>
+    <symbol id="status-queue" viewBox="0 0 24 24"><path d="M4 6h16M4 12h8M4 18h6"/><path d="m16 11 5 4-5 4Z" fill="currentColor"/></symbol>
+    <symbol id="status-reconnect" viewBox="0 0 24 24"><path d="M3 10a9 9 0 0 1 15-4l3 3m0-5v5h-5m5 5a9 9 0 0 1-15 4l-3-3m0 5v-5h5"/></symbol>
     <symbol id="status-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l3.5 2"/></symbol>
     <symbol id="status-error" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.5h.01"/></symbol>
     <symbol id="status-idle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 12h6"/></symbol>
     <symbol id="status-working" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" opacity=".3"/><path d="M12 3a9 9 0 0 1 9 9"/></symbol>
     <symbol id="status-approval" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5L12 2Z M8.5 11.5l2.5 2.5 4.5-5"/></symbol>
   </svg>
-  <template id="status-icon"><svg class="ui-icon" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24"><use/></svg></template>
+  <template id="chat-status-template">
+    <span class="chat-status"><svg class="ui-icon" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24"><use/></svg><span class="status-label"></span></span>
+  </template>
   <template id="folder-icon"><svg class="ui-icon" aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><use href="#icon-folder"/></svg></template>
   <template id="copy-icon"><svg class="ui-icon" aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><use href="#icon-copy"/></svg></template>
   <section id="startup-screen" class="startup-screen" aria-label="Connection status"><div class="auth-box"><span class="brand-mark" aria-hidden="true"><svg class="ui-icon" aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><use href="#icon-devices"/></svg></span><h1>Connecting to your Mac</h1><p id="startup-message" role="status">Loading your conversations…</p><button id="startup-retry" class="primary-button" hidden>Try again</button><a class="startup-reload quiet-button" href="">Reload page</a></div></section>
@@ -81,7 +86,11 @@
     </aside>
     <section class="conversation" aria-label="Selected conversation">
       <section id="home-screen" class="home-screen" aria-label="Workspace home" hidden><span class="eyebrow">DESKTOP COMPANION</span><h2>Pick up where you left off.</h2><p class="home-intro">Your projects, conversations, and updates from your Mac.</p><div id="home-stats" class="home-stats"></div><div class="home-section-heading"><h3 id="home-chats-heading">Recent conversations</h3><span id="home-updated"></span></div><div id="home-chats" class="home-chats"></div><p class="home-note">Unread is tracked across paired Companion browsers, starting with available desktop unread receipts. Working is confirmed with the running desktop. An unavailable live status is shown separately.</p></section>
-      <div class="conversation-heading"><button id="back" class="back-button" aria-label="Back to conversations"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button><div class="conversation-title"><span id="workspace" class="eyebrow">YOUR CONVERSATIONS</span><h2 id="title">Choose a conversation</h2><span id="mobile-state" class="mobile-only"></span><p id="activity">Open a chat to see its latest messages.</p></div><button id="refresh" class="quiet-button">Refresh</button>
+      <div class="conversation-heading"><button id="back" class="back-button" aria-label="Back to conversations"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button><div class="conversation-title">
+        <div class="conversation-meta"><span id="workspace" class="eyebrow">YOUR CONVERSATIONS</span><span id="mobile-state" class="mobile-only"></span></div>
+        <h2 id="title">Choose a conversation</h2>
+        <p id="activity">Open a chat to see its latest messages.</p>
+      </div><button id="refresh" class="quiet-button">Refresh</button>
       <button id="open-files" class="mobile-only icon-action" aria-label="Chat files and links" aria-haspopup="dialog" hidden><svg class="ui-icon" aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><use href="#icon-folder"/></svg><span id="file-count" aria-hidden="true"></span></button>
       <button id="chat-options" type="button" class="chat-options" aria-label="Chat options" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button></div>
       <div id="notice" class="notice" role="status" hidden><span id="notice-text"></span><button id="notice-retry" class="quiet-button">Retry</button></div>

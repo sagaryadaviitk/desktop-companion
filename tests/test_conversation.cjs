@@ -360,6 +360,54 @@ test('a second gateway failure returns to normal polling and a concurrent rate l
  assert.equal(ctx.readRetryAt,deadline);
 });
 
+function installChatStatus(ctx,source){
+ const badge=()=>({
+  dataset:{},label:{},use:{setAttribute(name,value){this[name]=value;}},
+  get textContent(){return this.label.textContent;},
+  querySelector(selector){return selector==='use'?this.use:this.label;},
+  cloneNode(){return Object.assign(badge(),{dataset:{...this.dataset},label:{...this.label},use:{...this.use},title:this.title});}
+ });
+ ctx.el('chat-status-template').content={firstElementChild:badge()};
+ for(const id of ['activity','mobile-state','mobile-activity']){
+  ctx.el(id).replaceChildren=function(...parts){
+   this.firstElementChild=parts.find(item=>typeof item!=='string');
+   this.textContent=parts.map(item=>typeof item==='string'?item:item.textContent).join('');
+  };
+ }
+ vm.runInNewContext(source.slice(source.indexOf('function chatStatusBadge('),source.indexOf('function chatCard(')),ctx);
+}
+
+test('unchanged transcripts still switch between confirmed and saved work in all three status lines',async()=>{
+ const source=fs.readFileSync(__dirname+'/../web/app.js','utf8');
+ const nodes={'mobile-state':{dataset:{}}},lines=['mobile-state','activity','mobile-activity'];
+ let checked=Date.now()-45000;
+ const ctx={CompanionConversation:ui,el:id=>nodes[id]??={},api:async()=>({unchanged:true,checked_at:checked}),
+  document:{body:{classList:{contains:()=>false}}},deliveryReceipts:ui.receipts(),selected:'A',connected:true,csrf:'test',
+  selectedData:{id:'A',messages:[],waitingForPickup:[],activityView:{time:'10 AM',queued:0},last_recorded_turn:{status:'inProgress'},
+    control:{live:{connected:true,execution:{status:'working',turn_id:'turn'}}}},
+  selectionVersion:1,chatRequestVersion:1,conversationRevision:'unchanged',conversationNeedsScroll:false,renderMessages(){}};
+ installChatStatus(ctx,source);
+ vm.runInNewContext(source.slice(source.indexOf('function renderChatActivity('),source.indexOf('function markChatStale(')),ctx);
+ const verify=async(kind,icon,label)=>{
+  assert.equal(await ctx.readCurrentChat(),true);
+  for(const id of lines){
+   const node=nodes[id],badge=node.firstElementChild;
+   assert.equal(badge.dataset.state,kind);
+   assert.equal(badge.use.href,'#status-'+icon);
+   assert.equal(node.textContent,id==='mobile-state'?label:'Synced with Mac · '+label+' · 10 AM');
+  }
+ };
+ await verify('recordedWorking','history','Last seen working');
+ assert.match(nodes.activity.firstElementChild.title,/Live confirmation is pending/);
+ checked=Date.now();
+ await verify('working','working','In progress');
+ const same=nodes['mobile-state'].firstElementChild;
+ await verify('working','working','In progress');
+ assert.equal(nodes['mobile-state'].firstElementChild,same);
+ checked-=45000;
+ await verify('recordedWorking','history','Last seen working');
+});
+
 test('offline cancels an old chat refresh, keeps the draft and lets the outstanding send settle',async()=>{
  const source=fs.readFileSync(__dirname+'/../web/app.js','utf8');
  let resolveChat,resolveSend,pauses=0,composerAvailable=true;
@@ -372,11 +420,13 @@ test('offline cancels an old chat refresh, keeps the draft and lets the outstand
   el:id=>nodes[id]??={},renderPanels(){},renderQuestions(){},renderMessages(){},showNotice(){},
   updateComposer(){composerAvailable=ctx.connected&&ctx.selectedData.control.available;},pauseReads(){pauses++;}});
  ctx.document.body={classList:{contains:()=>false,toggle(){}}};
+ installChatStatus(ctx,source);
  vm.runInNewContext(source.slice(source.indexOf('async function readCurrentChat('),source.indexOf('async function refreshAll('))+
   source.slice(source.indexOf('function goOffline('),source.indexOf("window.addEventListener('offline'")),ctx);
  const pending=ctx.readCurrentChat(),delivery=ctx.api('/api/command',{method:'POST'});
  ctx.goOffline();
  assert.equal(nodes['mobile-state'].dataset.state,'offline');
+ assert.equal(nodes['mobile-activity'].textContent,'Reconnecting · showing the last saved update');
  assert.equal(nodes.connection.textContent,'Disconnected');assert.equal(nodes['new-chat'].disabled,true);
  assert.equal(pauses,1);assert.equal(composerAvailable,false);assert.equal(ctx.selectedData.control.live.connected,false);
  assert.equal(ctx.conversationRevision,'');assert.equal(ctx.displayedRevision,null);assert.equal(nodes.instruction.value,'draft text');
@@ -405,6 +455,7 @@ test('workspace success leaves the selected chat retry visible until chat recove
  const source=fs.readFileSync(__dirname+'/../web/app.js','utf8'),nodes={'mobile-state':{dataset:{}}};
  const ctx={chatWarning:null,el:id=>nodes[id]??={},selected:'A',selectedData:null,currentStatus:null,renderQuestions(){},
   renderMessages(){},updateComposer(){},document:{body:{classList:{contains:()=>false}}}};
+ installChatStatus(ctx,source);
  vm.runInNewContext(source.slice(source.indexOf('function showNotice('),source.indexOf('function updateComposer('))+
   source.slice(source.indexOf('function markChatStale('),source.indexOf('function showHistoryConnection(')),ctx);
  ctx.markChatStale('A','Service interrupted');

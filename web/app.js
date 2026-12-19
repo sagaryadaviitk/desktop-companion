@@ -422,6 +422,25 @@ el('archive-confirm').addEventListener('click',async()=>{
 function requestKinds(chat){
   return currentStatus?.execution?.[chat.id]?.approvals?.map(item=>item.kind);
 }
+function chatStatusBadge({kind,icon,label}){
+  const badge=el('chat-status-template').content.firstElementChild.cloneNode(true);
+  badge.dataset.state=kind;
+  badge.querySelector('use').setAttribute('href','#status-'+icon);
+  badge.querySelector('.status-label').textContent=label;
+  badge.title=kind==='recordedWorking'?'The latest saved turn is in progress. Live confirmation is pending.':label;
+  return badge;
+}
+function showChatStatus(status,prefix='',suffix=''){
+  const mobile=el('mobile-state'),activity=el('activity');
+  // Leave the icon in place while new messages arrive with the same status.
+  if(mobile.dataset.state!==status.kind||mobile.textContent!==status.label){
+    mobile.dataset.state=status.kind;
+    mobile.replaceChildren(chatStatusBadge(status));
+  }else if(activity.textContent===prefix+status.label+suffix)return;
+  for(const line of [activity,el('mobile-activity')]){
+    line.replaceChildren(prefix,mobile.firstElementChild.cloneNode(true),suffix);
+  }
+}
 function chatCard(chat,home=false){
   const button=document.createElement('button');button.type='button';button.className=(home?'home-chat':'chat')+(!home&&chat.id===selected&&!document.body.classList.contains('home-open')?' selected':'')+(chat.unread?' unread':'');button.dataset.chat=chat.id;
   button.setAttribute('aria-pressed',String(!home&&chat.id===selected&&!document.body.classList.contains('home-open')));button.title=chat.title;
@@ -443,12 +462,6 @@ function chatCard(chat,home=false){
     recorded:chat.last_recorded_turn?.status,questions:questionCount(chat),
     requests:approvalCount(chat),details:currentStatus?.execution?.[chat.id]?.approvals,queued:chat.has_queued_messages
   });
-  const badge=document.createElement('span'),icon=el('status-icon').content.cloneNode(true);
-  icon.querySelector('use').setAttribute('href','#status-'+status.icon);
-  badge.className='chat-status';
-  badge.dataset.state=status.kind;
-  badge.append(icon,status.label);
-  if(status.kind==='recordedWorking')badge.title='The latest saved turn is in progress. Live confirmation is pending.';
   button.classList.add(['working','recordedWorking'].includes(state)?'working-chat':'idle-chat');
   const headingRow=document.createElement('span');headingRow.className='chat-heading-row';headingRow.append(heading);
   if(chat.archived||chat.subagent){const kind=document.createElement('span');kind.textContent=chat.archived?'Archived':'Subagent';tags.append(kind);}
@@ -460,7 +473,7 @@ function chatCard(chat,home=false){
     headingRow.append(dot);
   }
   headingRow.append(time);
-  meta.append(workspace,tags,badge);
+  meta.append(workspace,tags,chatStatusBadge(status));
   button.append(headingRow,preview,meta);button.addEventListener('click',()=>openSelectedChat(chat.id));return button;
 }
 
@@ -968,13 +981,18 @@ function renderMessages(preservePosition=false){
     if(item.queue_id)return Boolean(item.client_id)||item.anchor===anchorId;
     return item.anchor===anchorId&&item.priorQueue===queueKey;
   });
-  const working=CompanionConversation.working(selectedData?.control?.live?.execution,connected);
+  const execution=selectedData?.control?.live?.execution;
+  const working=CompanionConversation.working(execution,connected);
+  const liveStatus=working&&CompanionConversation.chatStatus('working',{
+    requests:execution.approval_count,details:execution.approvals,
+    questions:selectedData.questions?.filter(q=>q.delivery==='unanswered').length
+  });
   const waiting=selectedData?.waitingForPickup||[];
   const messages=allMessages.slice(-visibleMessageCount);
   const hasEarlier=messages.length<allMessages.length||nextBefore!==null;
   const signature=JSON.stringify([mobile(),messages,selectedData?.responses,hasEarlier,loadingEarlier,receipts,waiting,working,
     waiting.length&&[connected,selectedData.control.available,queueUI.canSendNow(selectedData)],
-    selectedData?.control?.live?.execution?.approval_count]);
+    liveStatus?.icon]);
   if(signature===lastSignature)return;
   const panel=el("messages"),nearBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
   const first=!lastSignature,oldTop=panel.scrollTop,top=panel.getBoundingClientRect().top;
@@ -1080,7 +1098,7 @@ function renderMessages(preservePosition=false){
   for(const [key,article]of existing)if(!retained.has(key))article.remove();
   panel.querySelector(".empty-message")?.remove();
   if(!messages.length&&!receipts.length&&!waiting.length){const text=document.createElement("p");text.className="empty-message";text.textContent=selectedData?.archived?'No messages are saved in this chat.':'No messages yet. Write your first message below to get started.';panel.append(text);}
-  renderConversationTail(panel,receipts,working,waiting);
+  renderConversationTail(panel,receipts,liveStatus,waiting);
   if((first||nearBottom)&&!preservePosition&&activeView==="conversation")jumpLatest();
   else if(anchor?.isConnected)panel.scrollTop=oldTop+anchor.getBoundingClientRect().top-top-anchorOffset;
   else panel.scrollTop=oldTop;
@@ -1125,7 +1143,7 @@ function renderResponses(cards){
   }
   filterFiles();
 }
-function renderConversationTail(panel,receipts,working,waiting){
+function renderConversationTail(panel,receipts,liveStatus,waiting){
   let tail=panel.querySelector('.conversation-live');
   if(!tail){tail=document.createElement('div');tail.className='conversation-live';panel.append(tail);}
   const openOptions=new Set([...tail.querySelectorAll('.waiting-options[open]')].map(node=>node.dataset.queueId));
@@ -1148,9 +1166,13 @@ function renderConversationTail(panel,receipts,working,waiting){
     card.setAttribute('role','status');card.append(state);
     tail.append(card);
   }
-  if(working){const status=document.createElement('div');status.className='working-indicator';status.setAttribute('role','status');
-    const orb=document.createElement('span');orb.className='working-orb';orb.setAttribute('aria-hidden','true');
-    const text=document.createElement('span');text.textContent=selectedData?.control?.live?.execution?.approval_count?'Waiting for your response…':'Working on your Mac…';status.append(orb,text);tail.append(status);}
+  if(liveStatus){
+    const indicator=document.createElement('div');
+    indicator.className='working-indicator';indicator.setAttribute('role','status');
+    const label=liveStatus.kind==='attention'?'Waiting for your response…':'Working on your Mac…';
+    indicator.append(chatStatusBadge({...liveStatus,label}));
+    tail.append(indicator);
+  }
 }
 
 async function loadEarlier(){
@@ -1190,6 +1212,17 @@ async function refreshChat(fresh=false){
   const task=readCurrentChat();chatRefreshPromise={key,promise:task};
   try{return await task;}finally{if(chatRefreshPromise?.promise===task)chatRefreshPromise=null;}
 }
+function renderChatActivity(data){
+  const live=data.control.live,execution=live?.execution;
+  const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
+  const status=CompanionConversation.chatStatus(state,{
+    recorded:data.last_recorded_turn?.status,requests:execution?.approval_count,details:execution?.approvals,
+    questions:data.questions?.filter(q=>q.delivery==='unanswered').length,
+    waiting:data.waitingForPickup.length,queued:data.activityView.queued
+  });
+  const sync=live?.connected?'Synced with Mac':'Viewing Mac history';
+  showChatStatus(status,sync+' · ',' · '+data.activityView.time);
+}
 async function readCurrentChat() {
   if (!selected||document.body.classList.contains('home-open')) return true;
   const id=selected,version=selectionVersion,request=++chatRequestVersion;
@@ -1202,7 +1235,12 @@ async function readCurrentChat() {
     }
     deliveryReceipts.observed(id,request,data.unchanged?selectedData:data);
     if(data.unchanged&&selectedData){
-      if(selectedData.control?.live?.execution&&Number.isFinite(data.checked_at)&&data.checked_at>0)selectedData.control.live.execution.checked_at=data.checked_at;
+      // The transcript ETag omits the live check time. Work may have gone stale or just been confirmed.
+      const execution=selectedData.control?.live?.execution;
+      if(execution){
+        if(Number.isFinite(data.checked_at)&&data.checked_at>0)execution.checked_at=data.checked_at;
+        renderChatActivity(selectedData);
+      }
       renderMessages();if(conversationNeedsScroll&&activeView==='conversation')jumpLatest();return true;
     }
     data.responses=mergeResponses(data.responses);conversationRevision=data.view_revision||'';selectedData=data;
@@ -1212,21 +1250,13 @@ async function readCurrentChat() {
     renderQuestions();
     renderPanels(data);
     el("title").textContent=data.title; el("workspace").textContent=projectLabel(data).name||data.workspace||'Personal';
-    const execution=data.control.live?.execution;
-    const sync=data.control.live?.connected?'Synced with Mac':'Viewing Mac history';
-    const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
     const queue=CompanionConversation.queueView(data,workingChat(data),deliveryReceipts.list(id,data.messages));
     data.waitingForPickup=queue.waiting;
-    const status=CompanionConversation.chatStatus(state,{
-      recorded:data.last_recorded_turn?.status,requests:execution?.approval_count,details:execution?.approvals,
-      questions:data.questions?.filter(q=>q.delivery==='unanswered').length,
-      waiting:queue.waiting.length,queued:queue.queued.length
-    });
-    const timestamps=data.messages.map(message=>message.timestamp||0);
-    const latest=Math.max(data.updated_at||0,...timestamps);
-    el('mobile-state').textContent=status.label;
-    el('mobile-state').dataset.state=status.kind;
-    el("activity").textContent=`${sync} · ${status.label} · ${shortTime(latest)}`;
+    data.activityView={
+      queued:queue.queued.length,
+      time:shortTime(Math.max(data.updated_at||0,...data.messages.map(message=>message.timestamp||0)))
+    };
+    renderChatActivity(data);
     const available=data.control.available;
     const signature=JSON.stringify([queue.queued,available,queueUI.canSendNow(data),data.queue_recovery]);
     if(signature!==pendingSignature){pendingSignature=signature;el("pending").replaceChildren();
@@ -1253,8 +1283,7 @@ function markChatStale(id,message){
   if(selectedData)selectedData={...selectedData,control:{...selectedData.control,available:false,reason:'Reconnecting. Your draft is kept; sending resumes after a fresh check.',live:{connected:false,execution:{status:'unknown'}}}};
   conversationRevision='';displayedRevision=null;
   if(currentStatus?.execution)currentStatus.execution[id]={status:'unknown'};
-  el('mobile-state').textContent='Reconnecting';el('mobile-state').dataset.state='offline';
-  el('activity').textContent='Reconnecting · showing the last saved update';
+  showChatStatus({kind:'offline',icon:'reconnect',label:'Reconnecting'},'',' · showing the last saved update');
   if(selectedData)renderPanels(selectedData);
   renderQuestions();renderMessages();updateComposer();
   el("control-status").textContent='Reconnecting. Your draft is kept; sending resumes after a fresh check.';
@@ -1675,7 +1704,6 @@ if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,prepar
 }});
 el('new-chat').addEventListener('click',()=>newChatFlow?.open(newChatProject()));
 el('chat-options').addEventListener('click',()=>{if(!selectedData)return;
-  el('mobile-activity').textContent=el('activity').textContent;
   el('mobile-model').textContent=[el('model-label').textContent,el('effort-label').textContent].filter(Boolean).join(' · ');
   el('mobile-power').textContent=[el('host-battery').textContent,el('host-lid').textContent].join(' ').trim();
   el('mobile-usage').textContent=el('weekly-value').textContent;
