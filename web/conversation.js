@@ -10,6 +10,33 @@ const minuteFormat=new Intl.DateTimeFormat([],shortDate);
 const secondFormat=new Intl.DateTimeFormat([],{...shortDate,second:'2-digit'});
 const projectPalette=['blue','mint','violet','sand','rose','aqua'];
 window.CompanionConversation={
+ // Read-only previews stay in this tab. Never carry actions or delivery state across selections.
+ recentChats(clock=Date.now){
+   const pages=new Map();
+   let scope;
+   return {
+     bind(value){if(scope!==value){pages.clear();scope=value;}},
+     clear(){pages.clear();scope=null;},
+     remember(id,data){
+       pages.delete(id);
+       if(!scope||!data.messages?.length)return;
+       const messages=data.messages.slice(-24).map(({id,role,phase,text,timestamp,timestamp_precision,photos,ordinal})=>
+         ({id,role,phase,text,timestamp,timestamp_precision,photos,ordinal}));
+       const page=JSON.stringify({messages,responses:data.responses||[]});
+       if(page.length>192*1024)return;
+       pages.set(id,{page,time:clock()});
+       if(pages.size>6)pages.delete(pages.keys().next().value);
+     },
+     get(id){
+       const entry=pages.get(id);
+       if(!entry)return;
+       pages.delete(id);
+       if(clock()-entry.time>=300000)return;
+       pages.set(id,entry);
+       return JSON.parse(entry.page);
+     }
+   };
+ },
  projectTone(id){
   if(!id||id==='personal')return 'personal';
   let hash=0;

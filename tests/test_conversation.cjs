@@ -659,3 +659,28 @@ test('frame progress is specific to an active turn and never claims the chat has
  assert.equal(ui.renderView({...job,state:'quiet',updated:1000},t).kind,'paused');
  assert.equal(ui.renderView({...job,state:'failed'},t).kind,'failed');
 });
+test('tab previews are limited, isolated, expire and never restore commands or receipts',()=>{
+ let now=0;
+ const cache=ui.recentChats(()=>now);
+ const page={control:{available:true},pending_instructions:['queued'],questions:['pending'],
+   messages:Array.from({length:30},(_,id)=>({id,text:'hello',answered_questions:[1]})),responses:[{url:'a'}]};
+ cache.bind('session');
+ for(let i=0;i<6;i++)cache.remember(i,page);
+ const preview=cache.get(0);
+ assert.deepEqual(Object.keys(preview),['messages','responses']);
+ assert.equal(preview.messages.length,24);
+ assert.deepEqual(Object.keys(preview.messages[0]),['id','text']);
+ assert.equal(preview.messages[0].id,6);
+ preview.responses[0].url='edited';
+ cache.remember(6,page);
+ assert.equal(cache.get(1),undefined);
+ assert.equal(cache.get(0).responses[0].url,'a');
+ cache.remember(0,{messages:[{text:'x'.repeat(200000)}]});
+ assert.equal(cache.get(0),undefined);
+ now=300000;
+ assert.equal(cache.get(6),undefined);
+ cache.remember(4,page);cache.bind('other');
+ assert.equal(cache.get(4),undefined);
+ cache.remember(5,page);cache.clear();
+ assert.equal(cache.get(5),undefined);
+});

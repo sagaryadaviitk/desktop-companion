@@ -157,6 +157,32 @@ class HistoryTests(unittest.TestCase):
             """)
             db.execute("INSERT INTO thread_history_projection_state VALUES (?, 'first', 101, 101)",(CHAT,))
 
+    def test_page_reuse_requires_complete_revision_and_rechecks_turn(self):
+        from unittest.mock import patch
+        self.indexed_projection()
+        journal=CommandJournal(Path(self.temp.name)/'page.sqlite')
+        def read():
+            return self.history.read_thread(CHAT,journal=journal)
+        with patch.object(self.history,'_message_page',wraps=self.history._message_page) as page:
+            read()['messages'][0]['text']='mutated'
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_turns SET status='interrupted'")
+            fresh=read()
+            self.assertEqual(fresh['last_recorded_turn']['status'],'interrupted')
+            self.assertEqual(fresh['messages'][0]['text'],'Review my code')
+            self.assertEqual(page.call_count,1)
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_items SET item_json=? WHERE item_id='4'",(json.dumps({'text':'Updated'}),))
+                db.execute("UPDATE thread_history_projection_state SET items_revision='new'")
+            self.assertEqual(read()['messages'][-1]['text'],'Updated')
+            self.history.read_thread(CHAT)
+            self.assertEqual(page.call_count,3)
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_history_projection_state SET next_rollout_byte_offset=102")
+            read()
+            read()
+            self.assertEqual(page.call_count,5)
+
     def test_same_ordinal_correction_invalidates_activity_and_preview_in_one_snapshot(self):
         self.indexed_projection()
         initial=self.history.list_threads()[0]
@@ -623,6 +649,22 @@ class HttpTests(unittest.TestCase):
         connection.request(method,path,body=body,headers=headers or {})
         response=connection.getresponse();result=(response.status,dict(response.getheaders()),response.read())
         connection.close();return result
+
+    def test_compressed_chat_reads_keep_validators_and_respect_opt_out(self):
+        import gzip
+        path='/api/chat?id='+CHAT
+        code,headers,body=self.request(path,headers={'Accept-Encoding':'br, gzip'})
+        self.assertEqual(code,200)
+        self.assertEqual(headers['Content-Encoding'],'gzip')
+        self.assertEqual(headers['Vary'],'Accept-Encoding')
+        self.assertEqual(json.loads(gzip.decompress(body))['id'],CHAT)
+        code,_,body=self.request(path,headers={'If-None-Match':headers['ETag']})
+        self.assertEqual((code,body),(304,b''))
+        for path in (path,'/api/chats','/api/status'):
+            code,headers,body=self.request(path,headers={'Accept-Encoding':'gzip;q=0, br'})
+            self.assertEqual(code,200)
+            self.assertNotIn('Content-Encoding',headers)
+            self.assertIsInstance(json.loads(body),dict)
 
     def test_local_api_and_content_security_headers(self):
         code,headers,body=self.request()

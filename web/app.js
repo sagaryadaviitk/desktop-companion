@@ -9,6 +9,8 @@ let projects=[], projectTones=new Map(), projectSignature="", panelSignature="",
 let pendingSignature="",selectionVersion=0,authVersion=0,connected=false,starting=false;
 const sendingChats=new Set();
 const commandAttempts=CompanionConversation.draftMap('attempts');
+const recentChats=CompanionConversation.recentChats();
+let previewResponses=[];
 const messageSignatures=new WeakMap();
 let inboxView="recent",homeSignature="",deliveryMode="queue",markingAll=false,modelSaving=false;
 let archiveRequest=null,archiving=false,closeArchiveRow=null;
@@ -105,6 +107,7 @@ async function api(path, options = {}) {
 }
 
 function lockScreen(){
+  recentChats.clear();previewResponses=[];
   viewer.reset();
   el('file-search').value='';
   retryUsed.clear();chatWarning=null;
@@ -157,7 +160,7 @@ function updateComposer(){
   renderPhotoDrafts();
   // A temporary connection failure must never prevent drafting. Sending still
   // requires a fresh, available control channel below.
-  input.disabled=!selectedData||Boolean(selectedData.archived);
+  input.disabled=selectedData?Boolean(selectedData.archived):!chats.some(chat=>chat.id===selected&&!chat.archived);
   if(!available||!connected){
     pendingSignature='';
     for(const button of document.querySelectorAll('.queue-action'))button.disabled=true;
@@ -165,7 +168,7 @@ function updateComposer(){
   el('queue-save').disabled=!available||!connected||Boolean(queueUI?.isBusy());
   const live=selectedData?.control?.live||{},canSend=live.send_now===true;
   const refused=live.stage==='listener_refused';
-  if(selectedData)input.placeholder=!available?'Draft a message…':'Message Codex…';
+  input.placeholder=!available?'Draft a message…':'Message Codex…';
   const active=Boolean(available&&!canSend&&workingChat(selectedData));
   deliveryMode=canSend?'send':selectedData?.control?.queue_and_open&&!active?'queue_and_open':'queue';
   const retrying=Boolean(commandAttempts.get(selected)?.retrying);
@@ -174,7 +177,8 @@ function updateComposer(){
   el("send").setAttribute("aria-label",sending?'Sending…':label);el('send').querySelector('.send-label').textContent=label;
   const status=el('control-status');
   status.classList.toggle('desktop-unavailable',(refused||active)&&available&&connected);
-  if(selectedData)status.textContent=!connected?'You can keep drafting. Reconnect to send your message.':
+  if(!selectedData)status.textContent='Checking Mac…';
+  else status.textContent=!connected?'You can keep drafting. Reconnect to send your message.':
     !available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):
     retrying?'Check the previous request before sending a new message.':
     active?'Follow-ups wait until the current reply finishes.':
@@ -991,8 +995,30 @@ async function selectChat(id,navigate=true) {
   el("workspace").textContent='';el('render-progress').hidden=true;el('mobile-state').textContent='Loading…';el('mobile-state').dataset.state='loading';
   for(const id of ["changes-panel","details-panel"])el(id).replaceChildren();
   document.body.classList.add("chat-open");
+  previewResponses=[];
   setView("conversation");updateComposer();syncChatSelection();
-  return refreshChat();
+  const fresh=refreshChat();
+  const chat=chats.find(item=>item.id===id);
+  if(chat){
+    el("workspace").textContent=projectLabel(chat).name||chat.workspace||'Personal';
+    const page=recentChats.get(id);
+    if(page){
+      previewResponses=page.responses;
+      CompanionConversation.replaceWindow(messageMap,page,false);
+      el('mobile-state').textContent='Last viewed · Updating…';
+      renderMessages();
+    }else if(chat.preview){
+      const preview=document.createElement('div');
+      preview.className='message chat-opening';
+      const label=document.createElement('strong');
+      label.className='message-role';
+      label.textContent=chat.preview_role==='user'?'You · Preview':'ChatGPT · Preview';
+      const body=document.createElement('div');
+      body.className='message-text';body.textContent=chat.preview;
+      preview.append(label,body);el('messages').append(preview);
+    }
+  }
+  return fresh;
 }
 
 // Keep the complete read for receipts and history, but lay out only the
@@ -1018,7 +1044,8 @@ function renderMessages(preservePosition=false){
   const allMessages=orderedMessages();
   const anchorId=CompanionConversation.pickupAnchor(selectedData);
   const queueKey=CompanionConversation.queueKey(selectedData);
-  const receipts=deliveryReceipts.list(selected,allMessages).filter(item=>{
+  const responses=selectedData?.responses||previewResponses;
+  const receipts=!selectedData?[]:deliveryReceipts.list(selected,allMessages).filter(item=>{
     if(item.priorQueue==null)return true;
     if(selectedData?.pending_instructions?.some(row=>row.id===item.queue_id))return false;
     if(item.queue_id)return Boolean(item.client_id)||item.anchor===anchorId;
@@ -1033,7 +1060,7 @@ function renderMessages(preservePosition=false){
   const waiting=selectedData?.waitingForPickup||[];
   const messages=allMessages.slice(-visibleMessageCount);
   const hasEarlier=messages.length<allMessages.length||nextBefore!==null;
-  const signature=JSON.stringify([mobile(),messages,selectedData?.responses,hasEarlier,loadingEarlier,receipts,waiting,working,
+  const signature=JSON.stringify([mobile(),messages,Boolean(selectedData),responses,hasEarlier,loadingEarlier,receipts,waiting,working,
     waiting.length&&[connected,selectedData.control.available,queueUI.canSendNow(selectedData)],
     liveStatus?.icon]);
   if(signature===lastSignature)return;
@@ -1047,9 +1074,10 @@ function renderMessages(preservePosition=false){
   const anchorOffset=anchor?anchor.getBoundingClientRect().top-top:0;
   let historyNote=panel.querySelector(".history-note");
   if(!historyNote){historyNote=document.createElement("div");historyNote.className="history-note";panel.prepend(historyNote);}
-  const historySignature=JSON.stringify([hasEarlier,loadingEarlier,Boolean(messages.length)]);
+  const historySignature=JSON.stringify([Boolean(selectedData),hasEarlier,loadingEarlier,Boolean(messages.length)]);
   if(historyNote.dataset.signature!==historySignature){historyNote.replaceChildren();historyNote.dataset.signature=historySignature;
-  if(hasEarlier){
+  if(!selectedData)historyNote.textContent="Last viewed messages";
+  else if(hasEarlier){
     const button=document.createElement("button");button.type="button";button.className="earlier-button";button.textContent=loadingEarlier?"Loading earlier messages…":"Load earlier messages";button.disabled=loadingEarlier;
     button.addEventListener("click",loadEarlier);historyNote.append(button);
   }else{const text=document.createElement("span");text.textContent=messages.length?"Beginning of the recorded conversation":"Conversation history";historyNote.append(text);}
@@ -1058,7 +1086,7 @@ function renderMessages(preservePosition=false){
   const retained=new Set();
   let run=null,inside=null;
   for(const message of messages){
-    const assets=(selectedData?.responses||[]).filter(card=>message.text.includes(card.url)||card.aliases?.some(alias=>message.text.includes(alias))||message.text.includes('file://'));
+    const assets=responses.filter(card=>message.text.includes(card.url)||card.aliases?.some(alias=>message.text.includes(alias))||message.text.includes('file://'));
     const key=String(message.id),signature=JSON.stringify([message,assets]);retained.add(key);
     let article=existing.get(key);
     if(!article||messageSignatures.get(article)!==signature){
@@ -1287,6 +1315,9 @@ async function readCurrentChat() {
       }
       renderMessages();if(conversationNeedsScroll&&activeView==='conversation')jumpLatest();return true;
     }
+    recentChats.remember(id,data);
+    previewResponses=[];
+    el('messages').querySelector('.chat-opening')?.remove();
     data.responses=mergeResponses(data.responses);conversationRevision=data.view_revision||'';selectedData=data;
     chatWarning=null;
     if(connected)showNotice('');
@@ -1330,7 +1361,7 @@ function markChatStale(id,message){
   if(currentStatus?.execution)currentStatus.execution[id]={status:'unknown'};
   showChatStatus({kind:'offline',icon:'reconnect',label:'Reconnecting'},'',' · showing the last saved update');
   if(selectedData)renderPanels(selectedData);
-  renderQuestions();renderMessages();updateComposer();
+  renderQuestions();if(selectedData)renderMessages();updateComposer();
   el("control-status").textContent='Reconnecting. Your draft is kept; sending resumes after a fresh check.';
   chatWarning={id,message:`Showing the last conversation update. ${message}`};
   showNotice(chatWarning.message);
@@ -1427,7 +1458,7 @@ async function readStatus(){
     const updateRender=selectedData?.activityView&&(currentStatus?.renders?.[selectedData.id]||status.renders?.[selectedData.id]);
     csrf=status.csrf;currentStatus=status;connected=true;
     if(updateRender&&!chatWarning)renderChatActivity(selectedData);
-    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(status.draft_scope);
+    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts,recentChats])store.bind(status.draft_scope);
     if(updater?.check(status.build))return;
     statusError='';lastStatusCheck=Date.now();
     newChatFlow?.refreshModels();
@@ -1976,7 +2007,7 @@ async function initialize(){
     if(!auth.authenticated){lockScreen();return false;}
     if(!auth.csrf||!auth.draft_scope)throw new Error('Session details are missing. Try again.');
     csrf=auth.csrf;connected=true;
-    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(auth.draft_scope);
+    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts,recentChats])store.bind(auth.draft_scope);
     const params=new URLSearchParams(location.search),requested=params.get('chat');
     const video=params.get('media');
     if(video&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(video)){

@@ -5,6 +5,7 @@ import argparse
 from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor, wait
 from functools import lru_cache
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -179,6 +180,7 @@ class History:
         self.summary_cache=ReadCache(capacity=1200)
         self.activity_cache=ReadCache(capacity=1200)
         self.changes_cache=ReadCache(capacity=2)
+        self.message_pages=ReadCache(capacity=6)
         self.personal_workspaces=[Path(p).resolve() for p in (personal_workspaces if personal_workspaces is not None else [PERSONAL_WORKSPACE,ROOT/'.state/chat-workspace'])]
 
     def catalog_revision(self,inbox,journal=None):
@@ -572,41 +574,15 @@ class History:
         with readonly_db(path) as db:
             return db.execute('SELECT 1 FROM queued_items WHERE thread_id=? LIMIT 1', (thread_id,)).fetchone() is not None
 
-    def read_thread(self, thread_id, before=None, *, journal=None):
-        if not THREAD_ID.fullmatch(thread_id):
-            raise KeyError(thread_id)
-        if before is not None and (type(before) is not int or not 1 <= before <= 9223372036854775807):
-            raise ValueError("Invalid history cursor.")
-        with readonly_db(self.state) as connection:
-            roots=self._project_roots(connection)
-            metadata=self._thread_metadata_columns(connection)
-            columns={column['name'] for column in connection.execute('PRAGMA table_info(threads)')}
-            effort='reasoning_effort' if 'reasoning_effort' in columns else 'NULL AS reasoning_effort'
-            rollout='rollout_path' if 'rollout_path' in columns else 'NULL AS rollout_path'
-            row = connection.execute(
-                "SELECT id,name,title,cwd,updated_at,updated_at_ms,is_pinned,archived,agent_path,project_id,model,git_branch,"+effort+","+rollout+","+metadata+" FROM threads "
-                "WHERE id=?", (thread_id,)
-            ).fetchone()
-        if row is None:
-            raise KeyError(thread_id)
-        thread = self._public_thread(row,roots)
-        with readonly_db(self.history) as connection:
-            connection.execute('BEGIN')  # The displayed messages and read revision share one snapshot.
-            turn = connection.execute(
-                "SELECT turn_id,status,started_at,completed_at FROM thread_turns "
-                "WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1", (thread_id,)
-            ).fetchone()
-            # Only public conversation messages. Never expose reasoning, tools or raw logs.
-            rows = connection.execute(
-                "SELECT item_id,item_type,CASE WHEN item_type='imageGeneration' THEN '{}' ELSE item_json END AS item_json,created_at_ms,started_at_ms,completed_at_ms,rollout_ordinal "
-                "FROM thread_items WHERE thread_id=? AND (item_type IN ('userMessage','agentMessage') OR (item_type='imageGeneration' AND json_valid(item_json) AND json_extract(item_json,'$.status')='completed') "
-                "OR (item_type='steeringUserMessage' AND CASE WHEN json_valid(item_json) THEN json_extract(item_json,'$.status') END='accepted')) "
-                + ("AND rollout_ordinal<? " if before is not None else "") +
-                "ORDER BY rollout_ordinal DESC LIMIT 121", (thread_id,before) if before is not None else (thread_id,)
-            ).fetchall()
-            activity = self._changes(connection, thread_id) if before is None else ([], [], [])
-            summary=self.message_summaries(connection,[thread_id])[thread_id]
-            questions=self.questions_by_thread(connection,[thread_id])[thread_id]
+    def _message_page(self, connection, thread_id, before, with_questions):
+        # Only public conversation messages. Never expose reasoning, tools or raw logs.
+        rows = connection.execute(
+            "SELECT item_id,item_type,CASE WHEN item_type='imageGeneration' THEN '{}' ELSE item_json END AS item_json,created_at_ms,started_at_ms,completed_at_ms,rollout_ordinal "
+            "FROM thread_items WHERE thread_id=? AND (item_type IN ('userMessage','agentMessage') OR (item_type='imageGeneration' AND json_valid(item_json) AND json_extract(item_json,'$.status')='completed') "
+            "OR (item_type='steeringUserMessage' AND CASE WHEN json_valid(item_json) THEN json_extract(item_json,'$.status') END='accepted')) "
+            + ("AND rollout_ordinal<? " if before is not None else "") +
+            "ORDER BY rollout_ordinal DESC LIMIT 121", (thread_id,before) if before is not None else (thread_id,)
+        ).fetchall()
         has_older = len(rows) > 120
         rows = rows[:120]
         messages = []
@@ -647,13 +623,54 @@ class History:
                          'client_id':value.get('clientId'),'photos':[]}
             message.update(photos=photos,ordinal=item['rollout_ordinal'])
             messages.append(message)
-            if journal and kind=='agentMessage' and value.get('delivery')=='async' and value.get('questions'):
+            if with_questions and kind=='agentMessage' and value.get('delivery')=='async' and value.get('questions'):
                 question_rows.append(item)
                 if isinstance(value['questions'],list):message['question_total']=len(value['questions'])
-        if question_rows:
+        questions = pending_questions(question_rows, redact) if question_rows else []
+        return messages, questions, rows[-1]["rollout_ordinal"] if has_older else None
+
+    def read_thread(self, thread_id, before=None, *, journal=None):
+        if not THREAD_ID.fullmatch(thread_id):
+            raise KeyError(thread_id)
+        if before is not None and (type(before) is not int or not 1 <= before <= 9223372036854775807):
+            raise ValueError("Invalid history cursor.")
+        with readonly_db(self.state) as connection:
+            roots=self._project_roots(connection)
+            metadata=self._thread_metadata_columns(connection)
+            columns={column['name'] for column in connection.execute('PRAGMA table_info(threads)')}
+            effort='reasoning_effort' if 'reasoning_effort' in columns else 'NULL AS reasoning_effort'
+            rollout='rollout_path' if 'rollout_path' in columns else 'NULL AS rollout_path'
+            row = connection.execute(
+                "SELECT id,name,title,cwd,updated_at,updated_at_ms,is_pinned,archived,agent_path,project_id,model,git_branch,"+effort+","+rollout+","+metadata+" FROM threads "
+                "WHERE id=?", (thread_id,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(thread_id)
+        thread = self._public_thread(row,roots)
+        with readonly_db(self.history) as connection:
+            connection.execute('BEGIN')  # The displayed messages and read revision share one snapshot.
+            turn = connection.execute(
+                "SELECT turn_id,status,started_at,completed_at FROM thread_turns "
+                "WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1", (thread_id,)
+            ).fetchone()
+            # Reuse only the public page at a complete projection revision.
+            # Tail, turn state, journal receipts and controls remain live.
+            def read_page():
+                return self._message_page(connection, thread_id, before, journal is not None)
+
+            revision = (self._item_versions(connection, [thread_id]).get(thread_id)
+                        if journal is not None and before is None else None)
+            if isinstance(revision, str):
+                messages, page_questions, next_before = self.message_pages.get(
+                    (thread_id, revision), read_page, ttl=30)
+            else:
+                messages, page_questions, next_before = read_page()
+            activity = self._changes(connection, thread_id) if before is None else ([], [], [])
+            summary=self.message_summaries(connection,[thread_id])[thread_id]
+            questions=self.questions_by_thread(connection,[thread_id])[thread_id]
+        if page_questions:
             # History keeps the original text after the question closes. Mark
             # confirmed answers by original index without storing answer text.
-            page_questions=pending_questions(question_rows,redact)
             unconfirmed={q['id'] for q in journal.question_status(thread_id,page_questions)}
             answered={}
             for question in page_questions:
@@ -666,7 +683,7 @@ class History:
             merge_tail(messages,self.session_tail.messages(row['rollout_path'],thread_id,self.public_text))
         thread["messages"] = messages
         thread.update(summary)
-        thread["next_before"] = rows[-1]["rollout_ordinal"] if has_older and rows else None
+        thread["next_before"] = next_before
         thread["last_recorded_turn"] = dict(turn) if turn else None
         thread["pending_instructions"] = self.pending_instructions(thread_id)
         queued=queued_question_answers(thread['pending_instructions'])
@@ -1266,7 +1283,15 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, code, value, mime="application/json", extra_headers=None, *, cache_control="no-store"):
         # Fence observational reads before the caller can consume a write reply.
         self.invalidate_reads()
-        data = json.dumps(value).encode() if mime == "application/json" else value
+        # Only vary transcript and inbox reads. Session and write replies stay uncompressed.
+        if mime == "application/json" and code == 200 and self.path.partition('?')[0] in ('/api/chat','/api/chats'):
+            data = json.dumps(value, separators=(',', ':')).encode()
+            encodings = {token.strip().lower() for token in self.headers.get('Accept-Encoding','').split(',')}
+            if len(data) >= 1024 and 'gzip' in encodings:
+                data = gzip.compress(data, compresslevel=1, mtime=0)
+                extra_headers = [*(extra_headers or []), ('Content-Encoding','gzip')]
+        else:
+            data = json.dumps(value).encode() if mime == "application/json" else value
         self.send_response(code)
         self.send_header("Content-Type", mime + ("; charset=utf-8" if mime.startswith('text/') or mime=='application/json' else ''))
         if code != 304: self.send_header("Content-Length", str(len(data)))
@@ -1517,8 +1542,10 @@ class Handler(BaseHTTPRequestHandler):
                     if len(limit_arg)!=1 or not re.fullmatch(r'[1-9][0-9]{0,2}',limit_arg[0]):raise ValueError('Invalid catalog limit.')
                     limit=int(limit_arg[0])
                 with self.server.inbox.measure_read():
-                    value,revision=self.server.catalog(limit,self.headers.get('If-None-Match'))
-                headers=[('ETag','"'+revision+'"')] if revision else []
+                    tag=self.headers.get('If-None-Match','').removeprefix('W/')
+                    value,revision=self.server.catalog(limit,tag)
+                headers=[('Vary','Accept-Encoding')]
+                if revision:headers.append(('ETag','W/"'+revision+'"'))
                 if value is None:
                     return self.reply(304,b'',"text/plain",extra_headers=headers)
                 return self.reply(200,value,extra_headers=headers)
@@ -1599,7 +1626,7 @@ class Handler(BaseHTTPRequestHandler):
                 control={**value['control']};live={**control.get('live',{})};execution={**live.get('execution',{})}
                 checked=execution.pop('checked_at',0);live['execution']=execution;control['live']=live;witness['control']=control
                 revision='W/"'+hashlib.sha256(json.dumps(witness,sort_keys=True).encode()).hexdigest()+'"'
-                headers=[('ETag',revision),('X-Companion-Execution-Checked-At',str(checked))]
+                headers=[('Vary','Accept-Encoding'),('ETag',revision),('X-Companion-Execution-Checked-At',str(checked))]
                 if self.headers.get('If-None-Match')==revision:return self.reply(304,b'',"text/plain",extra_headers=headers)
                 return self.reply(200, value,extra_headers=headers)
             return self.reply(404, {"error": "Not found."})
