@@ -417,6 +417,21 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.request("/api/devices",cookie=cookie)[0],404)
         self.assertEqual(self.request("/api/pairing","POST",cookie=cookie,headers={**headers,"Host":f"127.0.0.1:{self.remote.server_port}"})[0],403)
 
+    def test_revocation_during_chat_wait_blocks_even_unchanged_transcript(self):
+        cookie,_=self.pair()
+        session=self.access.authenticate(cookie.split('=',1)[1])
+        path='/api/chat?id='+CHAT
+        _,headers,_=self.request(path,cookie=cookie)
+        def revoke(thread,marker):
+            self.assertEqual(thread,CHAT)
+            self.access.revoke(session['id'])
+            return marker
+        with patch.object(self.history,'chat_watch',side_effect=revoke):
+            code,_,body=self.request(path,cookie=cookie,headers={
+                'If-None-Match':headers['ETag'],'X-Companion-Watch':'a'*24})
+            self.assertEqual(code,401)
+            self.assertTrue(json.loads(body)['auth_required'])
+
     def test_revoke_from_mac_invalidates_browser(self):
         cookie,_ = self.pair()
         token = cookie.split("=",1)[1]

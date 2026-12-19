@@ -634,6 +634,16 @@ class History:
         questions = pending_questions(question_rows, redact) if question_rows else []
         return messages, questions, rows[-1]["rollout_ordinal"] if has_older else None
 
+    def chat_watch(self, thread_id, previous):
+        if not THREAD_ID.fullmatch(thread_id):
+            return None
+        with readonly_db(self.state) as db:
+            if not any(c['name']=='rollout_path' for c in db.execute('PRAGMA table_info(threads)')):
+                return None
+            row = db.execute('SELECT rollout_path FROM threads WHERE id=? AND archived=0', (thread_id,)).fetchone()
+        # Do not hold a database transaction during the bounded wait.
+        return self.session_tail.wait_for_write(row[0], thread_id, previous) if row else None
+
     def read_thread(self, thread_id, before=None, *, journal=None):
         if not THREAD_ID.fullmatch(thread_id):
             raise KeyError(thread_id)
@@ -917,22 +927,22 @@ class Bridge:
         availability = self.availability()
         if not availability["available"]:
             raise ControlError(availability["reason"])
+        client = self.take_prepared()
+        if client is not None:
+            # Prepared clients only exist after the queue input schema check.
+            # Never fall back to another write after dispatch.
+            try:
+                return submit_queue(client, thread_id, message, photos or [])
+            except RuntimeUnavailable as error:
+                raise ControlError(str(error), uncertain=True) from error
+            finally:
+                client.close()
         if photos:
             if not self.photos_supported:
                 self.photos_supported = photo_queue_supported(self.executable,self.runner)
             if not self.photos_supported:raise ControlError('The installed app-server does not advertise photo queue support. Text queueing remains available.')
             try:return queue_photo_message(thread_id,message,photos,self.executable)
             except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
-        client = self.take_prepared()
-        if client is not None:
-            # Once the RPC starts, even a disconnect can mean the item was saved.
-            # Never retry through the CLI after dispatch.
-            try:
-                return submit_queue(client, thread_id, message, [])
-            except RuntimeUnavailable as error:
-                raise ControlError(str(error), uncertain=True) from error
-            finally:
-                client.close()
         command=[self.executable,"queue","--thread",thread_id,"--message",message]
         try:
             result = self.runner(
@@ -1603,6 +1613,13 @@ class Handler(BaseHTTPRequestHandler):
                 cursor = query.get("before",[None])[0]
                 if cursor is not None and not re.fullmatch(r"[1-9][0-9]{0,18}",cursor):
                     raise ValueError("Invalid history cursor.")
+                marker = None
+                hint = self.headers.get('X-Companion-Watch', '')
+                if cursor is None and self.headers.get('If-None-Match') and re.fullmatch(r'now|[0-9a-f]{24}', hint):
+                    marker = self.server.history.chat_watch(thread_id, hint)
+                    # A browser can be revoked while the request is waiting.
+                    if hint != 'now' and self.server.remote and not self.session():
+                        return self.reply(401, {"error":"Pair this browser again.", "auth_required":True})
                 value = self.server.history.read_thread(thread_id,before=int(cursor) if cursor is not None else None,journal=self.server.journal)
                 value['responses']=self.server.responses.listing(thread_id) if cursor is None else []
                 value['queue_recovery']=self.server.runtime.queue_recovery(thread_id,redact) if self.server.runtime and hasattr(self.server.runtime,'queue_recovery') else []
@@ -1656,6 +1673,7 @@ class Handler(BaseHTTPRequestHandler):
                 checked=execution.pop('checked_at',0);live['execution']=execution;control['live']=live;witness['control']=control
                 revision='W/"'+hashlib.sha256(json.dumps(witness,sort_keys=True).encode()).hexdigest()+'"'
                 headers=[('Vary','Accept-Encoding'),('ETag',revision),('X-Companion-Execution-Checked-At',str(checked))]
+                if marker:headers.append(('X-Companion-Watch',marker))
                 if self.headers.get('If-None-Match')==revision:return self.reply(304,b'',"text/plain",extra_headers=headers)
                 return self.reply(200, value,extra_headers=headers)
             return self.reply(404, {"error": "Not found."})

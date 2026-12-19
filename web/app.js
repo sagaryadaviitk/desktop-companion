@@ -50,7 +50,9 @@ if(new URLSearchParams(location.search).get("embedded")==="1")document.body.clas
 const shortTime=value=>CompanionConversation.messageTime(value,'minute');
 
 const refreshReads=new Set(),retryUsed=new Set(),conversationReads=new Set(),catalogReads=new Set();
+let watchMarker='',watchMisses=0;
 function cancelConversationReads(){
+  watchMarker='';watchMisses=0;
   // Leave workspace reads and all command acknowledgements alone.
   chatRequestVersion++;
   chatRefreshPromise=null;
@@ -83,7 +85,7 @@ async function api(path, options = {}) {
     }
     if(refresh&&controller.signal.aborted)throw new DOMException('Read cancelled','AbortError');
     if(response.status===304&&refresh&&version===authVersion)retryUsed.delete(endpoint);
-    if(response.status===304&&path.startsWith('/api/chat?')){if(version!==authVersion)throw new Error('The browser session changed.');return {unchanged:true,checked_at:Number(response.headers.get('X-Companion-Execution-Checked-At'))};}
+    if(response.status===304&&path.startsWith('/api/chat?')){if(version!==authVersion)throw new Error('The browser session changed.');return {unchanged:true,watch:response.headers.get('X-Companion-Watch'),checked_at:Number(response.headers.get('X-Companion-Execution-Checked-At'))};}
     if(response.status===304&&(path==='/api/chats'||path.startsWith('/api/chats?limit='))){if(version!==authVersion)throw new Error('The browser session changed.');return {unchanged:true};}
     const data=await response.json().catch(()=>null);
     if(refresh&&controller.signal.aborted)throw new DOMException('Read cancelled','AbortError');
@@ -98,7 +100,10 @@ async function api(path, options = {}) {
     }
     if(!data)throw new Error("The connection returned an unexpected response. Try again.");
     if(refresh)retryUsed.delete(endpoint);
-    if(path.startsWith('/api/chat?'))data.view_revision=response.headers.get('ETag')||'';
+    if(path.startsWith('/api/chat?')){
+      data.view_revision=response.headers.get('ETag')||'';
+      data.watch=response.headers.get('X-Companion-Watch');
+    }
     return data;
   }catch(error){
     if(error.name==="AbortError")throw new Error(navigator.onLine===false?"Your browser is offline.":"The connection timed out. Check your connection and try again.");
@@ -1271,17 +1276,23 @@ async function loadEarlier(){
   }catch(error){if(id===selected&&version===selectionVersion){loadingEarlier=false;renderMessages();el("command-result").textContent=`Earlier messages could not load: ${error.message}`;}}
 }
 
-async function refreshChat(fresh=false){
+async function refreshChat(fresh=false,watch=false){
   if(!selected||document.body.classList.contains('home-open'))return true;
   const key=authVersion+':'+selectionVersion+':'+selected;
   if(chatRefreshPromise?.key===key){
     const previous=chatRefreshPromise.promise;
     if(!fresh)return previous;
+    if(chatRefreshPromise.waiting){
+      cancelConversationReads();
+      return refreshChat();
+    }
     await previous;
     if(key!==authVersion+':'+selectionVersion+':'+selected)return;
     return refreshChat();
   }
-  const task=readCurrentChat();chatRefreshPromise={key,promise:task};
+  if(!watch){watchMarker='';watchMisses=0;}
+  const marker=watch&&conversationRevision?(watchMarker||'now'):'';
+  const task=readCurrentChat(marker);chatRefreshPromise={key,promise:task,waiting:marker&&marker!=='now'};
   try{return await task;}finally{if(chatRefreshPromise?.promise===task)chatRefreshPromise=null;}
 }
 function renderChatActivity(data){
@@ -1295,12 +1306,18 @@ function renderChatActivity(data){
   const sync=live?.connected?'Synced with Mac':'Viewing Mac history';
   showChatStatus(showRenderProgress(data,status),sync+' · ',' · '+data.activityView.time);
 }
-async function readCurrentChat() {
+async function readCurrentChat(marker='') {
   if (!selected||document.body.classList.contains('home-open')) return true;
   const id=selected,version=selectionVersion,request=++chatRequestVersion;
   try {
-    const data=await api(`/api/chat?id=${encodeURIComponent(id)}`,conversationRevision?{headers:{'If-None-Match':conversationRevision}}:{});
+    const headers=conversationRevision?{'If-None-Match':conversationRevision}:{};
+    if(marker)headers['X-Companion-Watch']=marker;
+    const data=await api(`/api/chat?id=${encodeURIComponent(id)}`,{headers});
     if(id!==selected||version!==selectionVersion||request!==chatRequestVersion||document.body.classList.contains('home-open'))return;
+    if(marker){
+      watchMarker=data.watch||'';
+      watchMisses=data.unchanged&&marker!=='now'&&marker!==watchMarker?Math.min(3,watchMisses+1):0;
+    }
     if(csrf&&!connected){
       connected=true;
       showHistoryConnection(true);
@@ -1871,13 +1888,17 @@ el("composer").addEventListener("submit",async event=>{
   const checking=Boolean(attempt.retrying);
   const pickup=attempt.pickup??(mode==='queue_and_open');
   deliveryReceipts.begin(target,attempt.id,attempt.message,(photoDrafts.get(target)||[]).filter(photo=>photos.includes(photo.id)),pickup&&!checking?CompanionConversation.queueKey(selectedData):null,pickup?CompanionConversation.pickupAnchor(selectedData):'');
-  sendingChats.add(target);renderMessages();jumpLatest();updateComposer();
+  sendingChats.add(target);
   el("command-result").textContent=checking?'Checking previous send…':pickup?'':deliveryMode==='send'?'Starting the next desktop turn…':'Queueing for the selected desktop chat…';
   try{
     const payload={command_id:attempt.id,thread_id:target,message:attempt.message,mode,photos};
     // Older tabs saved the turn as part of the receipt fingerprint.
     if(checking&&mode==='steer')payload.expected_turn_id=attempt.turn;
-    const result=await api(checking?"/api/command/receipt":"/api/command",{method:"POST",headers:{"Content-Type":"application/json","X-Companion-CSRF":csrf},body:JSON.stringify(payload)});
+    const delivery=api(checking?"/api/command/receipt":"/api/command",{method:"POST",headers:{"Content-Type":"application/json","X-Companion-CSRF":csrf},body:JSON.stringify(payload)});
+    // Dispatch before layout work. A local rendering failure cannot change
+    // the delivery outcome or turn it into a retry.
+    try{renderMessages();jumpLatest();updateComposer();}catch(error){console.error(error);}
+    const result=await delivery;
     if(version!==authVersion)return;
     if(checking&&!['sent','steered','queued'].includes(result.state)){
       deliveryReceipts.remove(attempt.id);
@@ -1899,7 +1920,20 @@ el("composer").addEventListener("submit",async event=>{
     if(message===attempt.message&&drafts.get(target)===original)drafts.delete(target);
     if(selected===target){showCommandResult(result.desktop_opened===true?'Queued on your Mac.':result.message,true);if(message===attempt.message&&el("instruction").value===original)el("instruction").value="";}
   }catch(error){if(version!==authVersion)return;attempt.retrying=true;const rejected=!checking&&(error.result?.state==='rejected'||error.status>=400&&error.status<500&&error.result?.state!=='unknown'&&error.status!==429);if(rejected)commandAttempts.delete(target);else commandAttempts.set(target,attempt);deliveryReceipts.remove(attempt.id);if(version===authVersion&&selected===target)el("command-result").textContent=rejected?`${error.message} Your draft is kept. Refresh and send again when ready.`:`${error.message} Your draft is kept. Check ${mode==='queue'?'the queued follow-ups':'the desktop conversation'} before retrying; an unchanged retry uses the same request ID.`;}
-  finally{if(version===authVersion){sendingChats.delete(target);if(selected===target){renderMessages();updateComposer();if(pickup&&!document.hidden)conversationPoll.wake();else await refreshChat(true);}}}
+  finally{
+    if(version===authVersion){
+      sendingChats.delete(target);
+      if(selected===target){
+        renderMessages();updateComposer();
+        if(!document.hidden){
+          // A pre-send read cannot confirm this command. Cancel only reads,
+          // then schedule one immediate check through the existing poller.
+          if(chatRefreshPromise)cancelConversationReads();
+          conversationPoll.wake();
+        }
+      }
+    }
+  }
 });
 el('connect-chat').addEventListener('click',()=>{if(el('chat-actions-dialog').open)el('chat-actions-dialog').close();return connectChat();});
 async function connectChat(){
@@ -1987,7 +2021,7 @@ function goOffline(){
 window.addEventListener('offline',goOffline);
 const pollingEnabled=()=>!document.hidden&&navigator.onLine!==false&&!document.body.classList.contains('signed-out');
 const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?(currentStatus?.renders?.[selected]?5000:15000):inboxView==='working'?2000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
-const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>{
+function conversationDelay(){
   const live=selectedData?.control?.live;
   const recentPickup=selectedData?.waitingForPickup?.some(item=>Date.now()-item.timestamp<15000)||
     selectedData?.pending_instructions?.some(item=>item.answer&&Date.now()-item.timestamp<30000);
@@ -1997,7 +2031,19 @@ const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&
   const lastUpdate=Math.max(newest||0,selectedData?.updated_at||0,(recorded?.started_at||0)*1000);
   if(recorded?.status==='inProgress'&&Date.now()-lastUpdate<120000)return 1000;
   return live?.transport==='shared'?1000:3000;
-},retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
+}
+const conversationPoll=CompanionConversation.poll({
+  enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),
+  read:()=>{
+    const normal=conversationDelay();
+    const busy=normal===750||(normal===1000&&selectedData?.last_recorded_turn?.status==='inProgress');
+    return refreshChat(false,busy&&!sendingChats.has(selected)&&!selectedData?.control?.live?.execution?.approval_count);
+  },
+  delay:()=>{
+    const normal=conversationDelay();
+    const active=normal===750||selectedData?.last_recorded_turn?.status==='inProgress';
+    return CompanionConversation.watchDelay(normal,active&&watchMarker,watchMisses);
+  },retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
 async function initialize(){
   if(starting)return;
   const epoch=workspaceEpoch;

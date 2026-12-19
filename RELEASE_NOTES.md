@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dispatch messages before redrawing the chat, reuse the prepared client for queued photos, and wake active conversation reads on macOS session changes. Run `python3 service.py restart-web` after updating, then refresh the phone.
+
 - After pairing verification, display a recent inbox while the Mac refreshes it. First visits can show a longer text excerpt immediately. The complete transcript and actions still require a live read.
 
 - Open chats with a recent message preview and start drafting while the Mac refreshes. The web service compresses large chat reads for compatible clients and reuses unchanged history pages. Run `python3 service.py restart-web` after updating and refresh the phone.

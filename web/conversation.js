@@ -321,6 +321,12 @@ window.CompanionConversation={
   const age=now-execution?.checked_at;
   return connected&&execution?.status==='working'&&typeof execution.turn_id==='string'&&Boolean(execution.turn_id)&&Number.isFinite(age)&&age>=-1000&&age<=15000;
  },
+ // Give the next read a chance to register before a reply arrives.
+ // Quiet requests wait in the kernel. Back off if tool writes are noisy.
+ watchDelay(normal,marker,misses){
+   if(!marker||normal>1000)return normal;
+   return Math.min(normal,160*2**misses);
+ },
  poll({read,enabled,delay,retryAfter=()=>0,random=Math.random,setTimer=setTimeout,clearTimer=clearTimeout}){
   let stopped=false,paused=false,timer=null,running=false,failures=0,wakePending=false;
   function schedule(ms){clearTimer(timer);if(!stopped&&!paused)timer=setTimer(tick,ms);}

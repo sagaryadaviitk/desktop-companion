@@ -132,7 +132,7 @@ test('finishing a queue edit rebuilds both row presentations even if a poll saw 
 });
 function composerFixture(result){
  const doc=document(),drafts=new Map([['chat-1','My photo message']]),photos=new Map([['chat-1',[{id:'one'},{id:'two'}]]]);doc.getElementById('instruction').value='My photo message';const calls=[];
- const context={el:id=>doc.getElementById(id),selected:'chat-1',selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sendingChats:new Set(),connected:true,csrf:'test',chatRequestVersion:2,CompanionConversation:{pickupAnchor:()=>'',queueKey:()=>'[]'},document:doc,conversationPoll:{wake(){}},photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{(context.paths??=[]).push(path);calls.push(JSON.parse(options.body));return result(context,doc);}};
+ const context={el:id=>doc.getElementById(id),selected:'chat-1',chatRefreshPromise:null,selectedData:{control:{available:true,live:{}},last_recorded_turn:{turn_id:'turn-1'}},sendingChats:new Set(),connected:true,csrf:'test',chatRequestVersion:2,CompanionConversation:{pickupAnchor:()=>'',queueKey:()=>'[]'},document:doc,conversationPoll:{wake(){}},photoUploads:new Map(),photoDrafts:photos,drafts,deliveryMode:'queue',authVersion:0,commandAttempts:new Map(),crypto:{randomUUID:()=> 'composer-identity'},queueUI:{reveal(){}},deliveryReceipts:{begin(){},settle(){},remove(){}},renderMessages(){},jumpLatest(){},updateComposer(){},showCommandResult(){},refreshChat:async()=>{},api:async(path,options)=>{(context.paths??=[]).push(path);calls.push(JSON.parse(options.body));return result(context,doc);}};
  vm.runInNewContext(app.slice(app.indexOf('el("composer").addEventListener("submit"'),app.indexOf("el('connect-chat').addEventListener")),context);
  return {doc,context,calls,drafts,photos,submit:()=>doc.getElementById('composer').emit('submit')};
 }
@@ -380,4 +380,15 @@ test('failed connection preserves the answer, then a waiting agent acknowledges 
  c.api=async(path,opts)=>{assert.equal(JSON.parse(opts.body).answer,'Keep this answer');return {state:'received'};};
  await form().emit('submit');assert.equal(c.selectedData.questions.length,0);
  assert.equal(c.el('questions-dialog').open,false);
+});
+test('dispatch starts before transcript layout and only a stale read is cancelled after acceptance',async()=>{
+ const trace=[];
+ const f=composerFixture(async()=>{trace.push('post');return {state:'sent',client_id:'ok'};});
+ Object.assign(f.context,{deliveryMode:'send',chatRefreshPromise:{waiting:true},
+  cancelConversationReads(){trace.push('cancel read');},conversationPoll:{wake(){trace.push('wake');}},
+  renderMessages(){trace.push('render');}});
+ await f.submit();
+ assert.equal(trace[0],'post');
+ assert.deepEqual(trace.slice(-2),['cancel read','wake']);
+ assert.equal(f.calls.length,1);
 });

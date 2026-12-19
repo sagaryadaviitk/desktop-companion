@@ -702,3 +702,8 @@ test('inbox preview is pairing-bound, display-only and bounded even for long pre
  scope.sessionStorage={getItem(){throw Error('blocked')},setItem(){throw Error('full')}};
  assert.equal(inbox.restore('A').length,0);inbox.save(rows);
 });
+test('event-assisted refresh backs off noisy writes and keeps the idle fallback',()=>{
+ assert.deepEqual([0,1,2,3].map(n=>ui.watchDelay(750,'active',n)),[160,320,640,750]);
+ assert.equal(ui.watchDelay(750,'',0),750);
+ assert.equal(ui.watchDelay(3000,'active',0),3000);
+});

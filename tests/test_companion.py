@@ -541,6 +541,18 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(bridge.send(CHAT,'Next')['queue_item_id'],'queue-123')
         client.call.assert_called_once()
 
+    def test_photo_send_uses_one_prepared_client_without_another_start(self):
+        bridge,calls=self.bridge()
+        client=Mock()
+        self.prepare(bridge,client)
+        client.call.side_effect=lambda method,p:{'queuedSubmission':{'id':'warm-item','input':p['input'],'clientUserMessageId':p['clientUserMessageId']}}
+        with patch('companion.queue_photo_message',side_effect=AssertionError('extra client')):
+            result=bridge.send(CHAT,'Caption',photos=['/fixture/image.jpg'])
+        self.assertEqual(result['queue_item_id'],'warm-item')
+        self.assertEqual(client.call.call_args.args[1]['input'][-1],{'type':'localImage','path':'/fixture/image.jpg'})
+        client.close.assert_called_once()
+        self.assertEqual(len(calls),1)
+
     def test_concurrent_sends_claim_each_prepared_client_only_once(self):
         bridge,calls=self.bridge()
         bridge.photos_supported=True

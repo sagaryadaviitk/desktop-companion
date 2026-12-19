@@ -1,7 +1,11 @@
 """Public conversation messages which have not reached the desktop history index."""
 from collections import deque
+from contextlib import closing
 from datetime import datetime
+import hashlib
 import json
+import select
+import threading
 import os
 import re
 from pathlib import Path
@@ -90,6 +94,47 @@ class SessionTail:
     def __init__(self, home):
         self.home = home
         self.cache = ReadCache(capacity=4)
+        # Reserve the vast majority of request slots for sends and regular reads.
+        self.waiters = threading.BoundedSemaphore(4)
+
+    @staticmethod
+    def _marker(thread_id, info):
+        key = (thread_id, info.st_ino, info.st_size, info.st_mtime_ns)
+        return hashlib.sha256(repr(key).encode()).hexdigest()[:24]
+
+    def wait_for_write(self, location, thread_id, previous):
+        """Optional macOS wake-up hint. Never treat a file event as a message."""
+        if not hasattr(select, 'kqueue') or not location:
+            return None
+        try:
+            path = Path(location).resolve()
+            if path.suffix != '.jsonl' or not any(path.is_relative_to(self.home / folder)
+                                                   for folder in ('sessions', 'archived_sessions')):
+                return None
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            marker = self._marker(thread_id, info)
+            if marker != previous:
+                return marker
+            if not self.waiters.acquire(blocking=False):
+                return None
+            try:
+                with closing(select.kqueue()) as events, os.fdopen(os.open(
+                        path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                    fd = stream.fileno()
+                    event = select.kevent(fd, filter=select.KQ_FILTER_VNODE,
+                                         flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                         fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME)
+                    events.control([event], 0, 0)
+                    # Cover the gap between the prior response and registration.
+                    if self._marker(thread_id, os.fstat(fd)) == previous:
+                        events.control([], 1, 1.05)
+                    return self._marker(thread_id, os.fstat(fd))
+            finally:
+                self.waiters.release()
+        except (OSError, RuntimeError, ValueError, TypeError):
+            return None
 
     def messages(self, location, thread_id, public_text):
         if not isinstance(location, str) or not location:
