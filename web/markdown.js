@@ -113,7 +113,7 @@ window.ChatMarkdown = (() => {
         const chat=/^codex:\/{1,2}threads\/([\w-]{1,100})$/.exec(target);
         if(localImage)url=new URL(localImage,window.location.origin);
         else if(chat)url=new URL('/?chat='+chat[1],window.location.origin);
-        else if(/^\/api\/media\/[a-z0-9-]{1,80}\/(video|poster|download|captions)$/.test(target)||/^\/media\?item=[a-z0-9-]{1,80}$/.test(target))url=new URL(target,window.location.origin);
+        else if(/^\/api\/media\/[a-z0-9][a-z0-9-]{0,79}\/(video|poster|download|captions)(?:\?v=[a-f0-9]{64})?$/.test(target)||/^\/media\/?\?item=[a-z0-9][a-z0-9-]{0,79}$/.test(target))url=new URL(target,window.location.origin);
         else try {url = asset?new URL(asset.url,window.location.origin):new URL(target);} catch (_) {}
         if (!asset&&url&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&!['127.0.0.1','localhost','[::1]'].includes(new URL(window.location.origin).hostname)){
           result=node('span',label+' (Mac preview)');parent.append(result);cursor=match.index+token.length;continue;
@@ -126,9 +126,18 @@ window.ChatMarkdown = (() => {
           result.setAttribute('aria-haspopup','dialog');
           if(asset?.name)result.setAttribute('data-filename',asset.name);
         }
-        if(!asset&&/^\/api\/media\/[a-z0-9-]{1,80}\/video$/.test(target)){
-          result.setAttribute('data-preview','video');
-          result.setAttribute('aria-haspopup','dialog');
+        if(!asset&&url?.origin===window.location.origin&&!url.username&&!url.password&&!url.hash){
+          const path=url.pathname+url.search;
+          const exact=target===path||target===url.origin+path;
+          const clip=exact&&/^\/media\/?\?item=([a-z0-9][a-z0-9-]{0,79})$/.exec(path);
+          if(clip){
+            result.setAttribute('data-preview','clip');
+            result.setAttribute('data-clip',clip[1]);
+            result.setAttribute('aria-haspopup','dialog');
+          }else if(exact&&/^\/api\/media\/[a-z0-9][a-z0-9-]{0,79}\/video(?:\?v=[a-f0-9]{64})?$/.test(path)){
+            result.setAttribute('data-preview','video');
+            result.setAttribute('aria-haspopup','dialog');
+          }
         }
         inline(result, label, depth + 1,responses);
         if(asset?.cloud)result.append(document.createTextNode(' · Load from cloud'));

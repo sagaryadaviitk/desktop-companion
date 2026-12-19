@@ -99,6 +99,62 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(chats[0]['last_activity_at'],14000)
         self.assertEqual(chats[1]['last_activity_at'],13000)
 
+    def test_page_is_prefix_of_final_order_even_when_queue_or_tools_overtake_desktop_recency(self):
+        with closing(sqlite3.connect(self.history.state)) as db,db:
+            for tag in ('tool','queued','newer','newest'):
+                db.execute("INSERT INTO threads SELECT ?,name,title,cwd,updated_at,updated_at_ms,is_pinned,archived,agent_path,?,project_id,model,git_branch FROM threads WHERE id=?",
+                           (tag,10000 if tag.startswith('new') else 100,CHAT))
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("INSERT INTO thread_items VALUES ('tool','tool','commandExecution','{}',1000,2000,15000,1)")
+        with closing(sqlite3.connect(self.root/'queue_1.sqlite')) as db,db:
+            db.execute('CREATE TABLE queued_items(thread_id TEXT, created_at_ms INTEGER)')
+            db.execute("INSERT INTO queued_items VALUES ('queued',16000)")
+        with patch.object(self.history,'message_summaries',wraps=self.history.message_summaries) as preview:
+            page=self.history.list_threads(limit=2)
+            self.assertEqual([r['id'] for r in page],['queued','tool'])
+            self.assertEqual(preview.call_count,2)
+        self.assertEqual(page,self.history.list_threads()[:2])
+
+    def test_indexed_recency_tracks_completed_old_tools_while_preserving_latest_chat(self):
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.executescript("""
+                ALTER TABLE thread_items ADD COLUMN updated_at_ordinal INTEGER DEFAULT 0;
+                CREATE INDEX idx_thread_items_updated_page ON thread_items(thread_id,updated_at_ordinal);
+                CREATE UNIQUE INDEX idx_thread_items_page ON thread_items(thread_id,rollout_ordinal);
+                UPDATE thread_items SET updated_at_ordinal=rollout_ordinal;
+                UPDATE thread_items SET created_at_ms=9000 WHERE item_id='4';
+            """)
+            db.executemany('INSERT INTO thread_items VALUES (?,?,?,?,?,?,?,?,?)',
+                [(CHAT,str(i),'reasoning','{}',99999,None,None,i,i) for i in range(5,24)])
+        first=self.history.list_threads(limit=1)[0]
+        self.assertEqual(first['last_activity_at'],9000)
+        self.assertNotIn('rollout_ordinal',first['last_recorded_turn'])
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_items SET completed_at_ms=12000,updated_at_ordinal=24 WHERE item_id='3'")
+            db.execute("UPDATE thread_items SET item_json=?,updated_at_ordinal=25 WHERE item_id='4'",(json.dumps({'text':'Revised'}),))
+        latest=self.history.list_threads()[0]
+        self.assertEqual(latest['last_activity_at'],12000)
+        self.assertEqual(latest['preview'],'Revised')
+        self.assertNotEqual(first['message_revision'],latest['message_revision'])
+        self.assertEqual(self.history.current_message_revision(CHAT),latest['message_revision'])
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute('UPDATE thread_items SET updated_at_ordinal=0')
+            db.execute("UPDATE thread_items SET completed_at_ms=16000 WHERE item_id='3'")
+        self.assertEqual(self.history.list_threads()[0]['last_activity_at'],16000)
+        for identifier in ['missing','../../unsafe',None]:
+            with self.assertRaises(KeyError):self.history.current_message_revision(identifier)
+
+    def test_preview_and_receipt_keep_different_user_and_assistant_revisions(self):
+        prior=self.history.current_message_revision(CHAT)
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute('INSERT INTO thread_items VALUES (?,?,?,?,?,?,?,?)',
+                (CHAT,'5','userMessage',json.dumps({'content':[{'type':'text','text':'Next'}]}),13999,None,None,5))
+        latest=self.history.list_threads()[0]
+        self.assertEqual(latest['preview'],'Next')
+        self.assertEqual(latest['preview_role'],'user')
+        self.assertEqual(latest['message_revision'],prior)
+        self.assertEqual(self.history.current_message_revision(CHAT),prior)
+
     def test_reading_does_not_change_source_databases(self):
         paths=[self.root/"state_5.sqlite",self.root/"thread_history_1.sqlite"]
         before=[hashlib.sha256(p.read_bytes()).hexdigest() for p in paths]
@@ -700,7 +756,7 @@ class HttpTests(unittest.TestCase):
         payload={'thread_id':CHAT,'revision':thread['message_revision'],'operation':'read'}
         self.assertEqual(self.request('/api/read-state','POST',body=json.dumps(payload))[0],403)
         headers={'X-Companion-CSRF':self.server.csrf}
-        with patch.object(self.server.inbox,'mark') as mark:
+        with patch.object(self.server.inbox,'mark') as mark,patch.object(self.server.history,'read_thread',side_effect=AssertionError('read receipt must not load transcripts')):
             stale={**payload,'revision':'older-revision'}
             self.assertEqual(self.request('/api/read-state','POST',headers=headers,body=json.dumps(stale))[0],409)
             mark.assert_not_called()
@@ -717,15 +773,89 @@ class HttpTests(unittest.TestCase):
         self.server.inbox.mark(CHAT,'new-revision')
         self.assertEqual(self.request('/api/chats',headers={'If-None-Match':'"'+revision+'"'})[0],200)
 
+    def test_phone_page_revalidates_receipts_and_all_sources_without_reloading_history(self):
+        path='/api/chats?limit=40'
+        self.server.inbox.mark(CHAT,self.server.history.current_message_revision(CHAT))
+        self.request(path)
+        _,headers,_=self.request(path)
+        validator={'If-None-Match':headers['ETag']}
+        with patch.object(self.server.history,'list_threads',side_effect=AssertionError('repeated scan')):
+            status,_,body=self.request(path,headers=validator)
+            self.assertEqual((status,body),(304,b''))
+        self.server.inbox.mark(CHAT,'different',True)
+        try:
+            status,_,body=self.request(path,headers=validator)
+            self.assertEqual(status,200)
+            self.assertTrue(json.loads(body)['chats'][0]['unread'])
+            with closing(sqlite3.connect(self.server.history.state)) as db,db:
+                db.execute("UPDATE threads SET name='Renamed' WHERE id=?",(CHAT,))
+            self.assertEqual(json.loads(self.request(path)[2])['chats'][0]['title'],'Renamed')
+        finally:
+            self.server.inbox.mark(CHAT,self.server.history.current_message_revision(CHAT))
+            with closing(sqlite3.connect(self.server.history.state)) as db,db:
+                db.execute("UPDATE threads SET name='My existing chat' WHERE id=?",(CHAT,))
+
+    def test_slow_status_observations_are_shared_and_do_not_block_other_chats(self):
+        release=threading.Event()
+        def observe(ident):
+            if ident=='slow':
+                release.wait(4)
+            if ident=='missing':
+                raise OSError('owner gone')
+            return {'status':'working','checked_at':42}
+        runtime=SimpleNamespace(execution_state=Mock(side_effect=observe))
+        self.server.reads.clear()
+        with patch.object(self.server,'runtime',runtime),patch.object(self.server.history,'active_candidates',return_value=['slow','fast','missing']):
+            try:
+                snapshot=self.server.execution_snapshot(timeout=.25)
+                self.assertEqual(snapshot,{'fast':{'status':'working','checked_at':42}})
+                self.assertEqual(self.server.execution_snapshot(timeout=.03),snapshot)
+                self.assertEqual([call.args for call in runtime.execution_state.call_args_list].count(('slow',)),1)
+                self.assertEqual(self.request('/api/chats?limit=40')[0],200)
+                release.set()
+                self.assertIn('slow',self.server.execution_snapshot())
+            finally:
+                release.set()
+                self.server.reads.clear()
+
+    def test_late_owner_can_report_attention_without_authorizing_stale_actions(self):
+        now=[0]
+        from read_cache import ReadCache
+        cache=ReadCache(clock=lambda:now[0])
+        release=threading.Event()
+        previous={'status':'working','turn_id':'old','checked_at':42,'approval_count':1,
+                  'approvals':[{'id':'expired'}],'async_question_ids':[]}
+        def observe(_):
+            release.wait(3)
+            return {'status':'idle','checked_at':50}
+        with patch.object(self.server,'runtime',SimpleNamespace(execution_state=observe)), \
+             patch.object(self.server,'reads',cache), \
+             patch.object(self.server.history,'active_candidates',return_value=['slow']):
+            try:
+                cache.get(('execution','slow'),lambda:previous,.75)
+                now[0]=5
+                self.assertEqual(self.server.execution_snapshot(timeout=.01),
+                    {'slow':{'status':'unknown','turn_id':None,'checked_at':42,'approval_count':1}})
+                now[0]=21
+                self.assertEqual(self.server.execution_snapshot(timeout=.01),{})
+                cache.clear()
+                self.assertIsNone(cache.last_completed(('execution','slow'),max_age=60))
+                release.set()
+                self.assertEqual(self.server.execution_snapshot(),{'slow':{'status':'idle','checked_at':50}})
+            finally:
+                release.set()
+
     def test_html_and_status_have_consistent_build_and_versioned_assets(self):
         from companion import web_build
         build=web_build();html=self.request('/')[2].decode()
         self.assertNotIn('__BUILD__',html);self.assertIn('/app.js?v='+build,html)
         for path in re.findall(r'(?:src|href)="(/[^"?]+)\?v='+build+'"',html):
             status,headers,body=self.request(path+'?v='+build)
-            self.assertEqual(status,200,path);self.assertTrue(body,path);self.assertEqual(headers['Cache-Control'],'no-store')
+            self.assertEqual(status,200,path);self.assertTrue(body,path);self.assertEqual(headers['Cache-Control'],'private, max-age=86400, immutable')
             self.assertIn('text/css' if path.endswith('.css') else 'text/javascript',headers['Content-Type'])
         self.assertEqual(json.loads(self.request('/api/status')[2])['build'],build)
+        for path in ['/','/media','/app.js','/app.js?v=old','/style.css?v='+build+'&probe=1','/api/chats?v='+build,'/api/status','/api/auth/status']:
+            self.assertEqual(self.request(path)[1]['Cache-Control'],'no-store',path)
 
     def test_connect_chat_opens_only_an_existing_chat_with_csrf_and_no_inference(self):
         opener=SimpleNamespace(opener=lambda _:None)

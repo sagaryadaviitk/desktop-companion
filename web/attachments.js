@@ -91,11 +91,26 @@ window.CompanionViewer=(()=>{
     return [...items.values()];
   }
 
-  function install(){
+  // Old review URLs may name a single clip. Never list or preload other clips.
+  function clip(id,info){
+    if(!/^[a-z0-9][a-z0-9-]{0,79}$/.test(id)||info?.id!==id)return null;
+    const asset=role=>{
+      const url=info[role+'_url'],prefix='/api/media/'+id+'/'+role+'?v=';
+      return typeof url==='string'&&url.startsWith(prefix)&&/^[a-f0-9]{64}$/.test(url.slice(prefix.length))?url:null;
+    };
+    const url=asset('video');
+    if(!url||!['video/mp4','video/webm'].includes(info.mime))return null;
+    return {kind:'video',url,download:url.replace('/video?','/download?'),poster:asset('poster'),
+      captions:asset('captions'),name:typeof info.title==='string'&&info.title||'Video',
+      filename:id+(info.mime==='video/webm'?'.webm':'.mp4')};
+  }
+
+  function install({api}={}){
     const get=id=>document.getElementById('viewer-'+id);
     const dialog=document.getElementById('viewer'),stage=get('stage'),save=get('save');
     let items=[],index=0,source=null,media=null,scale=1,origin='',pushed=false;
-    let loadingTimer,gesture=null;
+    let loadingTimer,gesture=null,request=0;
+    const captions=get('captions');
     const levels=[1,1.5,2,3,4,6,8];
 
     function layout(next=scale,x=stage.clientWidth/2,y=stage.clientHeight/2){
@@ -115,6 +130,9 @@ window.CompanionViewer=(()=>{
 
     function release(){
       clearTimeout(loadingTimer);
+      request++;
+      captions.hidden=true;
+      captions.removeAttribute('href');
       gesture=null;
       if(media){
         if(media.pause)media.pause();
@@ -126,11 +144,12 @@ window.CompanionViewer=(()=>{
       save.removeAttribute('href');
     }
 
-    function show(position){
+    async function show(position){
       if(position<0||position>=items.length)return;
       release();
       index=position;
-      const item=items[index],image=item.kind==='image'||item.kind==='remote';
+      let item=items[index];
+      const image=item.kind==='image'||item.kind==='remote';
       get('name').textContent=item.name;
       get('index').textContent=items.length>1?(index+1)+' of '+items.length:'';
       get('nav').hidden=items.length<2;
@@ -140,8 +159,25 @@ window.CompanionViewer=(()=>{
       get('retry').hidden=true;
       get('status').textContent='Loading…';
       get('feedback').hidden=false;
+      save.hidden=true;
+      if(item.clip){
+        const version=request;
+        try{
+          const info=await api('/api/media/'+item.clip+'/info');
+          if(version!==request)return;
+          item=clip(item.clip,info);
+          if(!item)throw new Error('This video is unavailable.');
+          get('name').textContent=item.name;
+        }catch(error){
+          if(version===request){
+            get('status').textContent=error.message||'Could not load this video.';
+            get('retry').hidden=false;
+          }
+          return;
+        }
+      }
       save.hidden=item.kind==='remote';
-      if(!save.hidden){save.href=item.url;save.download=item.filename;}
+      if(!save.hidden){save.href=item.download||item.url;save.download=item.filename;}
       scale=1;
       const node=document.createElement(image?'img':item.kind);
       media=node;
@@ -154,6 +190,13 @@ window.CompanionViewer=(()=>{
         node.playsInline=true;
         node.preload='metadata';
         node.setAttribute('aria-label',item.name);
+        if(item.poster)node.poster=item.poster;
+        if(item.captions){
+          const track=document.createElement('track');
+          track.kind='captions';track.label='English';track.srclang='en';track.src=item.captions;track.default=true;
+          node.append(track);
+          captions.href=item.captions;captions.download=items[index].clip+'.vtt';captions.hidden=false;
+        }
       }
       node.referrerPolicy='no-referrer';
       const ready=()=>{
@@ -203,25 +246,36 @@ window.CompanionViewer=(()=>{
       origin='';
       return same;
     }
-    document.addEventListener('click',event=>{
-      if(event.defaultPrevented||event.button>0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||dialog.open)return;
-      const trigger=event.target.closest('[data-preview]');
-      if(!trigger||!dialog.showModal)return;
-      const group=gallery(trigger);
-      if(!group.length)return;
-      event.preventDefault();
+    function open(group,position,trigger){
       for(const player of document.querySelectorAll('#messages audio,#messages video')){
         if(!player.paused)player.pause();
       }
       source=trigger;
       items=group;
       dialog.showModal();
-      show(items.findIndex(item=>item.url===entry(trigger).url));
+      show(position);
       origin=location.href;
       try{
         if(!history.state?.companionPreview)history.pushState({...history.state,companionPreview:true},'');
         pushed=true;
       }catch(_){pushed=false;origin='';}
+    }
+    function openVideo(id,trigger=null){
+      if(!dialog.open&&typeof id==='string'&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(id)){
+        open([{kind:'video',name:'Video',clip:id}],0,trigger);
+      }
+    }
+    document.addEventListener('click',event=>{
+      if(event.defaultPrevented||event.button>0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||dialog.open)return;
+      const trigger=event.target.closest('[data-preview]');
+      if(!trigger||!dialog.showModal)return;
+      if(trigger.dataset.preview==='clip'&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(trigger.dataset.clip||'')){
+        event.preventDefault();openVideo(trigger.dataset.clip,trigger);return;
+      }
+      const group=gallery(trigger);
+      if(!group.length)return;
+      event.preventDefault();
+      open(group,group.findIndex(item=>item.url===entry(trigger).url),trigger);
     });
     get('close').onclick=()=>dismiss();
     dialog.addEventListener('cancel',event=>{event.preventDefault();dismiss();});
@@ -269,7 +323,7 @@ window.CompanionViewer=(()=>{
     for(const type of ['touchend','touchcancel'])stage.addEventListener(type,()=>{gesture=null;});
     if(window.ResizeObserver)new ResizeObserver(()=>layout()).observe(stage);
     else window.addEventListener('resize',()=>layout());
-    return {handleBack,reset:()=>dismiss(false)};
+    return {handleBack,openVideo,reset:()=>dismiss(false)};
   }
-  return {install,thumbnail,gallery};
+  return {install,thumbnail,gallery,clip};
 })();

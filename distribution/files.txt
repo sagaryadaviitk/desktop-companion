@@ -101,9 +101,6 @@ web/attachments.js
 web/conversation.js
 web/index.html
 web/markdown.js
-web/media.css
-web/media.html
-web/media.js
 web/new_chat.js
 web/queue.js
 web/refresh.js

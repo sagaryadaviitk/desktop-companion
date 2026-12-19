@@ -1,4 +1,5 @@
 from contextlib import closing
+from unittest.mock import patch
 import hashlib
 import json
 from pathlib import Path
@@ -19,6 +20,22 @@ class InboxTests(unittest.TestCase):
     def tearDown(self):self.temp.cleanup()
     def chat(self,revision='a',native=None,identifier='chat'):
         return {'id':identifier,'message_revision':revision,'desktop_unread':native}
+
+    def test_history_timings_are_bounded_anonymous_and_expire(self):
+        now=[0]
+        with patch('inbox.time.monotonic',side_effect=lambda:now[0]):
+            self.assertEqual(self.inbox.recent_reads(),{})
+            for i in range(24):
+                with self.inbox.measure_read():now[0]+=.01
+            with self.assertRaises(ValueError):
+                with self.inbox.measure_read():
+                    now[0]+=.3
+                    raise ValueError('private error')
+            with self.inbox.measure_read():now[0]+=.025
+            self.assertEqual(self.inbox.recent_reads(),{'last_ms':25,'max_ms':300,'count':20,'failed':1})
+            self.assertEqual(Inbox(self.inbox.path).recent_reads(),{})
+            now[0]+=601
+            self.assertEqual(self.inbox.recent_reads(),{})
 
     def test_initial_history_is_not_all_marked_unread_but_native_unread_is_preserved(self):
         values=self.inbox.decorate([self.chat(identifier='old'),self.chat(native=True,identifier='unread')])

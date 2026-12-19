@@ -1,7 +1,8 @@
 """Companion-owned read receipts; the desktop databases remain read-only."""
 
 from pathlib import Path
-from contextlib import closing
+from collections import deque
+from contextlib import closing, contextmanager
 import sqlite3
 import threading
 import time
@@ -12,10 +13,35 @@ class Inbox:
         self.path = Path(path)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        # Both listeners share this object. Keep timings separate from the
+        # receipt lock so a slow catalog never stalls the health check.
+        self._timing_lock = threading.Lock()
+        self._timings = deque(maxlen=20)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY,seen TEXT,forced INTEGER NOT NULL DEFAULT 0)")
             db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY,value TEXT)")
         self.path.chmod(0o600)
+
+    @contextmanager
+    def measure_read(self):
+        start=time.monotonic()
+        ok=False
+        try:
+            yield
+            ok=True
+        finally:
+            end=time.monotonic()
+            with self._timing_lock:
+                self._timings.append((end,round((end-start)*1000),ok))
+
+    def recent_reads(self):
+        cutoff=time.monotonic()-600
+        with self._timing_lock:
+            samples=[row for row in self._timings if row[0]>=cutoff]
+        if not samples:
+            return {}
+        return {'count':len(samples),'last_ms':samples[-1][1],'max_ms':max(row[1] for row in samples),
+                'failed':sum(not row[2] for row in samples)}
 
     def decorate(self, chats):
         with self.lock, closing(sqlite3.connect(self.path)) as db, db:
@@ -36,7 +62,8 @@ class Inbox:
                     db.execute("UPDATE receipts SET seen=? WHERE id=?", (revision, chat["id"]))
                     row = (revision, 0)
                 chat["unread"] = bool(row[1] or revision and revision != row[0])
-            db.execute("INSERT OR IGNORE INTO metadata VALUES ('initialized','1')")
+            if first:
+                db.execute("INSERT OR IGNORE INTO metadata VALUES ('initialized','1')")
         return chats
 
     def mark(self, thread_id, revision, unread=False):

@@ -292,6 +292,36 @@ class GatewayTests(unittest.TestCase):
             self.request('/api/queue/recovery/dismiss','POST',{},cookie=cookie,headers={'X-Companion-CSRF':csrf})
             self.request('/api/control/status',local=True);self.assertEqual(read.call_count,3)
 
+    def test_two_paired_browsers_have_consistent_receipts_and_cached_pages_require_session(self):
+        one,_=self.pair()
+        two,_=self.pair()
+        path='/api/chats?limit=40'
+        a=json.loads(self.request(path,cookie=one)[2])['chats'][0]
+        before=self.request(path,cookie=two)
+        self.assertEqual(before[0],200)
+        def mark(cookie,operation,revision):
+            csrf=json.loads(self.request('/api/auth/status',cookie=cookie)[2])['csrf']
+            return self.request('/api/read-state','POST',{'operation':operation,'thread_id':CHAT,'revision':revision},
+                                cookie=cookie,headers={'X-Companion-CSRF':csrf})[0]
+        try:
+            self.assertEqual(mark(one,'unread',a['message_revision']),200)
+            status,headers,response=self.request(path,cookie=two)
+            self.assertEqual(status,200)
+            self.assertTrue(json.loads(response)['chats'][0]['unread'])
+            self.assertEqual(mark(two,'read','outdated'),409)
+            self.assertEqual(mark(two,'read',a['message_revision']),200)
+            conditional={'If-None-Match':headers['ETag']}
+            self.assertEqual(self.request(path,headers=conditional)[0],401)
+            status,headers,response=self.request(path,cookie=one,headers=conditional)
+            self.assertEqual(status,200)
+            self.assertFalse(json.loads(response)['chats'][0]['unread'])
+            self.assertEqual(headers['Cache-Control'],'no-store')
+            metrics=json.loads(self.request('/api/ready',cookie=one)[2])['inbox_reads']
+            self.assertEqual(set(metrics),{'count','last_ms','max_ms','failed'})
+            self.assertGreaterEqual(metrics['count'],4)
+        finally:
+            self.remote.inbox.mark(CHAT,a['message_revision'],a['unread'])
+
     def test_readiness_does_not_wait_for_catalog_or_execution(self):
         with patch.object(self.history,'active_candidates',side_effect=AssertionError('expensive read')):
             self.assertEqual(self.request('/api/ready',local=True)[0],200)

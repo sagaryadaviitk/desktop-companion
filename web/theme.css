@@ -560,6 +560,7 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
 #viewer #viewer-fit {font-size:14px;font-weight:600;color:var(--accent)}
 #viewer #viewer-prev,#viewer #viewer-next {font-size:30px;padding-bottom:4px}
 #viewer #viewer-save {background:var(--raised);margin-left:auto}
+#viewer #viewer-captions {font-size:14px;font-weight:600;color:var(--accent)}
 #viewer #viewer-zoom {margin:0}
 #viewer #viewer-nav:not([hidden])~#viewer-save {margin-left:0}
 #viewer button:focus-visible,#viewer a:focus-visible {outline-offset:-3px}

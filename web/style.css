@@ -214,6 +214,9 @@ textarea {resize:none;min-height:52px;max-height:160px;font-size:16px;line-heigh
 .message-text table {font-size:12px}
 .booting .startup-screen {display:flex}
 .startup-screen {display:none;flex:1;overflow:auto;align-items:center;justify-content:center;padding:24px;text-align:left}
+.startup-reload {display:inline-flex;align-items:center;min-height:44px;visibility:hidden;animation:startup-delay 0s 10s forwards}
+#startup-retry:not([hidden])+.startup-reload {display:none}
+@keyframes startup-delay {to {visibility:visible}}
 .startup-screen .brand-mark {margin-bottom:22px}
 .startup-screen h1 {font-size:24px;line-height:1.3;margin:0 0 14px}
 .signed-out .auth-screen {min-height:0;height:100%;overflow:auto;align-items:safe center;padding:max(22px,env(safe-area-inset-top)) max(22px,env(safe-area-inset-right)) max(22px,env(safe-area-inset-bottom)) max(22px,env(safe-area-inset-left))}

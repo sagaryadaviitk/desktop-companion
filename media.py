@@ -11,6 +11,7 @@ import re
 import stat
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -89,16 +90,35 @@ def staged_snapshot(source, directory):
 class MediaStore:
     def __init__(self, root):
         self.root = Path(root)
+        self._index_lock = threading.Lock()
+        self._signature = self._index = None
 
     def _records(self):
+        # Open only for an explicit clip or publishing request. Repeated range
+        # requests need one parsed index per file version, with no watcher.
+        if self.root.is_symlink():
+            raise ValueError('Media index unavailable')
         path = self.root / 'index.json'
-        if not path.exists(): return {}
-        if self.root.is_symlink() or path.is_symlink() or path.stat().st_size > 1_000_000:
-            raise ValueError('Media index unavailable')
-        data = json.loads(path.read_text())
-        if not isinstance(data, dict) or data.get('schema') != 1 or not isinstance(data.get('items'), dict):
-            raise ValueError('Media index unavailable')
-        return data['items']
+        with self._index_lock:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return {}
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1_000_000:
+                raise ValueError('Media index unavailable')
+            version = (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+            if self._signature != version:
+                with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as src:
+                    if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+                        raise ValueError('Media index unavailable')
+                    raw=src.read(1_000_001)
+                if len(raw)>1_000_000:
+                    raise ValueError('Media index unavailable')
+                data=json.loads(raw)
+                if not isinstance(data,dict) or data.get('schema')!=1 or not isinstance(data.get('items'),dict):
+                    raise ValueError('Media index unavailable')
+                self._signature,self._index=version,data['items']
+            return self._index
 
     @staticmethod
     def _asset(record, role):
@@ -110,21 +130,29 @@ class MediaStore:
             raise FileNotFoundError('Media unavailable')
         return asset
 
+    def _describe(self,identifier,record):
+        if not ITEM_ID.fullmatch(identifier) or not isinstance(record,dict):
+            raise FileNotFoundError('Media unavailable')
+        video=self._asset(record,'video')
+        item={key:record.get(key) for key in ('title','description','version','duration_seconds')}
+        item.update(id=identifier,mime=video['mime'],bytes=video['bytes'])
+        for role in ('video','poster','captions'):
+            try:asset=self._asset(record,role)
+            except FileNotFoundError:continue
+            item[role+'_url']=f"/api/media/{identifier}/{role}?v={asset['name'].split('.')[0]}"
+        item['download_url']=item['video_url'].replace('/video?', '/download?')
+        return item
+
+    def describe(self,identifier):
+        return self._describe(identifier,self._records().get(identifier))
+
     def catalog(self):
-        items = []
-        for identifier, record in self._records().items():
-            if not ITEM_ID.fullmatch(identifier) or not isinstance(record, dict): continue
-            try: video = self._asset(record, 'video')
-            except FileNotFoundError: continue
-            item = {key: record.get(key) for key in ('title', 'description', 'version', 'duration_seconds')}
-            item.update(id=identifier, mime=video['mime'], bytes=video['bytes'])
-            for role in ('video', 'poster', 'captions'):
-                try: asset = self._asset(record, role)
-                except FileNotFoundError: continue
-                item[role + '_url'] = f"/api/media/{identifier}/{role}?v={asset['name'].split('.')[0]}"
-            item['download_url'] = item['video_url'].replace('/video?', '/download?')
-            items.append(item)
-        return sorted(items, key=lambda item: item['id'])
+        """Compatibility for local publishing scripts. Never served over HTTP."""
+        items=[]
+        for key,record in self._records().items():
+            try:items.append(self._describe(key,record))
+            except FileNotFoundError:continue
+        return sorted(items,key=lambda item:item['id'])
 
     @contextmanager
     def open_asset(self, identifier, role, version=None):
@@ -153,10 +181,7 @@ class MediaStore:
                              duration_seconds, poster, captions)
 
     def publish_image(self, source, identifier, title):
-        """Explicit image snapshot for chat, using the existing authenticated poster route.
-
-        Image-only records do not appear as videos in the review library.
-        """
+        """Share one image in chat using the authenticated poster route."""
         if source is None:
             raise ValueError('An image source is required')
         return self._publish(None, identifier, title, poster=source, image_only=True)
@@ -174,7 +199,7 @@ class MediaStore:
         with lock.open('a') as guard:
             os.chmod(lock, 0o600)
             fcntl.flock(guard, fcntl.LOCK_EX)
-            records = self._records()
+            records = self._records().copy()
             if image_only and 'video' in records.get(identifier, {}).get('assets', {}):
                 raise ValueError('An image cannot replace an existing video item')
             directory = self.root / identifier
@@ -231,7 +256,7 @@ class MediaStore:
             return {'id': identifier, 'title': title.strip(),
                     'image_url': f"/api/media/{identifier}/poster?v={asset['name'].split('.')[0]}",
                     'bytes': asset['bytes']}
-        return next(item for item in self.catalog() if item['id'] == identifier)
+        return self._describe(identifier,records[identifier])
 
 
 def main():
@@ -244,7 +269,7 @@ def main():
     parser.add_argument('--duration', type=float)
     parser.add_argument('--poster', type=Path)
     parser.add_argument('--captions', type=Path)
-    parser.add_argument('--image-only', action='store_true', help='Share only a JPEG/PNG in chat, outside the video library.')
+    parser.add_argument('--image-only', action='store_true', help='Share a JPEG or PNG directly in chat.')
     args = parser.parse_args()
     store = MediaStore(Path(__file__).resolve().parent / '.state' / 'media')
     if args.image_only:

@@ -78,3 +78,17 @@ test('inline, linked and cloud images opt into the viewer while documents keep t
   assert.equal(walk(fixture('[Open]('+target+')')).find(n=>n.tag==='a')['data-preview'],undefined);
  }
 });
+
+test('review links open in chat on demand and never embed foreign or malformed clips',()=>{
+ for(const target of ['/media?item=clip-v2','https://phone.example/media?item=clip-v2']){
+  const tree=fixture('[Review]('+target+')'),link=walk(tree).find(n=>n.tag==='a');
+  assert.equal(link['data-preview'],'clip');assert.equal(link['data-clip'],'clip-v2');
+  assert.equal(walk(tree).find(n=>n.tag==='video'),undefined);
+ }
+ for(const target of ['https://other.example/media?item=clip-v2','https://phone.example/media?item=clip-v2&x=1',
+   'https://name:pw@phone.example/media?item=clip-v2','/media?item=../file','/media?item=CAPS','/media?item=a%2Fb','/media?item=a#q']){
+  assert.equal(walk(fixture('[Watch]('+target+')')).find(n=>n['data-preview']==='clip'),undefined);
+ }
+ const direct='/api/media/clip-v2/video?v='+hash;
+ assert.equal(walk(fixture('[Watch]('+direct+')')).find(n=>n.tag==='a')['data-preview'],'video');
+});

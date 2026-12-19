@@ -1,12 +1,12 @@
 "use strict";
 let readRetryAt=0;
 const el = id => document.getElementById(id);
-let chats = [], selected = null, selectedData = null, csrf = "", refreshing = false, lastSignature = "", currentStatus=null, pairingTimer=null;
+let chats = [], selected = null, selectedData = null, csrf = "", lastSignature = "", currentStatus=null, pairingTimer=null;
 let earlierResponses=new Map();
 let messageMap = new Map(), nextBefore = null, loadedEarlier = false, loadingEarlier = false;
 const drafts=CompanionConversation.draftMap('text'),newChatDrafts=CompanionConversation.draftMap('new-chat');
 let projects=[], projectTones=new Map(), projectSignature="", panelSignature="", activeView="conversation", initialSelectionPending=true, conversationNeedsScroll=true;
-let chatSignature="",pendingSignature="",selectionVersion=0,authVersion=0,connected=false,starting=false;
+let pendingSignature="",selectionVersion=0,authVersion=0,connected=false,starting=false;
 const sendingChats=new Set();
 const commandAttempts=CompanionConversation.draftMap('attempts');
 const messageSignatures=new WeakMap();
@@ -15,7 +15,11 @@ let archiveRequest=null,archiving=false,closeArchiveRow=null;
 const readAcknowledgements=new Map(),modelAttempts=CompanionConversation.draftMap('model-attempts');
 const readRequests=new Set();
 let displayedRevision=null,readFrame=0,refreshPromise=null,chatRequestVersion=0;
-let catalogRevision='',conversationRevision='',chatRefreshPromise=null,catalogLimit=40;
+const catalogPageSize=40;
+let catalogRevision='',conversationRevision='',chatRefreshPromise=null,catalogLimit=catalogPageSize;
+let recentLimit=catalogPageSize,shownCount=catalogPageSize,catalogMore=false;
+let workspaceEpoch=0,catalogEpoch=0,statusPromise=null,catalogError='',statusError='';
+let lastStatusCheck=0;
 const deliveryReceipts=CompanionConversation.receipts();
 let conversationScroll=null,approvalUI=null,photoStorageBusy=false;
 const loadedBuild=document.querySelector('meta[name=companion-build]').content;
@@ -42,7 +46,7 @@ phoneLayout.addEventListener('change',()=>{if(document.body.classList.contains('
 if(new URLSearchParams(location.search).get("embedded")==="1")document.body.classList.add("embedded");
 const shortTime=value=>CompanionConversation.messageTime(value,'minute');
 
-const refreshReads=new Set(),retryUsed=new Set(),conversationReads=new Set();
+const refreshReads=new Set(),retryUsed=new Set(),conversationReads=new Set(),catalogReads=new Set();
 function cancelConversationReads(){
   // Leave workspace reads and all command acknowledgements alone.
   chatRequestVersion++;
@@ -55,6 +59,7 @@ async function api(path, options = {}) {
   const endpoint=path.split('?')[0];
   const refresh=reading&&['/api/status','/api/auth/status','/api/chats','/api/chat'].includes(endpoint);
   if(refresh)refreshReads.add(controller);
+  if(reading&&endpoint==='/api/chats')catalogReads.add(controller);
   if(reading&&endpoint==='/api/chat'&&!/[?&]before=/.test(path))conversationReads.add(controller);
   try{
     const request=()=>fetch(path,{cache:"no-store",...options,headers:{...options.headers,'X-Companion-UI':loadedBuild},signal:controller.signal});
@@ -96,7 +101,7 @@ async function api(path, options = {}) {
     if(error.name==="AbortError")throw new Error(navigator.onLine===false?"Your browser is offline.":"The connection timed out. Check your connection and try again.");
     if(error instanceof TypeError)throw new Error("Your Mac could not be reached. Check your connection and try again.");
     throw error;
-  }finally{clearTimeout(timer);refreshReads.delete(controller);conversationReads.delete(controller);}
+  }finally{clearTimeout(timer);refreshReads.delete(controller);conversationReads.delete(controller);catalogReads.delete(controller);}
 }
 
 function lockScreen(){
@@ -105,10 +110,12 @@ function lockScreen(){
   retryUsed.clear();chatWarning=null;
   renderResponses([]);
   followDesktopSelection=false;connectingChat=false;
-  earlierResponses.clear();authVersion++;selectionVersion++;sendingChats.clear();deliveryReceipts.reset();chatRefreshPromise=null;connected=false;currentStatus=null;chatSignature="";pendingSignature="";commandAttempts.clear();
+  earlierResponses.clear();authVersion++;selectionVersion++;sendingChats.clear();deliveryReceipts.reset();chatRefreshPromise=null;connected=false;currentStatus=null;pendingSignature="";commandAttempts.clear();
   inboxView="recent";homeSignature="";deliveryMode="queue";readAcknowledgements.clear();modelAttempts.clear();
   displayedRevision=null;readRequests.clear();refreshPromise=null;cancelAnimationFrame(readFrame);el('pull-refresh').hidden=true;
-  catalogRevision='';conversationRevision='';catalogLimit=40;
+  catalogRevision='';conversationRevision='';recentLimit=shownCount=catalogLimit=catalogPageSize;
+  workspaceEpoch++;lastStatusCheck=0;starting=false;catalogMore=false;catalogError=statusError='';statusPromise=null;
+  for(const controller of refreshReads)controller.abort();
   photoDrafts.clear();photoUploads.clear();clearTimeout(resultTimer);renderPhotoDrafts();questionDrafts.clear();questionBusy.clear();questionErrors.clear();questionSignature='';el('questions-banner').hidden=true;el('question-cards').replaceChildren();
   for(const id of ['file-sheet','filter-sheet','usage-dialog','model-dialog','phone-dialog','photo-storage-dialog','questions-dialog','host-dialog','new-chat-dialog','account-dialog','chat-actions-dialog','system-dialog'])if(el(id).open)el(id).close();
   newChatFlow?.reset();newChatDrafts.clear();el('new-chat').disabled=true;
@@ -219,7 +226,7 @@ async function markViewed(){
 
 function mainChats(){return chats.filter(chat=>!chat.archived&&!chat.subagent);}
 function renderHome(visible=visibleChats()){
-  const main=mainChats(),unread=main.filter(chat=>chat.unread),working=main.filter(workingChat);
+  const main=mainChats(),unread=main.filter(chat=>chat.unread);
   const replies=main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).length;
   for(const [view,count] of [['unread',unread.length],['reply',replies]]){
     const badge=el(view+'-count');
@@ -237,19 +244,22 @@ function renderHome(visible=visibleChats()){
   el('reset-filters').setAttribute('aria-label','Clear filters '+applied.join(', '));
   el('mark-all-read').disabled=markingAll||!connected||!visible.some(chat=>chat.unread);
   el('mark-all-read').textContent=markingAll?'Marking…':'Mark seen';
-  const signature=JSON.stringify([mobile(),new Date().toDateString(),visible.map(chat=>[chat.id,chat.last_recorded_turn?.status,chat.has_queued_messages,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),requestKinds(chat),chat.project_keys,executionStatus(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
+  if(mobile()){
+    // Only the sidebar is visible on phones. Drop the desktop grid on resize.
+    if(homeSignature){el('home-chats').replaceChildren();homeSignature='';}
+    return;
+  }
+  const signature=JSON.stringify([new Date().toDateString(),visible.map(chat=>[chat.id,chat.last_recorded_turn?.status,chat.has_queued_messages,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),requestKinds(chat),chat.project_keys,executionStatus(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
   if(signature===homeSignature)return;homeSignature=signature;
-  const stats=[[String(unread.length),'Unread updates'],[String(working.length),'Chats in progress'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
+  const stats=[[String(unread.length),'Unread updates'],[String(main.filter(workingChat).length),'Chats in progress'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
   el('inbox-overview').replaceChildren();el('home-stats').replaceChildren();
   for(const [index,[number,label]]of stats.entries())for(const id of ['inbox-overview','home-stats']){
     const button=document.createElement('button');button.className='home-stat';button.type='button';
     const value=document.createElement('strong');value.textContent=number;const name=document.createElement('span');name.textContent=id==='inbox-overview'?(index===0?'Unread':index===1?'Working':'Projects'):label;button.append(value,name);
-    button.addEventListener('click',()=>{if(index===2){el('browse-options').open=true;el('projects').hidden=false;el('projects-toggle').setAttribute('aria-pressed','true');goHome();}else chooseInbox(index===0?'unread':'working');});el(id).append(button);
+    button.addEventListener('click',()=>{if(index===2){el('browse-options').open=true;el('projects').hidden=false;el('projects-toggle').setAttribute('aria-pressed','true');void changeCatalog(null);goHome();}else chooseInbox(index===0?'unread':'working');});el(id).append(button);
   }
   el('home-chats').replaceChildren();
-  // The phone only displays the sidebar. Build the desktop grid on resize.
-  const ordered=mobile()?[]:visible;
-  for(const chat of ordered)el('home-chats').append(chatRow(chat,true));
+  for(const chat of visible)el('home-chats').append(chatRow(chat,true));
   if(!visible.length){const empty=document.createElement('p');empty.className='empty-message';empty.textContent=inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';el('home-chats').append(empty);}
   el('home-chats-heading').textContent=inboxView==='reply'?'Needs your response':inboxView==='unread'?'Unread conversations':inboxView==='working'?'Working now':'Recent conversations';
   const fresh=visible.filter(chat=>chat.unread).length;el('home-updated').textContent=fresh?`${fresh} with unread updates`:inboxView==='unread'?'You’re caught up':`${visible.length} conversations`;
@@ -454,7 +464,12 @@ function chatCard(chat,home=false){
   button.append(headingRow,preview,meta);button.addEventListener('click',()=>openSelectedChat(chat.id));return button;
 }
 
-function chooseInbox(view){el("chats").scrollTop=0;if(view!=="recent")void changeCatalog(null);inboxView=view;el('chat-filter').value=view==='working'?'working':'active';goHome();}
+function chooseInbox(view){
+  inboxView=view;
+  el('chat-filter').value=view==='working'?'working':'active';
+  resetCatalogView();
+  goHome();
+}
 function goHome(){
   const wasChat=new URLSearchParams(location.search).has('chat');
   showList();
@@ -720,7 +735,7 @@ fitViewport();
 function visibleChats(){
   const query = el("search").value.trim().toLowerCase();
   const project=el("project-filter").value,filter=el("chat-filter").value;
-  return chats.filter(chat=> (inboxView!=='unread'||chat.unread)&&(inboxView!=='reply'||questionCount(chat)>0||approvalCount(chat)>0)&&(!project||(chat.project_keys||[chat.project_key]).includes(project))&&`${chat.title} ${chat.workspace} ${projectLabel(chat).name} ${chat.preview||''} ${chat.id}`.toLowerCase().includes(query)&&
+  return chats.filter(chat=> (inboxView!=='unread'||chat.unread)&&(inboxView!=='reply'||questionCount(chat)>0||approvalCount(chat)>0)&&(!project||(chat.project_keys||[chat.project_key]).includes(project))&&(!query||`${chat.title} ${chat.workspace} ${projectLabel(chat).name} ${chat.preview||''} ${chat.id}`.toLowerCase().includes(query))&&
     (filter==="all"||filter==="active"&&!chat.archived&&!chat.subagent||filter==="archived"&&chat.archived||filter==="pinned"&&chat.pinned||filter==="subagents"&&chat.subagent||filter==="working"&&!chat.archived&&workingChat(chat)));
 }
 
@@ -759,24 +774,45 @@ function renderChats() {
   renderHome(visible);
   el("chat-count").textContent = `${visible.length}`;
   el("workspace-summary").textContent=`${projects.filter(project=>project.kind==="project").length} projects · ${chats.length} chats · ${chats.filter(chat=>chat.archived).length} archived`;
-  const signature=JSON.stringify([new Date().toDateString(),visible,visible.map(executionStatus),visible.map(approvalCount),visible.map(requestKinds),visible.map(questionCount),visible.map(canArchive),inboxView,el('project-filter').value,projects.map(p=>[p.id,p.name])]);
-  if(signature===chatSignature){syncChatSelection();return;}
-  chatSignature=signature;
+  const ordered=mobile()?visible.slice(0,shownCount):visible;
+  const more=el('catalog-more');
+  more.hidden=ordered.length>=visible.length&&(!catalogLimit||!catalogMore);
+  more.textContent=ordered.length<visible.length?'Show more chats':'Load more chats';
   const panel=el("chats"),oldTop=panel.scrollTop,focused=document.activeElement?.dataset.chat;
-  const rows=el("chat-rows");rows.replaceChildren();
-  // The catalog already uses the desktop's saved recency order. Badges never change it.
-  const ordered = visible;
-  for (const chat of ordered) {
-    rows.append(chatRow(chat));
+  const rows=el("chat-rows"),day=new Date().toDateString();
+  const existing=new Map(Array.from(rows.children,row=>[row.chatId,row]));
+  const nextIds=new Set(ordered.map(chat=>chat.id));
+  for(const [id,row] of existing)if(!nextIds.has(id))row.remove();
+  // Patch changed cards in place. A background update should not tear down a
+  // gesture, keyboard focus or all the other rows' handlers.
+  for(const [index,chat] of ordered.entries()){
+    const project=projectLabel(chat);
+    const signature=JSON.stringify([day,chat.title,chat.preview,chat.preview_role,chat.last_activity_at||chat.last_message_at||chat.updated_at,
+      chat.last_recorded_turn?.status,chat.unread,chat.archived,chat.subagent,chat.has_queued_messages,
+      executionStatus(chat),approvalCount(chat),requestKinds(chat),questionCount(chat),canArchive(chat),
+      project.id,project.name,project.kind,projectTones.get(project.id)]);
+    let row=existing.get(chat.id);
+    if(row?.chatSignature!==signature){
+      const previous=row;
+      row=chatRow(chat);
+      row.chatId=chat.id;
+      row.chatSignature=signature;
+      previous?.replaceWith(row);
+    }
+    const here=rows.children[index];
+    if(here!==row)rows.insertBefore(row,here||null);
   }
+  while(rows.children.length>ordered.length)rows.lastElementChild.remove();
+  syncChatSelection();
   if (!visible.length) {const text=document.createElement("p");text.className="empty-message";text.textContent=inboxView==='working'?'No chats in this view have a live or recorded turn in progress.':inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';rows.append(text);}
   panel.scrollTop=oldTop;if(focused)[...panel.querySelectorAll("button")].find(button=>button.dataset.chat===focused)?.focus({preventScroll:true});
 }
 
-function applyFilter(){el("chats").scrollTop=0;void changeCatalog(null);
+function applyFilter(){
   el('questions-banner').hidden=true;el('approvals-banner').hidden=true;
   inboxView=el('chat-filter').value==='working'?'working':'recent';
   initialSelectionPending=false;
+  resetCatalogView();
   renderChats();
   if(selected&&!visibleChats().some(chat=>chat.id===selected)){
     cancelConversationReads();selected=null;selectedData=null;selectionVersion++;lastSignature="";panelSignature="";messageMap.clear();nextBefore=null;pendingSignature="";
@@ -1233,62 +1269,139 @@ function showHistoryConnection(online){
   el('footer-connection').textContent=online?'Mac history online':'Connection interrupted';
 }
 
+function showStartupError(message){
+  if(!document.body.classList.contains('booting'))return;
+  el('startup-message').textContent=message;
+  el('startup-retry').hidden=false;
+}
+function showWorkspaceState(){
+  const message=catalogError||statusError;
+  el('sidebar-retry').hidden=!message;
+  showNotice(message);
+  if(message)el('footer-connection').textContent=catalogError?'Couldn’t refresh chats':'Checking Mac status…';
+}
 async function refreshAll(force=false,skipChat=false){
+  if(refreshPromise){
+    if(force!==true)return refreshPromise;
+    const before=workspaceEpoch;
+    await refreshPromise;
+    if(before!==workspaceEpoch)return false;
+    if(refreshPromise)return refreshPromise;
+  }
   if(force===true)catalogRevision='';
-  if(refreshPromise)return refreshPromise;
-  const task=refreshWorkspace(skipChat);refreshPromise=task;
+  const task=refreshWorkspace(skipChat,force===true);refreshPromise=task;
   try{return await task;}finally{if(refreshPromise===task)refreshPromise=null;}
 }
-async function refreshWorkspace(skipChat=false){
-  refreshing=true;
-  const version=authVersion;
+async function refreshWorkspace(skipChat=false,force=false){
+  const version=authVersion,epoch=workspaceEpoch,scope=catalogEpoch,limit=catalogLimit;
+  const current=()=>version===authVersion&&epoch===workspaceEpoch&&scope===catalogEpoch;
+  // Status and history have independent deadlines. A busy owner or an
+  // account lookup should not prevent browsing the inbox.
+  if(force||!currentStatus||statusError||Date.now()-lastStatusCheck>=1500)void refreshStatus();
   try{
-    const limit=catalogLimit;
-    const catalog=api(limit?'/api/chats?limit='+limit:'/api/chats',catalogRevision?{headers:{'If-None-Match':'"'+catalogRevision+'"'}}:{}).then(list=>({list}),error=>({error}));
+    const list=await api(limit?'/api/chats?limit='+limit:'/api/chats',catalogRevision?{headers:{'If-None-Match':'"'+catalogRevision+'"'}}:{});
+    if(!current())return false;
+    if(!list.unchanged){
+      if(!Array.isArray(list.chats))throw new Error('The Mac returned an incomplete list.');
+      chats=list.chats;projects=list.projects||[];catalogRevision=list.revision||'';
+      catalogMore=Boolean(limit&&list.has_more);
+      applyReadAcknowledgements();renderProjects();
+    }
+    catalogError='';
+    if(csrf)connected=true;
+    renderChats();
+    document.body.classList.remove('booting','signed-out','disconnected');document.body.classList.add('ready');
+    showHistoryConnection(true);showWorkspaceState();
+    if(initialSelectionPending){
+      initialSelectionPending=false;
+      document.body.classList.add('home-open');el('home-screen').hidden=false;
+    }else if(!skipChat&&await refreshChat()===false)return false;
+    if(!current())return false;
+    updateComposer();
+    return true;
+  }catch(error){
+    if(!current())return false;
+    catalogError='The chat list could not refresh. '+error.message;
+    if(statusError&&!selectedData?.control?.available){
+      connected=false;showHistoryConnection(false);updateComposer();
+    }
+    showStartupError(catalogError);
+    showWorkspaceState();
+    return false;
+  }
+}
+
+function refreshStatus(){
+  if(statusPromise)return statusPromise;
+  const task=readStatus().finally(()=>{if(statusPromise===task)statusPromise=null;});
+  statusPromise=task;
+  return task;
+}
+async function readStatus(){
+  const version=authVersion,epoch=workspaceEpoch;
+  const current=()=>version===authVersion&&epoch===workspaceEpoch;
+  try{
     const status=await api('/api/status');
-    if(version!==authVersion)return;
+    if(!current())return;
+    // A selected chat can finish a fresher live check while status is pending.
+    const live=selectedData?.control?.live?.execution;
+    if(live?.checked_at&&live.checked_at>(status.execution?.[selectedData.id]?.checked_at||0)&&Date.now()-live.checked_at<=15000){
+      status.execution={...status.execution,[selectedData.id]:live};
+    }
     csrf=status.csrf;currentStatus=status;connected=true;
     for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(status.draft_scope);
     if(updater?.check(status.build))return;
+    statusError='';lastStatusCheck=Date.now();
     newChatFlow?.refreshModels();
     if(el('model-dialog').open)renderModelDialog();
-    const outcome=await catalog;
-    if(version!==authVersion)return;
-    if(outcome.error){
-      showNotice('The chat list could not refresh. '+outcome.error.message);
-      el('sidebar-retry').hidden=false;updateComposer();return false;
-    }
-    const list=outcome.list;
-    if(limit!==catalogLimit)return false;
-    if(!list.unchanged){el('catalog-more').hidden=!limit||!list.has_more;el('catalog-more').textContent='Load more chats';}
-    if(version!==authVersion)return;
-    if(!list.unchanged){chats=list.chats;projects=list.projects||[];catalogRevision=list.revision||'';}applyReadAcknowledgements();renderProjects();renderChats();renderUsage();el('new-chat').disabled=!status.control?.available;
-    document.body.classList.remove("booting","signed-out","disconnected");document.body.classList.add("ready");
-    el("phone-setup").hidden=!status.phone_setup_available;el('sign-out-area').hidden=status.mode!=="remote";el('account-description').textContent=status.mode==='remote'?'This browser is paired with your Mac.':'You’re viewing Companion on this Mac.';
-    el("location-badge").textContent=status.mode==="remote"?"Paired browser":"On this Mac";
-    renderPower(status.power||{});
-    showHistoryConnection(true);
-    el("sidebar-retry").hidden=true;
-    showNotice("");
-    if(status.phone_setup_available&&el("phone-dialog").open)await showDevices();
+    if(!document.body.classList.contains('booting'))renderChats();
+    renderUsage();renderPower(status.power||{});
+    el('new-chat').disabled=!status.control?.available;
+    el('phone-setup').hidden=!status.phone_setup_available;
+    el('sign-out-area').hidden=status.mode!=='remote';
+    el('account-description').textContent=status.mode==='remote'?'This browser is paired with your Mac.':'You’re viewing Companion on this Mac.';
+    el('location-badge').textContent=status.mode==='remote'?'Paired browser':'On this Mac';
+    showHistoryConnection(true);showWorkspaceState();
     if(el('host-dialog').open)renderHostStatus();
-    if(initialSelectionPending){initialSelectionPending=false;const requested=new URLSearchParams(location.search).get("chat");const target=chats.find(chat=>chat.id===requested);if(target?.archived||target?.subagent){el("chat-filter").value=target.archived?"archived":"subagents";renderChats();}if(target)await selectChat(target.id,Boolean(mobile()&&!history.state?.companion));else{document.body.classList.add('home-open');el('home-screen').hidden=false;}}
-    else if(!skipChat&&await refreshChat()===false)return false;
     updateComposer();
-    return true;
-  }catch(error){if(version!==authVersion)return;
-    if(selectedData?.control?.available&&connected&&csrf){
-      showNotice('Workspace status could not refresh. '+error.message);el('sidebar-retry').hidden=false;return false;
+    if(status.phone_setup_available&&el('phone-dialog').open)await showDevices();
+  }catch(error){
+    if(!current())return;
+    statusError='Mac status could not refresh. '+error.message;
+    el('new-chat').disabled=true;
+    if(currentStatus){
+      currentStatus.execution={};
+      if(currentStatus.usage)currentStatus.usage.stale=true;
+      currentStatus.control={available:false};
     }
-    connected=false;renderChats();renderQuestions();renderPower(currentStatus?.power||{},true);if(currentStatus?.usage){currentStatus.usage.stale=true;renderUsage();}showHistoryConnection(false);el("sidebar-retry").hidden=false;showNotice(`Updates paused. ${error.message}`);el("control-status").textContent="You can keep drafting. Reconnect to queue your follow-up.";updateComposer();if(document.body.classList.contains("booting")){el("startup-message").textContent=error.message;el("startup-retry").hidden=false;}return false;}
-  finally{refreshing=false;}
+    renderPower(currentStatus?.power||{},true);renderUsage();
+    if(catalogError&&!selectedData?.control?.available){
+      connected=false;showHistoryConnection(false);
+    }
+    if(!document.body.classList.contains('booting'))renderChats();
+    showWorkspaceState();updateComposer();
+  }
 }
 
 async function changeCatalog(limit){
-  if(catalogLimit===limit)return;
-  catalogLimit=limit;catalogRevision='';
-  if(refreshPromise)await refreshPromise;
-  return await refreshAll(true,true);
+  if(document.body.classList.contains('signed-out'))return false;
+  if(limit>999)limit=null;
+  if(catalogLimit===limit)return refreshPromise||!catalogError;
+  catalogEpoch++;catalogLimit=limit;catalogRevision='';
+  // An old full search must never block, replace, or re-expand Recent.
+  for(const controller of catalogReads)controller.abort();
+  refreshPromise=null;
+  return refreshAll(false,true);
+}
+function needsFullCatalog(){
+  return inboxView!=='recent'||el('chat-filter').value!=='active'||el('project-filter').value||
+    el('search').value.trim()||!el('projects').hidden||el('filter-sheet').open||markingAll;
+}
+function resetCatalogView(){
+  el('chats').scrollTop=0;
+  const full=needsFullCatalog();
+  shownCount=full?catalogPageSize:recentLimit;
+  void changeCatalog(full?null:recentLimit);
 }
 // Move the actual controls on layout changes. Their current selection, listeners,
 // pairing and draft state stay shared with the desktop layout.
@@ -1329,7 +1442,11 @@ el('open-files').addEventListener('click',()=>{
   el('file-sheet').showModal();el('file-list').scrollTop=0;
 });
 el('files-close').addEventListener('click',()=>el('file-sheet').close());
-el('open-filters').addEventListener('click',()=>el('filter-sheet').showModal());
+el('open-filters').addEventListener('click',()=>{el('filter-sheet').showModal();void changeCatalog(null);});
+el('filter-sheet').addEventListener('close',()=>{
+  el('projects').hidden=true;el('projects-toggle').setAttribute('aria-pressed','false');
+  if(!needsFullCatalog()){shownCount=recentLimit;void changeCatalog(recentLimit);}
+});
 el('filters-close').addEventListener('click',()=>el('filter-sheet').close());
 el('reset-filters').addEventListener('click',()=>{
   el('project-filter').value='';el('chat-filter').value='active';applyFilter();
@@ -1349,17 +1466,24 @@ for(const button of document.querySelectorAll('.chat-shortcuts button')){
   });
 }
 
-el('catalog-more').addEventListener('click',()=>changeCatalog(catalogLimit>=160?null:catalogLimit+40));
-el("search").addEventListener("input",()=>{el("chats").scrollTop=0;if(el('search').value)void changeCatalog(null);renderChats();});
+el('catalog-more').addEventListener('click',()=>{
+  shownCount+=catalogPageSize;
+  if(!needsFullCatalog()){
+    recentLimit=shownCount;
+    void changeCatalog(recentLimit);
+  }
+  renderChats();
+});
+el('search').addEventListener('input',()=>{resetCatalogView();renderChats();});
 el('home').addEventListener('click',goHome);
 for(const view of ['recent','unread','working','reply'])el('quick-'+view).addEventListener('click',()=>chooseInbox(view));
 el('weekly-usage').addEventListener('click',()=>{renderUsage();el('usage-dialog').showModal();});el('usage-close').addEventListener('click',()=>el('usage-dialog').close());
 el('mark-all-read').addEventListener('click',async()=>{
   if(markingAll||!connected)return;markingAll=true;el('inbox-message').textContent='';renderHome();const version=authVersion;
-  try{if(catalogLimit&&await changeCatalog(null)!==true)return;if(version!==authVersion)return;
+  try{if(await changeCatalog(null)!==true||version!==authVersion||catalogError)return;
     for(const chat of visibleChats().filter(chat=>chat.unread)){await api('/api/read-state',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:chat.id,revision:chat.message_revision,operation:'read'})});if(version!==authVersion)return;chat.unread=false;readAcknowledgements.set(chat.id,chat.message_revision);}renderChats();}
   catch(error){if(version===authVersion)el('inbox-message').textContent=error.message;}
-  finally{markingAll=false;renderHome();}
+  finally{markingAll=false;if(version===authVersion&&!needsFullCatalog())void changeCatalog(recentLimit);renderHome();}
 });
 el('expand-draft').addEventListener('pointerdown',event=>event.preventDefault());
 el('expand-draft').addEventListener('click',()=>{
@@ -1490,7 +1614,7 @@ el("instruction").addEventListener("input",()=>{
 });
 el("instruction").addEventListener("keydown",event=>{if(event.key==="Enter"&&(event.metaKey||event.ctrlKey)&&!event.isComposing){event.preventDefault();if(!el("send").disabled)el("composer").requestSubmit();}});
 el("project-filter").addEventListener("change",applyFilter);el("chat-filter").addEventListener("change",applyFilter);
-el("projects-toggle").addEventListener("click",()=>{el("projects").hidden=!el("projects").hidden;if(!el("projects").hidden)void changeCatalog(null);el("projects-toggle").setAttribute("aria-pressed",String(!el("projects").hidden));});
+el("projects-toggle").addEventListener("click",()=>{el("projects").hidden=!el("projects").hidden;void changeCatalog(needsFullCatalog()?null:recentLimit);el("projects-toggle").setAttribute("aria-pressed",String(!el("projects").hidden));});
 const views=["conversation","changes","details"];
 for(const name of views){const tab=el("tab-"+name);tab.addEventListener("click",()=>setView(name));tab.addEventListener("keydown",event=>{const visible=views.filter(view=>!el('tab-'+view).hidden),index=visible.indexOf(name);let next;if(event.key==="ArrowRight")next=(index+1)%visible.length;else if(event.key==="ArrowLeft")next=(index+visible.length-1)%visible.length;else if(event.key==="Home")next=0;else if(event.key==="End")next=visible.length-1;else return;event.preventDefault();setView(visible[next]);el("tab-"+visible[next]).focus();});}
 el("refresh").addEventListener("click",refreshAll);
@@ -1542,7 +1666,10 @@ if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,prepar
     deliveryReceipts.settle(result.thread_id,id,result.delivery,chatRequestVersion);
   }
   inboxView='recent';el('search').value='';el('project-filter').value='';el('chat-filter').value='active';
-  await refreshAll(true);await selectChat(result.thread_id);
+  shownCount=recentLimit;
+  if(catalogLimit===recentLimit)await refreshAll(true,true);
+  else await changeCatalog(recentLimit);
+  await selectChat(result.thread_id);
   if(draft){drafts.set(result.thread_id,draft.message);photoDrafts.set(result.thread_id,draft.photos);el('instruction').value=draft.message;updateComposer();}
   if(result.delivery?.state!=='queued'||!result.desktop_opened)showCommandResult(result.delivery?.message||result.message,['queued','sent'].includes(result.delivery?.state));
 }});
@@ -1566,11 +1693,11 @@ el('chat-new').addEventListener('click',()=>{const project=selectedData?.project
 el('chat-copy-link').addEventListener('click',async()=>{const url=new URL(currentStatus?.public_origin||location.origin);url.searchParams.set('chat',selected);try{await navigator.clipboard.writeText(url.href);el('chat-actions-result').textContent='Chat link copied. Opening it still requires a paired browser.';}catch(_){el('chat-link-fallback').value=url.href;el('chat-link-fallback').hidden=false;el('chat-link-fallback').select();el('chat-actions-result').textContent='Select and copy this chat link.';}});
 el('rename-form').addEventListener('submit',async event=>{event.preventDefault();if(renamingChat||!selected)return;const target=selected,title=el('rename-title').value.trim();if(!title)return;renamingChat=true;for(const id of ['rename-save','rename-cancel','rename-title','chat-actions-close'])el(id).disabled=true;el('chat-actions-result').textContent='Saving name…';try{const result=await post('/api/chat/rename',{command_id:crypto.randomUUID(),thread_id:target,title});catalogRevision='';await refreshAll(true);el('rename-form').hidden=true;el('chat-actions-title').textContent=result.title;el('chat-actions-result').textContent=result.message;}catch(error){el('chat-actions-result').textContent=error.message;}finally{renamingChat=false;for(const id of ['rename-save','rename-cancel','rename-title','chat-actions-close'])el(id).disabled=false;}});
 el("back").addEventListener("click",backToChats);
-const viewer=CompanionViewer.install();
+const viewer=CompanionViewer.install({api});
 window.addEventListener("popstate",()=>{if(viewer.handleBack())return;const id=new URLSearchParams(location.search).get("chat");if(id&&chats.some(chat=>chat.id===id))selectChat(id,false);else showList();});
 el("login-form").addEventListener("submit",async event=>{
   event.preventDefault();el("login-submit").disabled=true;el("login-error").textContent="";
-  try{await api("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:el("pairing-code-input").value,name:el("device-name").value})});el("pairing-code-input").value="";if(mediaReturn()){location.assign(mediaReturn());return;}await refreshAll();}
+  try{await api("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:el("pairing-code-input").value,name:el("device-name").value})});el("pairing-code-input").value="";document.body.classList.remove('signed-out');document.body.classList.add('booting');await initialize();}
   catch(error){el("login-error").textContent=error.message;}
   finally{el("login-submit").disabled=false;}
 });
@@ -1721,9 +1848,15 @@ if(window.CompanionUpdates)updater=CompanionUpdates.install({loadedBuild,hasDraf
   }else showCommandResult(message,true);
 }});
 el('app-reload').addEventListener('click',()=>updater?.reload());
-window.addEventListener('pageshow',event=>{if(event.persisted&&!document.body.classList.contains('signed-out'))refreshAll(true);});
+window.addEventListener('pagehide',pauseReads);
+window.addEventListener('pageshow',event=>{if(event.persisted&&!document.body.classList.contains('signed-out'))wakeReads();});
 function wakeReads(){workspacePoll.wake();conversationPoll.wake();}
-function pauseReads(){workspacePoll.pause();conversationPoll.pause();}
+function pauseReads(){
+  workspacePoll.pause();conversationPoll.pause();
+  workspaceEpoch++;lastStatusCheck=0;refreshPromise=statusPromise=null;starting=false;
+  cancelConversationReads();
+  for(const controller of refreshReads)controller.abort();
+}
 document.addEventListener("visibilitychange",()=>{if(document.hidden)pauseReads();else if(!document.body.classList.contains("signed-out")){scheduleMarkViewed();wakeReads();}});
 window.addEventListener('online',wakeReads);
 function goOffline(){
@@ -1734,8 +1867,10 @@ function goOffline(){
   connected=false;chatRequestVersion++;
   showHistoryConnection(false);
   el('new-chat').disabled=true;
-  if(selected)markChatStale(selected,'Your browser is offline.');
-  else showNotice('Your browser is offline. Updates will resume when you reconnect.');
+  const message='Your browser is offline. Updates will resume when you reconnect.';
+  if(document.body.classList.contains('booting'))showStartupError(message);
+  else if(selected)markChatStale(selected,'Your browser is offline.');
+  else {catalogError=message;showWorkspaceState();}
 }
 window.addEventListener('offline',goOffline);
 const pollingEnabled=()=>!document.hidden&&navigator.onLine!==false&&!document.body.classList.contains('signed-out');
@@ -1751,16 +1886,33 @@ const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&
   if(recorded?.status==='inProgress'&&Date.now()-lastUpdate<120000)return 1000;
   return live?.transport==='shared'?1000:3000;
 },retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
-function mediaReturn(){const id=new URLSearchParams(location.search).get('media');return /^[a-z0-9][a-z0-9-]{0,79}$/.test(id||'')?'/media?item='+id:null;}
-async function initialize(){if(starting)return;starting=true;el("startup-retry").hidden=true;try{const auth=await api("/api/auth/status");if(auth.authenticated){if(mediaReturn()){location.assign(mediaReturn());return;}if(auth.csrf){
-      csrf=auth.csrf;connected=true;
-      for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(auth.draft_scope);
-      const requested=new URLSearchParams(location.search).get('chat');
-      if(initialSelectionPending&&requested&&/^[A-Za-z0-9_-]{1,100}$/.test(requested)){
-        initialSelectionPending=false;document.body.classList.remove('booting');document.body.classList.add('ready');
-        void selectChat(requested,false);
-      }
+async function initialize(){
+  if(starting)return;
+  const epoch=workspaceEpoch;
+  starting=true;el('startup-retry').hidden=true;
+  el('startup-message').textContent='Loading your conversations…';
+  try{
+    const auth=await api('/api/auth/status');
+    if(epoch!==workspaceEpoch)return;
+    if(!auth.authenticated){lockScreen();return false;}
+    if(!auth.csrf||!auth.draft_scope)throw new Error('Session details are missing. Try again.');
+    csrf=auth.csrf;connected=true;
+    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(auth.draft_scope);
+    const params=new URLSearchParams(location.search),requested=params.get('chat');
+    const video=params.get('media');
+    if(video&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(video)){
+      params.delete('media');
+      try{history.replaceState(history.state,'',location.pathname+(params.toString()?'?'+params:''));}catch(_){}
+      viewer.openVideo(video);
     }
-    return await refreshAll();}else lockScreen();}catch(error){el("startup-message").textContent=error.message;el("startup-retry").hidden=false;return false;}finally{starting=false;}}
-el("startup-retry").addEventListener("click",initialize);
+    if(initialSelectionPending&&requested&&/^[A-Za-z0-9_-]{1,100}$/.test(requested)){
+      initialSelectionPending=false;
+      document.body.classList.remove('booting');document.body.classList.add('ready');
+      void selectChat(requested,false);
+    }
+    return await refreshAll(false,true);
+  }catch(error){if(epoch===workspaceEpoch)showStartupError(error.message);return false;}
+  finally{if(epoch===workspaceEpoch)starting=false;}
+}
+el('startup-retry').addEventListener('click',initialize);
 initialize();

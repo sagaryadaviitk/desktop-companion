@@ -3,7 +3,7 @@
 
 import argparse
 from contextlib import closing, contextmanager
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from functools import lru_cache
 import hashlib
 import ipaddress
@@ -44,8 +44,7 @@ from media import MediaStore, byte_range
 
 ROOT = Path(__file__).resolve().parent
 STATIC_FILES={'/':('index.html','text/html'),'/style.css':('style.css','text/css'),'/theme.css':('theme.css','text/css'),
-              '/media':('media.html','text/html'),'/media/':('media.html','text/html'),'/media.css':('media.css','text/css'),
-              **{f'/{name}.js':(f'{name}.js','text/javascript') for name in ('app','markdown','refresh','attachments','updates','new_chat','appearance','status','queue','conversation','shell','approvals','media')}}
+              **{f'/{name}.js':(f'{name}.js','text/javascript') for name in ('app','markdown','refresh','attachments','updates','new_chat','appearance','status','queue','conversation','shell','approvals')}}
 REPORT_POLICY="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 WEB_NAMES=sorted({name for name,_ in STATIC_FILES.values()})
 
@@ -220,15 +219,19 @@ class History:
     def _project_roots(connection):
         return sorted([(row["project_id"],Path(row["path"]).expanduser()) for row in connection.execute("SELECT project_id,path FROM project_roots")],key=lambda item:len(item[1].parts),reverse=True)
 
-    def _public_thread(self, row, roots=()):
+    def _personal_folder(self, folder):
+        path=Path(folder).resolve()
+        return any(path.is_relative_to(root) for root in self.personal_workspaces)
+
+    def _public_thread(self, row, roots=(), personal_folder=None):
         project_id = row["project_id"]
-        personal=not project_id and row['cwd'] and any(Path(row['cwd']).resolve()==root or root in Path(row['cwd']).resolve().parents for root in self.personal_workspaces)
+        personal=not project_id and row['cwd'] and (personal_folder or self._personal_folder)(row['cwd'])
         project_keys=["project:"+project_id] if project_id else []
         if not project_id and row["cwd"] and not personal:
             cwd=Path(row["cwd"]).expanduser()
             matched_depth=0
             for identifier,path in roots:
-                if cwd==path or path in cwd.parents:
+                if cwd.is_relative_to(path):
                     if matched_depth and len(path.parts)<matched_depth:break
                     matched_depth=len(path.parts)
                     project_keys.append("project:"+identifier)
@@ -248,6 +251,32 @@ class History:
             "project_key": project_keys[0],"project_keys":project_keys,
         }
 
+    @staticmethod
+    def _activity_times(connection, identifiers, indexed):
+        # A page of chats must not walk the whole history. The desktop's
+        # update ordinal includes completions and edits to earlier items. Also
+        # consider the last appended item when a prior item is edited in place.
+        stamp="MAX(COALESCE(created_at_ms,0),COALESCE(started_at_ms,0),COALESCE(completed_at_ms,0))"
+        eligible="item_type IN ('userMessage','agentMessage','steeringUserMessage','commandExecution','mcpToolCall','fileChange','webSearch','plan','collabAgentToolCall','subAgentActivity')"
+        result={}
+        query=f"SELECT {stamp} FROM thread_items WHERE thread_id=? AND {eligible}"
+        for identifier,version in indexed.items():
+            if not version:
+                continue
+            recent=connection.execute(query+' ORDER BY updated_at_ordinal DESC LIMIT 8',(identifier,))
+            latest=connection.execute(query+' ORDER BY rollout_ordinal DESC LIMIT 1',(identifier,)).fetchone()
+            result[identifier]=max((row[0] for row in recent),default=0)
+            if latest:
+                result[identifier]=max(result[identifier],latest[0])
+        # Older and partially migrated histories lack reliable update ordinals.
+        missing=[key for key in identifiers if key not in result]
+        for at in range(0,len(missing),500):
+            page=missing[at:at+500]
+            marks=','.join('?' for _ in page)
+            result.update(connection.execute(
+                f"SELECT thread_id,MAX({stamp}) FROM thread_items WHERE {eligible} AND thread_id IN ({marks}) GROUP BY thread_id",page))
+        return result
+
     def list_threads(self, include_archived=False, include_children=False, journal=None, limit=None):
         with readonly_db(self.state) as connection:
             roots=self._project_roots(connection)
@@ -256,47 +285,57 @@ class History:
                 "SELECT id,name,title,cwd,updated_at,updated_at_ms,recency_at_ms,is_pinned,archived,agent_path,project_id,model,"+metadata+" "
                 "FROM threads WHERE 1=1 "
                 + ("AND archived=0 " if not include_archived else "")
-                + "ORDER BY COALESCE(recency_at_ms,updated_at_ms,updated_at*1000) DESC,id DESC"
             ).fetchall()
-            rows=[row for row in rows if self._thread_kind(row)!='internal' and (include_children or self._thread_kind(row)=='main')]
-            if limit is not None:
-                rows=rows[:limit]
+            rows=[row for row in rows if (kind:=self._thread_kind(row))!='internal' and (include_children or kind=='main')]
             receipts={}
             if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_read_receipts'").fetchone():
                 published='last_published_turn' if any(column['name']=='last_published_turn' for column in connection.execute('PRAGMA table_info(thread_read_receipts)')) else 'NULL AS last_published_turn'
                 receipts={row['thread_id']:(row['first_unread_turn'] is not None,row['last_published_turn']) for row in connection.execute('SELECT thread_id,first_unread_turn,'+published+' FROM thread_read_receipts')}
-        with readonly_db(self.history) as connection:
-            connection.execute('BEGIN')
-            statuses = {row["thread_id"]: {"turn_id":row['turn_id'],"status":row["status"],"started_at":row["started_at"],"completed_at":row["completed_at"]} for row in connection.execute(
-                "SELECT t.thread_id,t.turn_id,t.status,t.started_at,t.completed_at FROM thread_turns t "
-                "JOIN (SELECT thread_id,MAX(rollout_ordinal) AS latest FROM thread_turns GROUP BY thread_id) l "
-                "ON l.thread_id=t.thread_id AND l.latest=t.rollout_ordinal")}
-            identifiers=[row['id'] for row in rows]
-            if any(c[1]=='updated_at_ordinal' for c in connection.execute('PRAGMA table_info(thread_items)')):
-                summaries={}
-                for ident in identifiers:
-                    version=connection.execute('SELECT MAX(updated_at_ordinal) FROM thread_items WHERE thread_id=?',(ident,)).fetchone()[0]
-                    summaries[ident]=self.summary_cache.get((ident,version),lambda:self.message_summaries(connection,[ident])[ident],ttl=60)
-            else:
-                summaries=self.message_summaries(connection,identifiers)
-            questions=self.questions_by_thread(connection,[row['id'] for row in rows])
-            scope=''
-            ids=()
-            if limit is not None:
-                ids=tuple(identifiers)
-                scope=' AND thread_id IN ('+','.join('?' for _ in ids)+')'
-            activity={row['thread_id']:row['latest'] for row in connection.execute(
-                "SELECT thread_id,MAX(MAX(COALESCE(created_at_ms,0),COALESCE(started_at_ms,0),COALESCE(completed_at_ms,0))) AS latest "
-                "FROM thread_items WHERE item_type IN ('userMessage','agentMessage','steeringUserMessage','commandExecution','mcpToolCall','fileChange','webSearch','plan','collabAgentToolCall','subAgentActivity')"+scope+" GROUP BY thread_id",ids)}
         queued={}
         if (self.home/'queue_1.sqlite').exists():
             with readonly_db(self.home/'queue_1.sqlite') as connection:
                 if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='queued_items'").fetchone():
                     updated='updated_at_ms' if any(c['name']=='updated_at_ms' for c in connection.execute('PRAGMA table_info(queued_items)')) else 'created_at_ms'
                     queued={r['thread_id']:r['latest'] for r in connection.execute('SELECT thread_id,MAX(MAX(COALESCE(created_at_ms,0),COALESCE('+updated+',0))) AS latest FROM queued_items GROUP BY thread_id')}
+        with readonly_db(self.history) as connection:
+            connection.execute('BEGIN')
+            identifiers=[row['id'] for row in rows]
+            statuses={}
+            for ident in identifiers:
+                turn=connection.execute(
+                    'SELECT turn_id,status,started_at,completed_at,rollout_ordinal FROM thread_turns '
+                    'WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',(ident,)).fetchone()
+                if turn:
+                    statuses[ident]=dict(turn)
+            indexes={row['name'] for row in connection.execute('PRAGMA index_list(thread_items)')}
+            versions={}
+            if {'idx_thread_items_updated_page','idx_thread_items_page'} <= indexes:
+                for ident in identifiers:
+                    versions[ident]=connection.execute('SELECT MAX(updated_at_ordinal) FROM thread_items WHERE thread_id=?',(ident,)).fetchone()[0]
+            # A chat can move up on a new queue item or a tool completing,
+            # even when the desktop's recency column has not caught up yet.
+            activity=self._activity_times(connection,identifiers,versions)
+            def recency(row):
+                key=row['id']
+                turn=statuses.get(key) or {}
+                return max(row['recency_at_ms'] or 0,row['updated_at_ms'] or row['updated_at']*1000,
+                           activity.get(key) or 0,queued.get(key) or 0,
+                           (turn.get('started_at') or 0)*1000,(turn.get('completed_at') or 0)*1000)
+            rows=sorted(rows,key=lambda row:(recency(row),row['id']),reverse=True)[:limit]
+            identifiers=[row['id'] for row in rows]
+            questions=self.questions_by_thread(connection,identifiers,statuses)
+            for turn in statuses.values():
+                turn.pop('rollout_ordinal')
+            summaries={}
+            for ident in identifiers:
+                version=versions.get(ident)
+                def read_summary(ident=ident):
+                    return self.message_summaries(connection,[ident])[ident]
+                summaries[ident]=self.summary_cache.get((ident,version),read_summary,ttl=60) if version else read_summary()
         result=[]
+        personal_folder=lru_cache(maxsize=128)(self._personal_folder)
         for row in rows:
-            value=self._public_thread(row,roots)
+            value=self._public_thread(row,roots,personal_folder)
             value["last_recorded_turn"]=statuses.get(row["id"])
             value['has_queued_messages']=row['id'] in queued
             value.update(summaries[row['id']]);receipt=receipts.get(row['id'])
@@ -312,10 +351,9 @@ class History:
                 unanswered = [qid for qid in unanswered if qid not in desktop_queue]
             value['unanswered_question_ids'] = unanswered
             value['question_count'] = len(value['unanswered_question_ids'])
-            turn=value['last_recorded_turn'] or {}
-            value['last_activity_at']=max(row['recency_at_ms'] or 0,value['updated_at'],activity.get(row['id']) or 0,queued.get(row['id']) or 0,(turn.get('started_at') or 0)*1000,(turn.get('completed_at') or 0)*1000)
+            value['last_activity_at']=recency(row)
             result.append(value)
-        return sorted(result,key=lambda chat:(chat['last_activity_at'],chat['id']),reverse=True)
+        return result
 
     @staticmethod
     def public_text(kind, value):
@@ -352,11 +390,23 @@ class History:
                             preview=re.sub(r'!?\[([^\]]+)\]\([^\n)]*\)',r'\1',preview)
                             preview=re.sub(r'[`*_~]','',preview)
                             summary.update(preview=re.sub(r'\s+',' ',preview).strip()[:220],preview_role='assistant' if row['item_type']=='agentMessage' else 'user',last_message_at=row['created_at_ms'])
-                        else:
+                        if row['item_type']=='agentMessage':
                             summary['message_revision']=hashlib.sha256(json.dumps([row['item_id'],row['rollout_ordinal'],text]).encode()).hexdigest()
                         break
+                if summary['message_revision']:
+                    break
             result[identifier]=summary
         return result
+
+    def current_message_revision(self, thread_id):
+        # Called under the receipt lock. Re-read the exact public summary,
+        # without loading attachments, patches, queue or the transcript.
+        if not isinstance(thread_id,str) or not THREAD_ID.fullmatch(thread_id):
+            raise KeyError(thread_id)
+        self.is_archived(thread_id)  # Also rejects missing chats.
+        with readonly_db(self.history) as connection:
+            connection.execute('BEGIN')
+            return self.message_summaries(connection,[thread_id])[thread_id]['message_revision']
 
     def list_projects(self, chats):
         projects={}
@@ -374,10 +424,10 @@ class History:
         return list(projects.values())
 
     @staticmethod
-    def questions_by_thread(connection, identifiers):
+    def questions_by_thread(connection, identifiers, turns=None):
         result={}
         for identifier in identifiers:
-            turn=connection.execute('SELECT status,rollout_ordinal FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',(identifier,)).fetchone()
+            turn=turns.get(identifier) if turns is not None else connection.execute('SELECT status,rollout_ordinal FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',(identifier,)).fetchone()
             if not turn or turn['status']!='inProgress':result[identifier]=[];continue
             rows=connection.execute("SELECT item_id,item_type,item_json,created_at_ms FROM thread_items "
                                     "WHERE thread_id=? AND rollout_ordinal>=? AND (item_type='agentMessage' AND item_json LIKE '%\"questions\"%' "
@@ -922,6 +972,7 @@ class CompanionServer(ThreadingHTTPServer):
         self.account = account
         self.runtime = runtime
         self.reads = read_cache if read_cache is not None else ReadCache()
+        self.catalog_pages = ReadCache(capacity=2)
         self.read_executor = ThreadPoolExecutor(max_workers=4,thread_name_prefix='companion-read')
         self.photos=photos
         self.new_chat=new_chat
@@ -929,6 +980,61 @@ class CompanionServer(ThreadingHTTPServer):
         self.media=media or MediaStore(journal.path.parent/'media')
         self.slots = threading.BoundedSemaphore(32)
         super().__init__(address, Handler)
+
+    def execution_snapshot(self, timeout=.55):
+        """Return completed observations only. Slow owners finish in the background."""
+        if not self.runtime or not hasattr(self.runtime,'execution_state'):
+            return {}
+        pending={}
+        for identifier in self.history.active_candidates():
+            future=self.reads.submit(self.read_executor,('execution',identifier),
+                lambda key=identifier:self.runtime.execution_state(key),ttl=.75)
+            if future is not None:
+                pending[future]=identifier
+        done,slow=wait(pending,timeout=timeout)
+        result={pending[future]:future.result() for future in done
+                if not future.cancelled() and not future.exception()}
+        # A slow owner may *always* finish after this deadline but before the
+        # next poll. Keep only its recent attention count while rechecking.
+        # No stale turn, capabilities or actions are offered to the phone.
+        for future in slow:
+            key=pending[future]
+            previous=self.reads.last_completed(('execution',key),max_age=20)
+            if previous and previous.get('approval_count'):
+                result[key]={'status':'unknown','turn_id':None,'checked_at':previous.get('checked_at'),
+                             'approval_count':previous['approval_count']}
+        return result
+
+    def catalog_page(self, limit):
+        options={'include_archived':limit is None,'include_children':limit is None,'journal':self.journal}
+        if limit is not None:
+            options['limit']=limit+1
+        chats=self.history.list_threads(**options)
+        more=limit is not None and len(chats)>limit
+        chats=self.inbox.decorate(chats[:limit])
+        projects=self.history.list_projects(chats)
+        return chats,projects,more
+
+    def catalog(self,limit,tag):
+        before=self.history.catalog_revision(self.inbox,self.journal)
+        if limit is None and tag=='"'+before+'"':
+            return None,before
+        # A small cache for overlapping phone reads. The key includes all
+        # source files and receipts. No auth state or control decisions.
+        if limit is not None and limit<=40:
+            chats,projects,more=self.catalog_pages.get((limit,before),lambda:self.catalog_page(limit),ttl=3)
+        else:
+            chats,projects,more=self.catalog_page(limit)
+        if limit is None:
+            after=self.history.catalog_revision(self.inbox,self.journal)
+            revision=after if before==after else None
+        else:
+            # Fingerprint the visible page so unrelated writes do not force a download.
+            revision=hashlib.sha256(json.dumps([limit,chats,projects,more],sort_keys=True).encode()).hexdigest()
+            if tag=='"'+revision+'"':
+                return None,revision
+        return {'chats':chats,'projects':projects,'revision':revision,'has_more':more,
+                'scope':'Local desktop history; cloud-only chats and other hosts are not included.'},revision
 
     def server_close(self):
         super().server_close()
@@ -1032,14 +1138,14 @@ class Handler(BaseHTTPRequestHandler):
             self.server.reads.clear()
             self._invalidate_reads=False
 
-    def reply(self, code, value, mime="application/json", extra_headers=None):
+    def reply(self, code, value, mime="application/json", extra_headers=None, *, cache_control="no-store"):
         # Fence observational reads before the caller can consume a write reply.
         self.invalidate_reads()
         data = json.dumps(value).encode() if mime == "application/json" else value
         self.send_response(code)
         self.send_header("Content-Type", mime + ("; charset=utf-8" if mime.startswith('text/') or mime=='application/json' else ''))
         if code != 304: self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -1051,7 +1157,13 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in extra_headers or []:
             self.send_header(key, value)
         self.end_headers()
-        if self.command != 'HEAD': self.wfile.write(data)
+        if self.command != 'HEAD':
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError,ConnectionResetError,TimeoutError):
+                # Navigation or a lost mobile connection can end a response.
+                # The headers are already on the wire. Never send a second reply.
+                self.close_connection=True
 
     def stream_media(self, identifier, role, version=None, *, thread=None):
         try:
@@ -1107,7 +1219,7 @@ class Handler(BaseHTTPRequestHandler):
         except BlockingIOError:
             return self.reply(503, {'error':'Two cloud files are loading. Try again shortly.'},extra_headers=[('Retry-After','5')])
         except (FileNotFoundError, ValueError, KeyError, sqlite3.Error):
-            return self.reply(404, {'error': 'This media is unavailable. Reload the media page.'})
+            return self.reply(404, {'error': 'This media is unavailable. Reopen the chat and try again.'})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass  # A seek or closed player can cancel its previous stream.
 
@@ -1179,11 +1291,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "This origin is not enabled."})
         parsed = urlsplit(self.path)
         try:
+            if parsed.path in ('/media','/media/'):
+                # Old shared links now open one item inside the regular chat viewer.
+                # Never reflect arbitrary URL parameters in the redirect.
+                match=re.fullmatch(r'item=([a-z0-9][a-z0-9-]{0,79})',parsed.query)
+                location='/?media='+match[1] if match else '/'
+                return self.reply(302,b'','text/plain',[('Location',location)])
             static = STATIC_FILES
             if parsed.path in static:
                 filename, mime = static[parsed.path]
                 data=(ROOT/'web'/filename).read_bytes()
-                if filename in ('index.html','media.html'):data=data.replace(b'__BUILD__',web_build().encode())
+                if filename=='index.html':
+                    data=data.replace(b'__BUILD__',web_build().encode())
+                elif filename.endswith(('.js','.css')) and parsed.query=='v='+web_build():
+                    # Only public code addressed by this exact build is reusable.
+                    return self.reply(200,data,mime,cache_control='private, max-age=86400, immutable')
                 return self.reply(200,data,mime)
             session = self.session()
             if parsed.path == "/api/auth/status":
@@ -1219,9 +1341,13 @@ class Handler(BaseHTTPRequestHandler):
                         headers.append(('Content-Range',f'bytes {first}-{last}/{len(body)}'))
                         return self.reply(206,body[first:last+1],mime,extra_headers=headers)
                 return self.reply(200,body,mime,extra_headers=headers)
-            if parsed.path == '/api/media':
-                return self.reply(200, {'items': self.server.media.catalog()})
             if parsed.path.startswith('/api/media/'):
+                info=re.fullmatch(r'/api/media/([a-z0-9][a-z0-9-]{0,79})/info',parsed.path)
+                if info:
+                    try:
+                        return self.reply(200,self.server.media.describe(info[1]))
+                    except (FileNotFoundError,ValueError,KeyError):
+                        return self.reply(404,{'error':'This video is unavailable.'})
                 match = re.fullmatch(r'/api/media/([a-z0-9][a-z0-9-]{0,79})/(video|poster|captions|download)', parsed.path)
                 if not match: return self.reply(404, {'error': 'Media unavailable.'})
                 versions = parse_qs(parsed.query).get('v', [])
@@ -1235,7 +1361,8 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == '/api/ready':
                 return self.reply(200, {'mode':'remote' if self.server.remote else 'local_preview',
                                        'phone_setup_available':bool(self.server.access) and not self.server.remote,
-                                       'control':self.server.bridge.availability()})
+                                       'control':self.server.bridge.availability(),
+                                       'inbox_reads':self.server.inbox.recent_reads()})
             if parsed.path == '/api/control/status' and not self.server.remote:
                 from control import read_snapshot
                 snapshot=self.server.reads.get('control',lambda:read_snapshot(ROOT),ttl=1)
@@ -1243,12 +1370,7 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/status":
                 origin = self.server.settings.origin() if self.server.settings else None
                 account=self.server.account.snapshot() if self.server.account else {'usage':{'available':False,'weekly':[],'checked_at':None,'stale':False,'reason':'Account usage is unavailable in this viewer.'},'models':[]}
-                execution={}
-                if self.server.runtime and hasattr(self.server.runtime,'execution_state'):
-                    candidates=self.server.history.active_candidates()
-                    def read_execution(identifier):
-                        return self.server.reads.get(('execution',identifier),lambda:self.server.runtime.execution_state(identifier),ttl=.75)
-                    execution=dict(zip(candidates,self.server.read_executor.map(read_execution,candidates)))
+                execution=self.server.execution_snapshot()
                 return self.reply(200, {"build":web_build(),"execution":execution,"mode": "remote" if self.server.remote else "local_preview", "remote_access": self.server.remote, "public_origin": origin, "phone_setup_available": bool(self.server.access) and not self.server.remote, "control": self.server.bridge.availability(), "draft_scope": session["id"] if session else "mac", "csrf": session["csrf"] if session else self.server.csrf, "power":cached_power_state(), "computer_use":computer_use_snapshot(ROOT/'.state'/'computer-use-check.json'), **account, "snapshot_at": int(time.time() * 1000)})
             if parsed.path=='/api/components':
                 from control import read_snapshot
@@ -1264,24 +1386,12 @@ class Handler(BaseHTTPRequestHandler):
                 if limit_arg:
                     if len(limit_arg)!=1 or not re.fullmatch(r'[1-9][0-9]{0,2}',limit_arg[0]):raise ValueError('Invalid catalog limit.')
                     limit=int(limit_arg[0])
-                before=self.server.history.catalog_revision(self.server.inbox,self.server.journal)
-                tag=self.headers.get('If-None-Match')
-                if limit is None and tag=='"'+before+'"':
-                    return self.reply(304,b'',"text/plain",extra_headers=[('ETag','"'+before+'"')])
-                options={'include_archived':limit is None,'include_children':limit is None,'journal':self.server.journal}
-                if limit is not None:options['limit']=limit+1
-                chats=self.server.history.list_threads(**options)
-                more=limit is not None and len(chats)>limit
-                chats=self.server.inbox.decorate(chats[:limit])
-                projects=self.server.history.list_projects(chats)
-                if limit is None:
-                    after=self.server.history.catalog_revision(self.server.inbox,self.server.journal)
-                    revision=after if before==after else None
-                else:
-                    # Fingerprint the visible page. Unrelated WAL writes do not force a full download.
-                    revision=hashlib.sha256(json.dumps([limit,chats,projects,more],sort_keys=True).encode()).hexdigest()
-                    if tag=='"'+revision+'"':return self.reply(304,b'',"text/plain",extra_headers=[('ETag','"'+revision+'"')])
-                return self.reply(200,{"chats":chats,"projects":projects,"revision":revision,"has_more":more,"scope":"Local desktop history; cloud-only chats and other hosts are not included."},extra_headers=[('ETag','"'+revision+'"')] if revision else [])
+                with self.server.inbox.measure_read():
+                    value,revision=self.server.catalog(limit,self.headers.get('If-None-Match'))
+                headers=[('ETag','"'+revision+'"')] if revision else []
+                if value is None:
+                    return self.reply(304,b'',"text/plain",extra_headers=headers)
+                return self.reply(200,value,extra_headers=headers)
             if parsed.path == '/api/chat-targets':
                 available=bool(self.server.new_chat and self.server.bridge.availability()['available'])
                 targets=self.server.new_chat.targets() if available else []
@@ -1352,6 +1462,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": "Chat not found."})
         except (ValueError,TypeError):
             return self.reply(400, {"error": "Invalid conversation history request."})
+        except (BrokenPipeError,ConnectionResetError):
+            # A phone navigation can cancel a read in the middle of the body.
+            self.close_connection=True
         except (sqlite3.Error, OSError):
             return self.reply(503, {"error": "Local history is unavailable or its schema has changed. No data was modified."})
 
@@ -1486,7 +1599,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload=self.read_payload()
                 revision=payload.get('revision')
                 if payload.get('operation') not in ('read','unread'):raise ValueError('Invalid read operation.')
-                accepted=self.server.inbox.mark_current(payload['thread_id'],revision,lambda:self.server.history.read_thread(payload['thread_id'])['message_revision'],payload['operation']=='unread')
+                accepted=self.server.inbox.mark_current(payload['thread_id'],revision,lambda:self.server.history.current_message_revision(payload['thread_id']),payload['operation']=='unread')
                 if not accepted:
                     return self.reply(409,{'error':'This conversation has newer messages. Refresh before marking it read.'})
                 return self.reply(200,{'updated':True})

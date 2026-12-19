@@ -5,6 +5,9 @@ const turnOutcomes={completed:'completed',interrupted:'paused',failed:'failed'};
 const inboxClock=new Intl.DateTimeFormat([],{hour:'numeric',minute:'2-digit'});
 const inboxDay=new Intl.DateTimeFormat([],{month:'short',day:'numeric'});
 const inboxYear=new Intl.DateTimeFormat([],{month:'short',day:'numeric',year:'numeric'});
+const shortDate={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'};
+const minuteFormat=new Intl.DateTimeFormat([],shortDate);
+const secondFormat=new Intl.DateTimeFormat([],{...shortDate,second:'2-digit'});
 const projectPalette=['blue','mint','violet','sand','rose','aqua'];
 window.CompanionConversation={
  projectTone(id){
@@ -86,9 +89,7 @@ window.CompanionConversation={
   if(!Number.isFinite(value)||value<=0||precision==='unknown')return 'Time unavailable';
   const date=new Date(value);
   if(!Number.isFinite(date.getTime()))return 'Time unavailable';
-  const options={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'};
-  if(precision==='second')options.second='2-digit';
-  return date.toLocaleString([],options);
+  return (precision==='second'?secondFormat:minuteFormat).format(date);
  },
  // Tab-scoped drafts survive a reload. Restore only after the paired session is known.
  draftMap(name){
