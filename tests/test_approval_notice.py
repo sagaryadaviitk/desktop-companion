@@ -82,3 +82,29 @@ class HistoryNoticeTests(unittest.TestCase):
         self.assertFalse(with_waiting_flag({},dict(status,type='idle')))
         status['activeFlags']=['waitingOnUserInput']
         self.assertIn('Input', with_waiting_flag({},status)['approvals'][0]['title'])
+
+    def test_wrapped_escalation_shows_only_the_reason_and_clears(self):
+        with tempfile.TemporaryDirectory() as root:
+            h = make_history(Path(root))
+            path = write_session(h)
+            lines = path.read_text().splitlines()
+            event = json.loads(lines[-2])
+            definition = """store("edit",`async(cmd,why,time)=>run(cmd,{sandbox_permissions:'require_escalated',justification:why,yield_time_ms:time})`)"""
+            invocation = """await eval(load('edit'))(`private command; echo "test"`, "Create a separate edit?",1)"""
+
+            def notices(script):
+                event['payload']['input'] = script
+                lines[-2] = json.dumps(event)
+                path.write_text('\n'.join(lines)+'\n')
+                return h.approval_notices([CHAT])
+
+            for script in [definition, invocation, definition+'\n'+invocation.replace('edit', 'other'),
+                           definition.replace('justification:why', 'justification:cmd')+'\n'+invocation]:
+                self.assertFalse(notices(script))
+            notice = notices(definition+'\n'+invocation)[CHAT]
+            self.assertEqual(notice['message'], 'Create a separate edit?')
+            self.assertNotIn('private command',str(notice))
+            self.assertFalse(notice['choices'])
+            with path.open('a') as f:
+                f.write(json.dumps(dict(type='response_item',payload=dict(type='custom_tool_call_output',call_id='call_test')))+'\n')
+            self.assertFalse(h.approval_notices([CHAT]))

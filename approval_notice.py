@@ -15,6 +15,21 @@ from read_cache import ReadCache
 ESCALATION = re.compile(r'''(?:,|\{)\s*["']?sandbox_permissions["']?\s*:\s*["']require_escalated["']\s*,\s*["']?justification["']?\s*:\s*("(?:[^"\\]|\\.){1,600}"|'[^'\\]{1,600}')\s*(?:,\s*["']?prefix_rule["']?\s*:\s*\[[^\]]{0,512}\])?\s*,?\s*\}\s*\)\s*\)?\s*;?\s*$''')
 
 
+# Some exec calls define and invoke a saved helper in one record. Require
+# both the escalation option and an invocation of that same helper. Never
+# evaluate JS, resolve stored code or display the command argument.
+HELPER = re.compile(r"""store\(\s*["']([\w.-]{1,64})["']\s*,\s*\x60async\s*\(\s*\w+\s*,\s*(\w+)(?:\s*,\s*\w+)*\s*\)\s*=>[^\x60]{1,512}?\bsandbox_permissions\s*:\s*["']require_escalated["']\s*,\s*justification\s*:\s*\2\b[^\x60]{0,512}\x60\s*\)""")
+INVOKE = re.compile(r"""^\s*;?\s*await\s+eval\(\s*load\(\s*["']([\w.-]{1,64})["']\s*\)\s*\)\s*\(\s*(?:\x60[^\x60]*\x60|"(?:[^"\\]|\\.)*"|'[^'\\]*')\s*,\s*("(?:[^"\\]|\\.){1,600}"|'[^'\\]{1,600}')\s*(?:,\s*\d+)*\s*\)\s*;?\s*$""")
+
+
+def helper_reason(script):
+    definition = HELPER.search(script)
+    if definition:
+        call = INVOKE.fullmatch(script[definition.end():])
+        if call and call[1] == definition[1]:
+            return json.loads(call[2]) if call[2].startswith('"') else call[2][1:-1]
+
+
 def reason_for(call):
     if call.get('type') == 'function_call' and call.get('name') == 'exec_command':
         args = json.loads(call.get('arguments', ''))
@@ -22,11 +37,14 @@ def reason_for(call):
             return args.get('justification') or 'A terminal command requested additional access.'
     if call.get('type') == 'custom_tool_call' and call.get('name') == 'exec':
         script = call.get('input')
-        if isinstance(script, str) and 'tools.exec_command(' in script:
+        if not isinstance(script, str) or 'require_escalated' not in script:
+            return
+        if 'tools.exec_command(' in script:
             match = ESCALATION.search(script[-2048:])
             if match:
                 value = match[1]
                 return json.loads(value) if value.startswith('"') else value[1:-1]
+        return helper_reason(script)
 
 
 class HistoryNotices:
