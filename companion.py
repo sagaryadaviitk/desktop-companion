@@ -169,6 +169,9 @@ def needs_history_notice(execution):
 class History:
     """Version-specific read-only adapter; internal schema changes fail visibly."""
 
+    PATCH_WINDOW = 100
+    PATCH_PREVIEW = 24_000
+
     def __init__(self, home, photos=None,personal_workspaces=None):
         self.home = Path(home).resolve()
         self.state = self.home / "state_5.sqlite"
@@ -715,25 +718,29 @@ class History:
         return thread
 
     def _changes(self, connection, thread_id):
-        def read():
-            # Plans and patches have independent windows. Routine commands
-            # cannot evict them. Only retain the redacted result.
-            rows = []
-            for kind, window in (('fileChange', 100), ('plan', 1)):
-                rows.extend(connection.execute(
+        def rows():
+            # Stream the independent windows. Generated patches can be several
+            # megabytes each, even when none of their text will be displayed.
+            for kind, window in (('fileChange', self.PATCH_WINDOW), ('plan', 1)):
+                yield from connection.execute(
                     'SELECT item_type,item_json,created_at_ms FROM thread_items WHERE thread_id=? AND item_type=? '
-                    'ORDER BY rollout_ordinal DESC LIMIT ?', (thread_id, kind, window)))
-            return self.public_activity(rows)
+                    'ORDER BY rollout_ordinal DESC LIMIT ?', (thread_id, kind, window))
+
+        def read():
+            return self.public_activity(rows())
 
         revision = self._item_versions(connection, [thread_id]).get(thread_id)
         if not isinstance(revision, str):
             return read()
         return self.changes_cache.get((thread_id, revision), read, ttl=15)
 
-    @staticmethod
-    def public_activity(rows):
+    @classmethod
+    def public_activity(cls, rows):
         """Allowlist recorded activity metadata; never return commands, arguments, logs or reasoning."""
-        plans=[];changes=[];seen_paths=set();patch_budget=300000
+        plans=[];changes=[];seen_paths=set();patch_budget=300_000
+        # Bound the input to redaction separately from the displayed text.
+        # Never slice a raw diff through a credential or private key.
+        scan_budget=cls.PATCH_WINDOW * cls.PATCH_PREVIEW
         for row in rows:
             try:value=json.loads(row["item_json"])
             except (ValueError,TypeError):continue
@@ -749,9 +756,16 @@ class History:
                     path=change["path"]
                     if path in seen_paths:continue
                     seen_paths.add(path)
-                    diff=redact(change.get("diff") if isinstance(change.get("diff"),str) else "")
-                    limit=min(24000,patch_budget);patch_budget-=min(len(diff),limit)
-                    changes.append({"path":redact(path),"diff":diff[:limit],"truncated":len(diff)>limit,"status":status})
+                    raw=change.get("diff") if isinstance(change.get("diff"),str) else ""
+                    limit=min(cls.PATCH_PREVIEW,patch_budget)
+                    if limit and len(raw)<=scan_budget:
+                        scan_budget-=len(raw)
+                        diff=redact(raw)
+                        preview,shortened=diff[:limit],len(diff)>limit
+                        patch_budget-=len(preview)
+                    else:
+                        preview,shortened="",bool(raw)
+                    changes.append({"path":redact(path),"diff":preview,"truncated":shortened,"status":status})
         return [],plans,changes  # Retain the activity field for older clients.
 
     def queue_contains(self, thread_id, queue_id):

@@ -965,7 +965,18 @@ function renderPanels(data){
   const expanded=new Set([...changes.querySelectorAll("details[open]")].map(item=>item.dataset.path));
   changes.replaceChildren(text("h3","Recorded file changes"),text("p","Latest edit recorded for each file in this chat.","panel-help"));
   if(!data.changes?.length)changes.append(text("p","No file patches are present in this chat’s recent saved activity.","empty-message"));
-  for(const change of data.changes||[]){const card=document.createElement("details");card.className="change-card";card.dataset.path=change.path;card.open=expanded.has(change.path);card.append(text("summary",change.path));card.append(text("p","Recorded status: "+change.status,"panel-help"));const pre=document.createElement("pre");pre.append(text("code",change.diff||"No patch text recorded."));card.append(pre);if(change.truncated)card.append(text("p","Patch preview shortened. Review the full change in the desktop app.","panel-help"));changes.append(card);}
+  for(const change of data.changes||[]){
+    const card=document.createElement("details");
+    card.className="change-card";card.dataset.path=change.path;card.open=expanded.has(change.path);
+    card.append(text("summary",change.path),text("p","Recorded status: "+change.status,"panel-help"));
+    if(change.diff){
+      const pre=document.createElement("pre");pre.append(text("code",change.diff));card.append(pre);
+    }else if(!change.truncated)card.append(text("p","No patch text recorded.","panel-help"));
+    if(change.truncated)card.append(text("p",change.diff
+      ?"Patch preview shortened. Review the full change on your Mac."
+      :"Preview unavailable for this large set of changes. Review the file on your Mac.","panel-help"));
+    changes.append(card);
+  }
   const details=el("details-panel");details.replaceChildren(text("h3","Conversation details"));
   const list=document.createElement("dl");for(const [label,value]of fields)list.append(text("dt",label),text("dd",value));details.append(list);
   for(const plan of data.plans||[]){details.append(text('h4','Saved plan'));const body=document.createElement('div');ChatMarkdown.render(body,plan.text);details.append(body);}

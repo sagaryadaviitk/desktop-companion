@@ -291,6 +291,18 @@ test('Details refreshes a renamed project and live model without replacing uncha
   data.title = 'Renamed chat';
   context.renderPanels(data);
   assert.ok(fieldValues().includes('Renamed chat'));
+  data.changes = [
+    {path:'generated.txt',status:'completed',diff:'',truncated:true},
+    {path:'empty.txt',status:'completed',diff:'',truncated:false},
+    {path:'normal.txt',status:'completed',diff:'+ ok',truncated:true}
+  ];
+  context.renderPanels(data);
+  const fileCards=context.el('changes-panel').children.filter(item=>item.dataset.path);
+  const lines=node=>[node.textContent,...node.children.flatMap(lines)].join(' ');
+  assert.match(lines(fileCards[0]),/Preview unavailable.*Mac/);
+  assert.doesNotMatch(lines(fileCards[0]),/No patch text/);
+  assert.match(lines(fileCards[1]),/No patch text recorded/);
+  assert.match(lines(fileCards[2]),/\+ ok.*shortened/);
 });
 
 test('message times keep the local date at rollover and show only recorded precision', () => {
