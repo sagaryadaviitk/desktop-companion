@@ -9,6 +9,7 @@ README.md
 RELEASE_NOTES.md
 SETUP.md
 access.py
+approval_notice.py
 approvals.py
 build_app.py
 cloudflare_fallback/README.md
@@ -33,12 +34,14 @@ native/ControlPolicies.swift
 native/Icon.swift
 native/SystemMap.swift
 new_chat.py
+permission_bridge.py
 photos.py
 power.py
 promotions.py
 questions.py
 read_cache.py
 remote_access.py
+render_progress.py
 report_assets.py
 requirements-shared.txt
 response_assets.py
@@ -50,6 +53,7 @@ tests/__init__.py
 tests/test_access.py
 tests/test_access_ui.cjs
 tests/test_appearance.cjs
+tests/test_approval_notice.py
 tests/test_approvals.py
 tests/test_approvals_ui.cjs
 tests/test_attachments.cjs
@@ -71,6 +75,7 @@ tests/test_mobile_transcript.py
 tests/test_native_policies.py
 tests/test_new_chat.cjs
 tests/test_new_chat.py
+tests/test_permission_bridge.py
 tests/test_photos.py
 tests/test_power.py
 tests/test_power_policy.py
@@ -81,6 +86,7 @@ tests/test_queue_ui.cjs
 tests/test_read_cache.py
 tests/test_refresh.cjs
 tests/test_remote_access.py
+tests/test_render_progress.py
 tests/test_response_assets.py
 tests/test_rpc_deadlines.py
 tests/test_runtime.py
