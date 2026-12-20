@@ -23,6 +23,7 @@ import subprocess
 import uuid
 
 from runtime import RuntimeUnavailable, SharedRuntime, RpcClient
+from approval_notice import with_waiting_flag
 from approvals import approval_views, pending_requests, response_for, ApprovalChanged
 from questions import live_question_ids
 
@@ -291,8 +292,11 @@ class DesktopClient:
                 'turn_id':turn if runtime=='active' else None,'checked_at':int(time.time()*1000),
                 'approval_count':len([r for r in pending_requests(state) if r.get('params',{}).get('threadId')==thread_id]),'question_count':len(question_ids),
                 'async_question_ids':question_ids}
-        if include_approvals:result['approvals']=approval_views(state,owner,redact)
-        return result
+        if include_approvals:
+            result['approvals']=approval_views(state,owner,redact)
+        elif result['approval_count']:
+            return result
+        return with_waiting_flag(result, state.get('threadRuntimeStatus',{}))
 
     def __enter__(self):return self
     def __exit__(self, *_):self.close()
@@ -446,6 +450,8 @@ class DesktopRuntime:
             after=client.conversation_state(thread_id,owner)
             if any(r.get('id')==params['requestId'] and type(r.get('id')) is type(params['requestId']) for r in pending_requests(after)):
                 raise RuntimeUnavailable('The desktop has not confirmed this response. Check the prompt on your Mac before trying again.')
+            if choice=='decline':
+                return {'state':'answered','message':'Your Mac accepted the decline for this request.'}
             return {'state':'answered','message':'Response accepted by your desktop. The requested action may still be running.'}
 
     @staticmethod

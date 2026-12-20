@@ -9,14 +9,52 @@ window.CompanionShell=(()=>{
   if(typeof navigator.vibrate!=='function')return false;
   try{return navigator.vibrate(kind==='complete'?6:10)===true;}catch(_){return false;}
  }
- function sizeInput(input,maxHeight=Math.min(160,window.innerHeight*.3),expanded=false){
+ // iOS can blur the editor before the keyboard moves, or briefly focus a
+ // button while switching fields. Keep the full height until it actually returns.
+ function keyboardTracker(){
+  let baseline=0,width=0,open=false;
+  return {
+   reset(){baseline=width=0;open=false;},
+   update(visible,layout,currentWidth,editing){
+    if(width!==currentWidth){width=currentWidth;baseline=layout;open=false;}
+    if(!editing&&!open)baseline=Math.max(layout,visible);
+    else baseline=Math.max(baseline,layout,visible);
+    open=(editing||open)&&baseline-visible>(open?80:120);
+    if(!open&&!editing)baseline=layout;
+    return open;
+   }
+  };
+ }
+ // Scroll only the dialog's own content and only when the focused control
+ // would be clipped. Let readers scroll freely after the keyboard settles.
+ function revealEditor(input){
+  const dialog=input?.closest('dialog[open]');
+  if(!dialog||!input.matches('textarea,input:not([type=radio],[type=checkbox]),select'))return;
+  const container=input.closest('.queue-dialog-body')||dialog;
+  const action=input.closest('.question-form')?.querySelector('button[type=submit],.primary-button')||
+   input.closest('#rename-form')?.querySelector('#rename-save');
+  const bounds=container.getBoundingClientRect(),field=input.getBoundingClientRect();
+  const actionBottom=action?.getBoundingClientRect().bottom||field.bottom;
+  const bottom=actionBottom-field.top<=bounds.height-16?actionBottom:field.bottom;
+  if(field.top<bounds.top+6)container.scrollTop+=field.top-bounds.top-6;
+  else if(bottom>bounds.bottom-6)container.scrollTop+=bottom-bounds.bottom+6;
+ }
+ // Bound the editor against the visible viewport, including the keyboard.
+ // Leave space for the two headers, attachment tray and bottom controls.
+ function draftHeight(height,expanded,phone,photos,prompt=false){
+  const preferred=expanded?Math.max(96,Math.min(height*.58,height-220,520)):Math.max(72,Math.min(158,height*.29));
+  if(!phone)return preferred;
+  const available=height-190-(photos?66:0)-(prompt?44:0);
+  return Math.max(44,Math.floor(Math.min(preferred,available)));
+ }
+ function sizeInput(input,maxHeight=Math.min(160,window.innerHeight*.3),expanded=false,minimum=52){
   const width=input.clientWidth;if(!width)return;
-  const signature=JSON.stringify([input.value,width,maxHeight,expanded]);if(sizes.get(input)===signature)return;
+  const signature=JSON.stringify([input.value,width,maxHeight,expanded,minimum]);if(sizes.get(input)===signature)return;
   sizes.set(input,signature);
   if(expanded){input.style.height=maxHeight+'px';return;}
   // Do not collapse a focused, empty textarea on every photo/status update.
-  if(!input.value){if(input.style.height!=='52px')input.style.height='52px';return;}
-  input.style.height='auto';input.style.height=Math.min(Math.max(52,input.scrollHeight),maxHeight)+'px';
+  if(!input.value){if(input.style.height!==minimum+'px')input.style.height=minimum+'px';return;}
+  input.style.height='auto';input.style.height=Math.min(Math.max(minimum,input.scrollHeight),maxHeight)+'px';
  }
  function repaintCaret(input){
   requestAnimationFrame(()=>{
@@ -28,20 +66,26 @@ window.CompanionShell=(()=>{
   });
  }
  function installKeyboard({isMobile}){
-  const input=document.getElementById('instruction');let gesture=null;
-  const selecting=()=>window.getSelection?.()?.isCollapsed===false||input.selectionStart!==input.selectionEnd;
+  const reply=document.getElementById('instruction'),first=document.getElementById('new-chat-prompt');
+  let gesture=null;
+  const selecting=input=>window.getSelection?.()?.isCollapsed===false||input.selectionStart!==input.selectionEnd;
   const zoomed=()=>Math.abs((window.visualViewport?.scale||1)-1)>.05;
   const cancel=()=>{gesture=null;};
   document.addEventListener('touchstart',event=>{
    cancel();
-   if(!isMobile()||event.touches.length!==1||zoomed()||document.activeElement!==input||!document.body.classList.contains('keyboard-open')||document.querySelector('dialog[open]')||selecting())return;
-   const target=event.target;
-   if(!(target instanceof Element)||!target.closest('#messages')||target.closest('a,button,input,textarea,select,[contenteditable],.code-block,.table-scroll'))return;
-   const touch=event.touches[0];gesture={x:touch.clientX,y:touch.clientY,finger:touch.identifier};
+   if(!isMobile()||event.touches.length!==1||zoomed()||!document.body.classList.contains('keyboard-open'))return;
+   const input=document.activeElement,target=event.target;
+   if(!input||!(target instanceof Element))return;
+   if(input===reply){
+    if(document.querySelector('dialog[open]')||!target.closest('#messages,.composer-area'))return;
+   }else if(input!==first||!target.closest('#new-chat-dialog .new-composer'))return;
+   if(selecting(input)||target.closest('a,button,input,textarea,select,[contenteditable],.code-block,.table-scroll,.photo-menu'))return;
+   const touch=event.touches[0];gesture={input,x:touch.clientX,y:touch.clientY,finger:touch.identifier};
   },{passive:true});
   document.addEventListener('touchmove',event=>{
    if(!gesture)return;
-   if(event.touches.length!==1||document.activeElement!==input||selecting()||zoomed()){cancel();return;}
+   const {input}=gesture;
+   if(event.touches.length!==1||document.activeElement!==input||selecting(input)||zoomed()){cancel();return;}
    const touch=event.touches[0];if(touch.identifier!==gesture.finger){cancel();return;}
    const dy=touch.clientY-gesture.y,dx=Math.abs(touch.clientX-gesture.x);
    if(dy< -12||(dx>18&&dx>Math.abs(dy))){cancel();return;}
@@ -52,5 +96,5 @@ window.CompanionShell=(()=>{
   document.addEventListener('touchend',cancel,{passive:true});
   document.addEventListener('touchcancel',cancel,{passive:true});
  }
- return {standalone,haptic,sizeInput,repaintCaret,installKeyboard};
+ return {standalone,haptic,keyboardTracker,revealEditor,draftHeight,sizeInput,repaintCaret,installKeyboard};
 })();

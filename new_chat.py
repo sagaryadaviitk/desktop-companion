@@ -59,9 +59,9 @@ class NewChat:
 
     def metadata(self,thread_id):
         with closing(sqlite3.connect((self.home/'state_5.sqlite').as_uri()+'?mode=ro',uri=True)) as db:
-            row=db.execute("SELECT project_id,COALESCE(NULLIF(name,''),title),cwd FROM threads WHERE id=?",(thread_id,)).fetchone()
+            row=db.execute("SELECT project_id,COALESCE(NULLIF(name,''),title),cwd,model FROM threads WHERE id=?",(thread_id,)).fetchone()
         if row is None:raise RuntimeUnavailable('The created chat has not appeared in desktop history. Check Recent before retrying.')
-        return {'project_id':row[0],'name':row[1],'cwd':row[2]}
+        return {'project_id':row[0],'name':row[1],'cwd':row[2],'model':row[3]}
 
     def verify_target(self,thread_id,target_id):
         target=next((target for target in self._targets() if target['id']==target_id),None)
@@ -121,7 +121,7 @@ class NewChat:
         return {'state':'created','thread_id':identity,'model':model,'effort':effort,
                 'message':'Copy created. Your original chat is unchanged.'}
 
-    def create(self, target_id, title=''):
+    def create(self, target_id, title='', *, model=None):
         target = next((target for target in self._targets() if target['id']==target_id), None)
         if target is None or not target['available']:
             raise ValueError('Choose an available project or Personal chat.')
@@ -132,6 +132,8 @@ class NewChat:
         if target_id=='personal':
             self.workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
         params = {'cwd':str(target['path']), 'projectId':target['project_id'], 'historyMode':'paginated', 'ephemeral':False}
+        if model:
+            params['model'] = model
         named = not title.strip()
         with self.client_factory([self.executable,'app-server','--stdio'], timeout=10) as client:
             thread = client.call('thread/start', params).get('thread',{})
@@ -143,15 +145,28 @@ class NewChat:
                     client.call('thread/name/set', {'threadId':thread_id,'name':title.strip()})
                     named = True
                 except (OSError,RuntimeUnavailable):pass  # Creation already succeeded; never create a duplicate.
+            # thread/start chooses a session model. Persist it before the desktop
+            # can open the thread, then verify through the read-only saved index.
+            if model:
+                try:
+                    client.call('thread/settings/update', {'threadId':thread_id, 'model':model})
+                except (OSError,RuntimeUnavailable):
+                    # Even a lost response can have committed. Only trust the index.
+                    pass
             # Naming may be the first durable write. Wait briefly for the index before verifying the binding.
             verified = False
             deadline = time.monotonic() + 2
             metadata = None
-            while metadata is None:
-                try:metadata = self.metadata(thread_id)
-                except RuntimeUnavailable:
-                    if time.monotonic() >= deadline:break
-                    time.sleep(.08)
+            while True:
+                try:
+                    metadata = self.metadata(thread_id)
+                    if not model or metadata['model'] == model:
+                        break
+                except (RuntimeUnavailable, sqlite3.Error):
+                    metadata = None
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(.08)
             if metadata:
                 try:
                     if metadata['project_id'] != target['project_id']:
@@ -161,7 +176,7 @@ class NewChat:
                 except (OSError,ValueError,TypeError,sqlite3.Error,RuntimeUnavailable):pass
         opened = False
         try:
-            if verified:
+            if verified and (not model or metadata['model']==model):
                 self.opener(thread_id)
                 opened = True
         except (OSError,subprocess.SubprocessError):pass

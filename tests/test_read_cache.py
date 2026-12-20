@@ -47,6 +47,24 @@ class ReadCacheTests(unittest.TestCase):
             release.set();self.assertEqual(first.result(3),'before mutation')
         self.assertEqual(cache.get('one',lambda:'unexpected',10),'after mutation')
 
+    def test_slow_probes_share_one_future_and_cannot_refill_after_invalidation(self):
+        cache=ReadCache();entered=threading.Event();release=threading.Event()
+        def observe():
+            entered.set();release.wait(3);return 'old'
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            old=cache.submit(pool,'status',observe,10,limit=2)
+            self.assertTrue(entered.wait(3))
+            self.assertIs(cache.submit(pool,'status',observe,10,limit=2),old)
+            queued=cache.submit(pool,'queued',lambda:'stale',10,limit=2)
+            self.assertIsNone(cache.submit(pool,'other',observe,10,limit=2))
+            cache.clear()
+            self.assertIsNone(cache.submit(pool,'status',observe,10,limit=2))
+            release.set()
+            self.assertEqual(old.result(3),'old')
+            with self.assertRaises(RuntimeError):queued.result(3)
+            self.assertEqual(cache.submit(pool,'status',lambda:'new',10).result(3),'new')
+            self.assertEqual(cache.get('status',lambda:'wrong',10),'new')
+
     def test_cache_is_bounded_and_least_recently_used(self):
         cache=ReadCache(capacity=2)
         for name in ('one','two','one','three'):cache.get(name,lambda:name,10)

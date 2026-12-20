@@ -118,6 +118,7 @@ def build_request(request,state,owner,redact=lambda s:s):
             view.update(kind='network',title='Approve network access');detail('Network request',network)
         else:detail('Command' if params.get('kind','command')=='command' else 'Input to running command',params.get('command'))
         detail('Working folder',params.get('cwd'));detail('Environment',params.get('environmentId'))
+        detail('Additional permissions',params.get('additionalPermissions'))
         detail('Proposed command rule',params.get('proposedExecpolicyAmendment'))
         detail('Proposed network rules',params.get('proposedNetworkPolicyAmendments'))
         if not network and not params.get('command'):complete=False

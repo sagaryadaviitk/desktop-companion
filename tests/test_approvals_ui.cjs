@@ -9,7 +9,7 @@ function walk(e){return [e,...e.children.flatMap(walk)];}
 function fixture(submit=async()=>({state:'answered',message:'Accepted'})){
  const context={window:{}},document={createElement:t=>new Element(t)};
  vm.runInNewContext(fs.readFileSync(__dirname+'/../web/approvals.js','utf8'),context);
- const nodes=Object.fromEntries(['dialog','banner','panel','close','summary'].map(id=>[id,new Element()])),calls=[];
+ const nodes=Object.fromEntries(['dialog','banner','panel','close','summary','heading'].map(id=>[id,new Element()])),calls=[];
  const ui=context.window.CompanionApprovals.create({...nodes,document,submit:async payload=>{calls.push(payload);return submit(payload);}});
  const request={id:'one',revision:'revision',kind:'command',title:'Approve command',message:'Review this',details:[{label:'Command',text:'<script>alert(1)</script>'}],fields:[],choices:[{id:'allow',label:'Allow once',scope:'Only this request'},{id:'decline',label:'Decline'}]};
  const update=(requests=[request],connected=true,thread='chat')=>ui.update({thread,visible:true,connected,requests});
@@ -61,4 +61,47 @@ test('live question counts override stale catalog questions in the To reply filt
  assert.equal(ctx.questionCount({id:'chat',question_count:13}),0);
  ctx.currentStatus.execution.chat.question_count=2;assert.equal(ctx.questionCount({id:'chat',question_count:13}),2);
  assert.equal(ctx.questionCount({id:'unloaded',question_count:1}),1);
+});
+
+test('a replaced approval or offline button cannot decide a later prompt',async()=>{
+ const f=fixture(),old=button(f,'Allow once');
+ f.update([{...f.request,revision:'replacement'}]);
+ await old.emit('click');assert.equal(f.calls.length,0);
+ f.update([f.request],false);assert.equal(f.banner.disabled,true);
+ f.update();assert.equal(f.banner.disabled,false);
+ await button(f,'Decline').emit('click');assert.equal(f.calls[0].choice,'decline');
+});
+
+test('history notices have no controls and disappear on resolution',()=>{
+ const f=fixture();
+ f.update([{...f.request,kind:'notice'}]);
+ assert.equal(f.summary.textContent,'May need approval on Mac');
+ assert.equal(walk(f.panel).some(n=>n.tag==='form'||n.tag==='button'),false);
+ f.update([]);assert.equal(f.dialog.open,false);assert.equal(f.banner.hidden,true);
+});
+
+test('history leads with the recorded reason and never invites a decision',()=>{
+ const f=fixture();
+ const item={...f.request,kind:'notice',source:'history',recorded_at:1700000000000,choices:[],details:[]};
+ f.update([item]);
+ assert.equal(f.heading.textContent,'Check on Mac');
+ assert.equal(walk(f.panel).find(n=>n.tag==='h3').textContent,item.message);
+ assert.ok(walk(f.panel).some(n=>/^Terminal · .*\d/.test(n.textContent)));
+ f.update([item,{...item,id:'two'}]);
+ assert.equal(f.summary.textContent,'2 requests on Mac');
+ f.update([item,{...f.request,id:'live'}]);
+ assert.equal(f.summary.textContent,'2 requests to review');
+ assert.equal(walk(f.panel).filter(n=>n.tag==='button').length,2);
+ f.update([f.request]);assert.equal(f.heading.textContent,'Review request');
+});
+
+test('decline-only prompts submit a refusal without any form or stop decision',async()=>{
+ const f=fixture();
+ f.update([{...f.request,desktop_only:true,choices:[{id:'decline',label:'Decline'},{id:'cancel',label:'Stop turn'}],fields:[{id:'private',required:true}]}]);
+ assert.equal(f.summary.textContent,'Decline available');
+ assert.equal(button(f,'Allow once'),undefined);
+ assert.equal(walk(f.panel).some(n=>n.tag==='textarea'),false);
+ await button(f,'Decline').emit('click');
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0].choice,'decline');
+ assert.equal(Object.keys(f.calls[0].answers).length,0);
 });

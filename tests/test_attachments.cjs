@@ -33,3 +33,45 @@ test('completed image paste reanchors the input caret only in its original chat'
  const f=fixture();await f.nodes.instruction.listeners.paste({clipboardData:{files:[{type:'image/png'}],getData:()=>''},preventDefault(){}});assert.equal(f.repainted[0],f.nodes.instruction);
  const switched=fixture();const pending=switched.nodes.instruction.listeners.paste({clipboardData:{files:[{type:'image/png'}],getData:()=>''},preventDefault(){}});switched.switch();await pending;assert.equal(switched.repainted.length,0);
 });
+
+function previewFixture(){
+ const context={window:{},URL,location:new URL('https://paired.example/?chat=sample')};
+ vm.runInNewContext(source,context);
+ const links=[];
+ function link(path,kind='image',img=null){
+  const node={href:new URL(path,context.location).href,dataset:{preview:kind},textContent:'Preview',
+   querySelector:()=>img,closest:()=>({querySelectorAll:()=>links.filter(x=>x.dataset.preview==='image')})};
+  links.push(node);return node;
+ }
+ return {link,gallery:context.window.CompanionViewer.gallery};
+}
+test('viewer groups unique image URLs in order and keeps media players separate',()=>{
+ const {link,gallery}=previewFixture();
+ const first=link('/api/photos/1'),video=link('/api/response/test/project/clip','video');
+ link('/api/photos/1');link('/api/response/test/queued/q/1');
+ link('https://other.example/api/photos/2');link('/api/chats');
+ assert.deepEqual(Array.from(gallery(first),item=>new URL(item.url).pathname),['/api/photos/1','/api/response/test/queued/q/1']);
+ assert.equal(gallery(video).length,1);
+});
+test('remote images require a previously loaded matching HTTPS image',()=>{
+ const {link,gallery}=previewFixture();
+ const src='https://site.example/cover.jpg';
+ assert.equal(gallery(link(src,'remote')).length,0);
+ assert.equal(gallery(link(src,'remote',{src,naturalWidth:0})).length,0);
+ assert.equal(gallery(link(src+'?other','remote',{src,naturalWidth:10})).length,0);
+ assert.equal(gallery(link(src,'remote',{src,naturalWidth:10})).length,1);
+});
+
+test('a library selection stays bound to the chat where the picker opened',async()=>{
+ for(const branch of ['same','switch','offline','cancel']){
+  const f=fixture(),picker=f.nodes['photo-input'];
+  f.nodes['choose-photo'].listeners.click();
+  if(branch==='switch')f.switch();
+  if(branch==='offline')f.disable();
+  if(branch!=='cancel')picker.files=[{name:'demo.png',type:'image/png'}];
+  await picker.listeners.change();
+  assert.equal(f.added.length,branch==='same'?1:0);
+  assert.equal(picker.value,'');
+  assert.equal(f.errors.length,['switch','offline'].includes(branch)?1:0);
+ }
+});

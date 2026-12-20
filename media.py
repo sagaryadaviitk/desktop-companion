@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
+import threading
 import time
 
 
@@ -35,19 +37,88 @@ def byte_range(value, size):
     return first, last
 
 
+def clone_snapshot(source, destination):
+    """Share data blocks on macOS while keeping an independent, owner-only snapshot."""
+    if sys.platform != 'darwin':
+        return False
+    import ctypes
+    import errno
+    library = ctypes.CDLL(None, use_errno=True)
+    clone = library.fclonefileat
+    clone.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+    clone.restype = ctypes.c_int
+    # Avoid importing resource forks, Finder comments or other source metadata.
+    names = ctypes.create_string_buffer(4096)
+    size = library.flistxattr(source.fileno(), names, len(names), 0)
+    if size < 0 or names.raw[:size] not in (b'', b'com.apple.provenance\0'):
+        return False
+    directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if clone(source.fileno(), directory, os.fsencode(destination.name), 0) != 0:
+            code = ctypes.get_errno()
+            if code in (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL):
+                return False
+            raise OSError(code, os.strerror(code))
+    finally:
+        os.close(directory)
+    os.chmod(destination, 0o600)
+    return True
+
+
+@contextmanager
+def staged_snapshot(source, directory):
+    """Hash the staged bytes, never a source that could change before publication."""
+    with tempfile.TemporaryDirectory(prefix='.publishing-', dir=directory) as staging:
+        path = Path(staging) / 'snapshot'
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as original:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError('Unsupported media asset')
+            if clone_snapshot(original, path):
+                with path.open('rb') as snapshot:
+                    digest = hashlib.file_digest(snapshot, 'sha256')
+            else:
+                digest = hashlib.sha256()
+                with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as copied:
+                    while chunk := original.read(256 * 1024):
+                        copied.write(chunk)
+                        digest.update(chunk)
+        yield path, digest.hexdigest()
+
+
 class MediaStore:
     def __init__(self, root):
         self.root = Path(root)
+        self._index_lock = threading.Lock()
+        self._signature = self._index = None
 
     def _records(self):
+        # Open only for an explicit clip or publishing request. Repeated range
+        # requests need one parsed index per file version, with no watcher.
+        if self.root.is_symlink():
+            raise ValueError('Media index unavailable')
         path = self.root / 'index.json'
-        if not path.exists(): return {}
-        if self.root.is_symlink() or path.is_symlink() or path.stat().st_size > 1_000_000:
-            raise ValueError('Media index unavailable')
-        data = json.loads(path.read_text())
-        if not isinstance(data, dict) or data.get('schema') != 1 or not isinstance(data.get('items'), dict):
-            raise ValueError('Media index unavailable')
-        return data['items']
+        with self._index_lock:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                return {}
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1_000_000:
+                raise ValueError('Media index unavailable')
+            version = (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+            if self._signature != version:
+                with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as src:
+                    if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+                        raise ValueError('Media index unavailable')
+                    raw=src.read(1_000_001)
+                if len(raw)>1_000_000:
+                    raise ValueError('Media index unavailable')
+                data=json.loads(raw)
+                if not isinstance(data,dict) or data.get('schema')!=1 or not isinstance(data.get('items'),dict):
+                    raise ValueError('Media index unavailable')
+                self._signature,self._index=version,data['items']
+            return self._index
 
     @staticmethod
     def _asset(record, role):
@@ -59,21 +130,29 @@ class MediaStore:
             raise FileNotFoundError('Media unavailable')
         return asset
 
+    def _describe(self,identifier,record):
+        if not ITEM_ID.fullmatch(identifier) or not isinstance(record,dict):
+            raise FileNotFoundError('Media unavailable')
+        video=self._asset(record,'video')
+        item={key:record.get(key) for key in ('title','description','version','duration_seconds')}
+        item.update(id=identifier,mime=video['mime'],bytes=video['bytes'])
+        for role in ('video','poster','captions'):
+            try:asset=self._asset(record,role)
+            except FileNotFoundError:continue
+            item[role+'_url']=f"/api/media/{identifier}/{role}?v={asset['name'].split('.')[0]}"
+        item['download_url']=item['video_url'].replace('/video?', '/download?')
+        return item
+
+    def describe(self,identifier):
+        return self._describe(identifier,self._records().get(identifier))
+
     def catalog(self):
-        items = []
-        for identifier, record in self._records().items():
-            if not ITEM_ID.fullmatch(identifier) or not isinstance(record, dict): continue
-            try: video = self._asset(record, 'video')
-            except FileNotFoundError: continue
-            item = {key: record.get(key) for key in ('title', 'description', 'version', 'duration_seconds')}
-            item.update(id=identifier, mime=video['mime'], bytes=video['bytes'])
-            for role in ('video', 'poster', 'captions'):
-                try: asset = self._asset(record, role)
-                except FileNotFoundError: continue
-                item[role + '_url'] = f"/api/media/{identifier}/{role}?v={asset['name'].split('.')[0]}"
-            item['download_url'] = item['video_url'].replace('/video?', '/download?')
-            items.append(item)
-        return sorted(items, key=lambda item: item['id'])
+        """Compatibility for local publishing scripts. Never served over HTTP."""
+        items=[]
+        for key,record in self._records().items():
+            try:items.append(self._describe(key,record))
+            except FileNotFoundError:continue
+        return sorted(items,key=lambda item:item['id'])
 
     @contextmanager
     def open_asset(self, identifier, role, version=None):
@@ -102,10 +181,7 @@ class MediaStore:
                              duration_seconds, poster, captions)
 
     def publish_image(self, source, identifier, title):
-        """Explicit image snapshot for chat, using the existing authenticated poster route.
-
-        Image-only records do not appear as videos in the review library.
-        """
+        """Share one image in chat using the authenticated poster route."""
         if source is None:
             raise ValueError('An image source is required')
         return self._publish(None, identifier, title, poster=source, image_only=True)
@@ -123,61 +199,64 @@ class MediaStore:
         with lock.open('a') as guard:
             os.chmod(lock, 0o600)
             fcntl.flock(guard, fcntl.LOCK_EX)
-            records = self._records()
+            records = self._records().copy()
             if image_only and 'video' in records.get(identifier, {}).get('assets', {}):
                 raise ValueError('An image cannot replace an existing video item')
             directory = self.root / identifier
             if directory.is_symlink(): raise ValueError('Invalid media directory')
             directory.mkdir(mode=0o700, exist_ok=True)
-            assets = {}
-            for role, source_path in [('video', source), ('poster', poster), ('captions', captions)]:
-                if source_path is None: continue
-                source_path = Path(source_path)
-                suffix = source_path.suffix.lower()
-                if suffix == '.jpeg': suffix = '.jpg'
-                allowed = {'video': ('.mp4', '.webm'), 'poster': ('.png', '.jpg'), 'captions': ('.vtt',)}[role]
-                if suffix not in allowed or not source_path.is_file() or source_path.is_symlink():
-                    raise ValueError('Unsupported media asset')
-                if role != 'video' and source_path.stat().st_size > 20_000_000:
-                    raise ValueError('Supporting asset is too large')
-                if role == 'captions' and not source_path.read_text().lstrip('\ufeff').startswith('WEBVTT'):
-                    raise ValueError('Captions must be WebVTT')
-                fd, temporary = tempfile.mkstemp(prefix='.publishing-', dir=directory)
+            created = []
+            try:
+                assets = {}
+                for role, source_path in [('video', source), ('poster', poster), ('captions', captions)]:
+                    if source_path is None: continue
+                    source_path = Path(source_path)
+                    suffix = source_path.suffix.lower()
+                    if suffix == '.jpeg': suffix = '.jpg'
+                    allowed = {'video': ('.mp4', '.webm'), 'poster': ('.png', '.jpg'), 'captions': ('.vtt',)}[role]
+                    if suffix not in allowed or not source_path.is_file() or source_path.is_symlink():
+                        raise ValueError('Unsupported media asset')
+                    if role != 'video' and source_path.stat().st_size > 20_000_000:
+                        raise ValueError('Supporting asset is too large')
+                    if role == 'captions' and not source_path.read_text().lstrip('\ufeff').startswith('WEBVTT'):
+                        raise ValueError('Captions must be WebVTT')
+                    with staged_snapshot(source_path, directory) as (temporary, digest):
+                        target = directory / (digest + suffix)
+                        if target.exists() or target.is_symlink():
+                            if target.is_symlink() or not target.is_file() or target.stat().st_size != Path(temporary).stat().st_size:
+                                raise ValueError('Existing media snapshot is invalid')
+                            existing_digest = hashlib.sha256()
+                            with target.open('rb') as existing:
+                                while chunk := existing.read(256 * 1024): existing_digest.update(chunk)
+                            if existing_digest.hexdigest() != digest:
+                                raise ValueError('Existing media snapshot is invalid')
+                        else:
+                            os.replace(temporary, target)
+                            created.append(target)
+                        info = target.stat()
+                        assets[role] = {'name': target.name, 'mime': TYPES[suffix], 'bytes': info.st_size, 'mtime_ns': info.st_mtime_ns}
+                records[identifier] = {'title': title.strip(), 'description': description, 'version': version,
+                                       'duration_seconds': duration_seconds, 'published_at': int(time.time()), 'assets': assets}
+                fd, temporary = tempfile.mkstemp(prefix='.index-', dir=self.root)
                 try:
-                    digest = hashlib.sha256()
-                    with source_path.open('rb') as original, os.fdopen(fd, 'wb') as copied:
-                        while chunk := original.read(256 * 1024):
-                            copied.write(chunk); digest.update(chunk)
-                    target = directory / (digest.hexdigest() + suffix)
-                    if target.exists() or target.is_symlink():
-                        if target.is_symlink() or not target.is_file() or target.stat().st_size != Path(temporary).stat().st_size:
-                            raise ValueError('Existing media snapshot is invalid')
-                        existing_digest = hashlib.sha256()
-                        with target.open('rb') as existing:
-                            while chunk := existing.read(256 * 1024): existing_digest.update(chunk)
-                        if existing_digest.hexdigest() != digest.hexdigest():
-                            raise ValueError('Existing media snapshot is invalid')
-                    else:
-                        os.replace(temporary, target)
-                    info = target.stat()
-                    assets[role] = {'name': target.name, 'mime': TYPES[suffix], 'bytes': info.st_size, 'mtime_ns': info.st_mtime_ns}
+                    with os.fdopen(fd, 'w') as stream:
+                        json.dump({'schema': 1, 'items': records}, stream, indent=2); stream.write('\n')
+                        if stream.tell() > 1_000_000:
+                            raise ValueError('Media index capacity exceeded')
+                    os.replace(temporary, self.root / 'index.json')
                 finally:
                     if os.path.exists(temporary): os.unlink(temporary)
-            records[identifier] = {'title': title.strip(), 'description': description, 'version': version,
-                                   'duration_seconds': duration_seconds, 'published_at': int(time.time()), 'assets': assets}
-            fd, temporary = tempfile.mkstemp(prefix='.index-', dir=self.root)
-            try:
-                with os.fdopen(fd, 'w') as stream:
-                    json.dump({'schema': 1, 'items': records}, stream, indent=2); stream.write('\n')
-                os.replace(temporary, self.root / 'index.json')
-            finally:
-                if os.path.exists(temporary): os.unlink(temporary)
+            except Exception:
+                # Do not strand a new video if its poster, captions or index failed.
+                for path in created:
+                    path.unlink(missing_ok=True)
+                raise
         if image_only:
             asset = assets['poster']
             return {'id': identifier, 'title': title.strip(),
                     'image_url': f"/api/media/{identifier}/poster?v={asset['name'].split('.')[0]}",
                     'bytes': asset['bytes']}
-        return next(item for item in self.catalog() if item['id'] == identifier)
+        return self._describe(identifier,records[identifier])
 
 
 def main():
@@ -190,7 +269,7 @@ def main():
     parser.add_argument('--duration', type=float)
     parser.add_argument('--poster', type=Path)
     parser.add_argument('--captions', type=Path)
-    parser.add_argument('--image-only', action='store_true', help='Share only a JPEG/PNG in chat, outside the video library.')
+    parser.add_argument('--image-only', action='store_true', help='Share a JPEG or PNG directly in chat.')
     args = parser.parse_args()
     store = MediaStore(Path(__file__).resolve().parent / '.state' / 'media')
     if args.image_only:

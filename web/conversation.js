@@ -1,20 +1,167 @@
 "use strict";
 // Transient delivery receipts, independent reads, and deliberate scroll following.
 // Command delivery is handled by the composer.
+const turnOutcomes={completed:'completed',interrupted:'paused',failed:'failed'};
+const inboxClock=new Intl.DateTimeFormat([],{hour:'numeric',minute:'2-digit'});
+const inboxDay=new Intl.DateTimeFormat([],{month:'short',day:'numeric'});
+const inboxYear=new Intl.DateTimeFormat([],{month:'short',day:'numeric',year:'numeric'});
+const shortDate={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'};
+const minuteFormat=new Intl.DateTimeFormat([],shortDate);
+const secondFormat=new Intl.DateTimeFormat([],{...shortDate,second:'2-digit'});
+const projectPalette=['blue','mint','violet','sand','rose','aqua'];
 window.CompanionConversation={
+ // A single, display-only first page. Never persist unread receipts, live
+ // controls, question IDs, files or the session credential with it.
+ inboxPreview(clock=Date.now){
+   const key='companion.inbox.v1';
+   let scope;
+   function clear(){try{sessionStorage.removeItem(key);}catch(_){}}
+   function row({id,title,workspace,project_key,preview,preview_role,preview_more,last_activity_at,pinned}){
+     if(typeof id!=='string'||!/^[-a-zA-Z0-9_]{1,100}$/.test(id)||typeof title!=='string')throw Error('Invalid chat');
+     return {id,title,workspace,project_key,preview,preview_role,preview_more,last_activity_at,pinned,previewOnly:true};
+   }
+   return {
+     clear(){scope=null;clear();},
+     available(){try{return Boolean(sessionStorage.getItem(key));}catch(_){return false;}},
+     opening(rows){
+       try{return Array.isArray(rows)?rows.slice(0,10).map(row):[];}catch(_){return [];}
+     },
+     restore(session){
+       scope=session;
+       try{
+         const saved=JSON.parse(sessionStorage.getItem(key));
+         if(!saved)return [];
+         const age=clock()-saved.at;
+         if(!scope||saved.scope!==scope||!(age>=0&&age<300000)||!Array.isArray(saved.rows)||saved.rows.length>40){
+           clear();return [];
+         }
+         return saved.rows.map(row);
+       }catch(_){clear();return [];}
+     },
+     save(chats){
+       if(!scope)return;
+       try{
+         const rows=chats.slice(0,40).map(row);
+         if(!rows.length){clear();return;}
+         const encode=()=>JSON.stringify({scope,at:clock(),rows});
+         let value=encode();
+         if(value.length>48000){
+           for(const item of rows)delete item.preview_more;
+           value=encode();
+         }
+         if(value.length<=48000)sessionStorage.setItem(key,value);
+         else clear();
+       }catch(_){clear();}
+     }
+   };
+ },
+ // Read-only previews stay in this tab. Never carry actions or delivery state across selections.
+ recentChats(clock=Date.now){
+   const pages=new Map();
+   let scope;
+   return {
+     bind(value){if(scope!==value){pages.clear();scope=value;}},
+     clear(){pages.clear();scope=null;},
+     remember(id,data){
+       pages.delete(id);
+       if(!scope||!data.messages?.length)return;
+       const messages=data.messages.slice(-24).map(({id,role,phase,text,timestamp,timestamp_precision,photos,ordinal})=>
+         ({id,role,phase,text,timestamp,timestamp_precision,photos,ordinal}));
+       const page=JSON.stringify({messages,responses:data.responses||[]});
+       if(page.length>192*1024)return;
+       pages.set(id,{page,time:clock()});
+       if(pages.size>6)pages.delete(pages.keys().next().value);
+     },
+     get(id){
+       const entry=pages.get(id);
+       if(!entry)return;
+       pages.delete(id);
+       if(clock()-entry.time>=300000)return;
+       pages.set(id,entry);
+       return JSON.parse(entry.page);
+     }
+   };
+ },
+ projectTone(id){
+  if(!id||id==='personal')return 'personal';
+  let hash=0;
+  for(const char of id)hash=(Math.imul(hash,31)+char.codePointAt(0))>>>0;
+  return projectPalette[hash%projectPalette.length];
+ },
+ // Allocate saved projects first so a newly loaded folder never displaces one.
+ projectTones(projects){
+  const tones=new Map(),used=new Set();
+  const ids=projects.filter(p=>p.kind==='project').map(p=>p.id).sort();
+  for(const id of ids){
+   if(used.size===projectPalette.length)used.clear();
+   const preferred=this.projectTone(id);
+   const tone=used.has(preferred)?projectPalette.find(color=>!used.has(color)):preferred;
+   tones.set(id,tone);used.add(tone);
+  }
+  return tones;
+ },
+ // Include loaded attachments without downloading them or indexing arbitrary message links.
+ chatFiles(cards,messages,thread){
+  const files=[...(cards||[])],seen=new Set(files.map(card=>card.url));
+  const prefix='/api/response/'+thread+'/';
+  function add(url,name,message){
+   if(seen.has(url))return;
+   seen.add(url);
+   const when=Number.isFinite(message.timestamp)&&Math.abs(message.timestamp)<=8640000000000000?inboxDay.format(message.timestamp)+' · '+inboxClock.format(message.timestamp):'';
+   files.push({kind:'image',name:when?name+' · '+when:name,url,inline:true});
+  }
+  for(const message of messages){
+   const path=prefix+'generated/'+message.id;
+   if(message.role==='assistant'&&/^[\w-]+$/.test(message.id)&&message.text==='![Generated image]('+path+')')add(path,'Generated image',message);
+   for(const photo of message.photos||[]){
+    const url=photo.url||'';
+    if(/^\/api\/photos\/[a-f0-9]{32}$/.test(url)||
+       (url.startsWith(prefix+'input/'+message.id+'/')&&/^\/api\/response\/[\w-]+\/input\/[\w-]+\/\d{1,3}$/.test(url))){
+     add(url,photo.name||'Attached photo',message);
+    }
+   }
+  }
+  return files;
+ },
+ // Only fold a run when its final answer is present in the loaded window.
+ // Keep standalone messages, files, questions and ongoing work in the timeline.
+ progressGroups(messages){
+  const groups=new Map();
+  let run=[];
+  for(const message of messages){
+   const text=message.text||'';
+   if(message.role==='assistant'&&message.phase==='commentary'&&!message.question_total&&
+      !message.photos?.length&&!/[?？]|\]\(|https?:|:codex-|```|\/api\//i.test(text)){
+    run.push(message);
+    continue;
+   }
+   if(run.length&&message.role==='assistant'&&message.phase==='final_answer'&&text.trim()){
+    const group={key:String(message.id),count:run.length};
+    for(const item of run)groups.set(item.id,group);
+   }
+   run=[];
+  }
+  return groups;
+ },
  answerReceipt(message){
   const answers=message.answered_questions;
   if(!answers?.length)return '';
   if(answers.length===message.question_total)return answers.length===1?'✓ Reply received on Mac':`✓ ${answers.length} replies received on Mac`;
   return `✓ Mac received ${answers.length===1?'reply':'replies'} for ${answers.length===1?'question':'questions'} ${answers.join(', ')}`;
  },
+ // Use local calendar boundaries, including on days shortened by daylight saving.
+ inboxTime(value,today=new Date()){
+  if(!Number.isFinite(value)||value<=0)return 'Time unavailable';
+  const date=new Date(value);
+  if(!Number.isFinite(date.getTime()))return 'Time unavailable';
+  if(date.toDateString()===today.toDateString())return inboxClock.format(date);
+  return (date.getFullYear()===today.getFullYear()?inboxDay:inboxYear).format(date);
+ },
  messageTime(value,precision='second'){
   if(!Number.isFinite(value)||value<=0||precision==='unknown')return 'Time unavailable';
   const date=new Date(value);
   if(!Number.isFinite(date.getTime()))return 'Time unavailable';
-  const options={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'};
-  if(precision==='second')options.second='2-digit';
-  return date.toLocaleString([],options);
+  return (precision==='second'?secondFormat:minuteFormat).format(date);
  },
  // Tab-scoped drafts survive a reload. Restore only after the paired session is known.
  draftMap(name){
@@ -120,11 +267,65 @@ window.CompanionConversation={
  status(recorded,live,connected,now=Date.now()){
   const age=now-live?.checked_at;
   if(connected&&age>=-1000&&age<=30000&&['working','idle'].includes(live?.status))return live.status;
-  return ({inProgress:'recordedWorking',completed:'completed',interrupted:'paused',failed:'failed'})[recorded?.status]||'ready';
+  if(recorded?.status==='inProgress')return 'recordedWorking';
+  return turnOutcomes[recorded?.status]||'ready';
+ },
+ // Keep execution and delivery decisions independent of the label shown to the reader.
+ renderView(job,turn){
+  if(!job||turn?.status!=='inProgress'||!turn.turn_id||job.turn_id!==turn.turn_id||
+     !Number.isInteger(job.done)||!Number.isInteger(job.total)||job.done<1||job.total<job.done)return null;
+  const percent=Math.floor(job.done*100/job.total);
+  const count=job.done.toLocaleString()+' / '+job.total.toLocaleString()+' frames';
+  if(job.state==='framesReady')return {kind:'completed',icon:'done',label:'Frames ready',count,detail:'All frames saved'};
+  if(job.state==='failed')return {kind:'failed',icon:'error',label:'Render error',count,detail:'Check Blender'};
+  if(job.state==='quiet')return {kind:'paused',icon:'clock',label:'No new frames',count,detail:'Last frame '+new Date(job.updated).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})};
+  if(job.state!=='rendering')return null;
+  const minutes=Math.round(job.seconds/60);
+  const detail=Number.isFinite(job.seconds)&&job.seconds>=0?(job.seconds<60?'Under 1 min left':'~'+minutes+' min left'):'Estimating…';
+  return {kind:'working',icon:'working',label:'Rendering '+percent+'%',count,detail};
+ },
+ chatStatus(state,{recorded,questions=0,requests=0,details=[],waiting=false,queued=false}={}){
+  // Catalog counts include live input prompts. Only name an approval when its type is known.
+  if(questions||requests){
+   if(requests&&(!Array.isArray(details)||details.length!==requests)){
+    const label=questions===1?'Question':questions+' questions';
+    return {kind:'attention',icon:'question',label:questions?label+' · Needs reply':'Needs reply'};
+   }
+   if(requests===1&&details[0]?.kind==='notice'){
+    return {kind:'attention',icon:'approval',label:questions?'Question · Check Mac':'Check Mac'};
+   }
+   const inputs=requests?details.filter(item=>item.kind==='input').length:0;
+   const approvals=requests-inputs;
+   questions+=inputs;
+   const labels=[];
+   if(questions)labels.push(questions===1?'Question':questions+' questions');
+   if(approvals)labels.push(approvals===1?'Approval':approvals+' approvals');
+   return {kind:'attention',icon:questions?'question':'approval',label:labels.join(' · ')};
+  }
+  if(waiting)return {kind:'waiting',icon:'clock',label:'Waiting for Mac'};
+  // Idle is a runtime observation. Preserve the last known outcome when available.
+  if(state==='idle'&&turnOutcomes[recorded])state=turnOutcomes[recorded];
+  if(queued&&state!=='working'&&state!=='recordedWorking')return {kind:'queued',icon:'queue',label:'Queued'};
+  switch(state){
+   case 'working':return {kind:state,icon:'working',label:'In progress'};
+   case 'recordedWorking':return {kind:state,icon:'history',label:'Last seen working'};
+   case 'completed':return {kind:state,icon:'done',label:'Completed'};
+   case 'paused':return {kind:state,icon:'pause',label:'Interrupted'};
+   case 'failed':return {kind:state,icon:'error',label:'Failed'};
+   case 'idle':return {kind:state,icon:'idle',label:'Ready'};
+   case 'ready':if(!recorded)return {kind:state,icon:'idle',label:'No turn yet'};
+  }
+  return {kind:'unknown',icon:'question',label:'Status unavailable'};
  },
  working(execution,connected=true,now=Date.now()){
   const age=now-execution?.checked_at;
   return connected&&execution?.status==='working'&&typeof execution.turn_id==='string'&&Boolean(execution.turn_id)&&Number.isFinite(age)&&age>=-1000&&age<=15000;
+ },
+ // Give the next read a chance to register before a reply arrives.
+ // Quiet requests wait in the kernel. Back off if tool writes are noisy.
+ watchDelay(normal,marker,misses){
+   if(!marker||normal>1000)return normal;
+   return Math.min(normal,160*2**misses);
  },
  poll({read,enabled,delay,retryAfter=()=>0,random=Math.random,setTimer=setTimeout,clearTimer=clearTimeout}){
   let stopped=false,paused=false,timer=null,running=false,failures=0,wakePending=false;
@@ -156,11 +357,20 @@ window.CompanionConversation={
   }
   return isCurrent()?'timeout':'cancelled';
  },
+ // A short reader can sit between a keyboard, photo tray and pending actions.
+ // A floating action must fit inside it without covering those controls.
+ showJump(panel){
+  return panel.clientHeight>=64&&panel.scrollHeight-panel.scrollTop-panel.clientHeight>=140;
+ },
  scroller(panel,{changed=()=>{},frame=requestAnimationFrame,Resize=window.ResizeObserver,Mutation=window.MutationObserver}={}){
   let following=true,scheduled=false,adjusting=false;
   function visible(){return panel.clientHeight>0;}
   function bottom(){following=true;if(!visible())return;adjusting=true;panel.scrollTop=panel.scrollHeight;frame(()=>{adjusting=false;changed();});}
-  function schedule(){if(scheduled||!following)return;scheduled=true;frame(()=>{scheduled=false;if(following)bottom();});}
+  function schedule(){
+   if(scheduled)return;
+   scheduled=true;
+   frame(()=>{scheduled=false;if(following)bottom();else if(visible())changed();});
+  }
   panel.addEventListener('scroll',()=>{if(!visible()||adjusting)return;following=panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;changed();},{passive:true});
   // Touch/wheel intent cancels a scheduled follow before a late image can pull it back.
   panel.addEventListener('wheel',event=>{if(event.deltaY<0)following=false;},{passive:true});

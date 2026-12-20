@@ -43,6 +43,12 @@ class NewChatTests(unittest.TestCase):
                         with closing(sqlite3.connect(outer.root/'state_5.sqlite')) as db,db:
                             db.execute('INSERT INTO threads SELECT ?,?,title,?,updated_at,updated_at_ms,is_pinned,archived,agent_path,recency_at_ms,?,model,git_branch FROM threads LIMIT 1',(IDENTITY,'',params['cwd'],params.get('projectId')))
                     return {'thread':{'id':'../bad' if outer.bad_id else IDENTITY}}
+                if method=='thread/settings/update':
+                    if getattr(outer,'reject_model',False):
+                        raise RuntimeUnavailable('No model saved')
+                    with closing(sqlite3.connect(outer.root/'state_5.sqlite')) as db,db:
+                        db.execute('UPDATE threads SET model=? WHERE id=?',(params['model'],params['threadId']))
+                    return {}
                 if method=='thread/name/set':
                     if outer.fail_name:raise RuntimeUnavailable('Naming failed')
                     with closing(sqlite3.connect(outer.root/'state_5.sqlite')) as db,db:db.execute('UPDATE threads SET name=? WHERE id=?',(params['name'],params['threadId']))
@@ -154,6 +160,73 @@ class NewChatTests(unittest.TestCase):
         history=History(self.root,personal_workspaces=[personal])
         self.assertEqual(history.list_threads()[0]['project_keys'],['personal'])
         self.assertEqual(history.list_threads()[0]['workspace'],'Personal')
+
+    def model_request(self,direct=True):
+        self.catalog=[{'id':'chosen'}]
+        account=SimpleNamespace(snapshot=lambda:{'models':self.catalog})
+        self.queue=Mock(return_value={'state':'queued','queue_item_id':'queued-id'})
+        self.send=Mock(return_value={'state':'sent','message':'Started'})
+        bridge=SimpleNamespace(availability=lambda:{'available':True},send=self.queue)
+        runtime=SimpleNamespace(capabilities=lambda _: {'send_now':direct},send_now=self.send)
+        server=CompanionServer(('127.0.0.1',0),self.history,bridge,CommandJournal(self.root/'cmd.sqlite'),
+                               new_chat=self.creator,runtime=runtime,account=account)
+        worker=threading.Thread(target=server.serve_forever,daemon=True)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        def request(**changes):
+            payload={'command_id':'chosen-model-request-1234','target_id':'personal','draft_id':'draft-model-12345678',
+                     'message':'First question','queue_if_offline':True,'model':'chosen',**changes}
+            with closing(http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=4)) as conn:
+                conn.request('POST','/api/chats/create',body=json.dumps(payload),headers={'X-Companion-CSRF':server.csrf})
+                response=conn.getresponse()
+                return response.status,json.loads(response.read())
+        return request
+
+    def test_explicit_model_verified_before_first_send_and_preserved_on_retry(self):
+        request=self.model_request()
+        self.assertEqual(request(model=42)[0],400)
+        self.assertEqual(request(model='gone',command_id='unknown-model-request')[0],409)
+        self.assertEqual(self.calls,[])
+        first=request()
+        self.assertEqual(first[1]['delivery']['state'],'sent')
+        self.assertEqual(self.calls[0][1]['model'],'chosen')
+        self.assertEqual(self.calls[-1],('thread/settings/update',{'threadId':IDENTITY,'model':'chosen'}))
+        self.catalog.clear()
+        self.assertEqual(request(),first)
+        self.assertEqual(request(model='other')[0],400)
+        self.send.assert_called_once_with(IDENTITY,'First question')
+        self.opener.assert_called_once_with(IDENTITY)
+        self.queue.assert_not_called()
+
+    def test_explicit_model_waits_for_index_and_queues_once(self):
+        request=self.model_request(direct=False)
+        metadata=self.creator.metadata
+        reads=[]
+        def delayed(identity):
+            reads.append(identity)
+            saved=metadata(identity)
+            return saved if len(reads)>1 else dict(saved,model=None)
+        self.creator.metadata=delayed
+        with patch('new_chat.time.sleep') as wait:
+            first=request()
+            wait.assert_any_call(.08)
+        self.assertEqual(first[1]['delivery']['state'],'queued')
+        self.assertEqual(request(),first)
+        self.queue.assert_called_once_with(IDENTITY,'First question')
+        self.send.assert_not_called()
+        self.opener.assert_called_once_with(IDENTITY)
+
+    def test_unsaved_model_never_opens_sends_or_queues(self):
+        request=self.model_request()
+        self.reject_model=True
+        self.assertEqual(request()[1]['delivery']['state'],'blocked')
+        self.assertEqual(request()[1]['delivery']['state'],'blocked')
+        self.assertEqual(sum(method=='thread/start' for method,_ in self.calls),1)
+        self.opener.assert_not_called()
+        self.send.assert_not_called()
+        self.queue.assert_not_called()
 
     def test_prompt_first_creation_photo_binding_and_retries_send_exactly_once(self):
         store=PhotoStore(self.root/'photos');runtime=SimpleNamespace(capabilities=lambda _: {'send_now':True},send_now=Mock(return_value={'state':'sent','message':'Started'}))

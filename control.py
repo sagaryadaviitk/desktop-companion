@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -50,6 +51,20 @@ def history_readable():
             with closing(sqlite3.connect((home/filename).resolve().as_uri()+'?mode=ro',uri=True)) as db:db.execute('SELECT 1 FROM '+table+' LIMIT 0')
         return True
     except (OSError,sqlite3.Error):return False
+
+
+def history_detail(ready, server, root):
+    if not ready:
+        return 'Open ChatGPT and check that local history is available.'
+    parts=['Local chat and message stores are readable.']
+    reads=(server or {}).get('inbox_reads')
+    if isinstance(reads,dict) and all(type(reads.get(key)) is int for key in ('last_ms','max_ms','count','failed')):
+        parts.append(f"Mac inbox reads · last {reads['last_ms']} ms · slowest {reads['max_ms']} ms · {reads['failed']} of {reads['count']} failed.")
+    try:
+        parts.append(f'{shutil.disk_usage(root).free/2**30:.1f} GiB free on the Companion volume.')
+    except OSError:
+        pass
+    return ' '.join(parts)
 
 
 def read_snapshot(root=ROOT):
@@ -114,7 +129,7 @@ def read_snapshot(root=ROOT):
         component('tunnel','Cloudflare tunnel',tunnel['state'],tunnel['detail']+((' '+str(tunnel['connections'])+' edge connections.') if tunnel.get('connections') else ''),'network','restart_tunnel','Reconnect tunnel'),
         component('cloudflare','Cloudflare edge','ready' if not tunnel['stale'] and tunnel.get('public_http_status',0)>=100 else 'warning','Cloudflare is answering HTTPS. The connection back to this Mac is checked separately.' if not tunnel['stale'] and tunnel.get('public_http_status',0)>=100 else 'No fresh HTTPS response from Cloudflare. Check the Mac’s network connection.','cloud'),
         component('network','Mac network','ready' if network and network[0] else 'warning','A network interface is available. Cloudflare reachability is checked separately.' if network and network[0] else 'Waiting for macOS to join a saved network. Reconnection runs automatically.','wifi','open_network','Wi-Fi settings'),
-        component('history','Conversation history','ready' if history_ready else 'warning','Local chat and message stores are readable.' if history_ready else 'Open ChatGPT and check that local history is available.','clock.arrow.circlepath','open_desktop','Open app'),
+        component('history','Conversation history','ready' if history_ready else 'warning',history_detail(history_ready,server,root),'clock.arrow.circlepath','open_desktop','Open app'),
     ]
     access_error = None
     try:

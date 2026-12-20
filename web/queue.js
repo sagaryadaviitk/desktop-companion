@@ -4,7 +4,7 @@ window.CompanionQueue={install({request,send,refresh,onResult,onDeleted,isConnec
  const el=id=>doc.getElementById(id),dialog=el('queue-dialog'),form=el('queue-form'),input=el('queue-message'),save=el('queue-save'),error=el('queue-error');
  const busy=new Set(),attempts=new Map();let editing=null,expanded=null;
  const make=(tag,text,cls)=>{const node=doc.createElement(tag);if(text)node.textContent=text;if(cls)node.className=cls;return node;};
- function photos(items){const gallery=make('div','','queued-photos');for(const [index,photo] of (items||[]).entries()){const img=make('img');img.src=photo.url;img.alt=`Photo ${index+1}: ${photo.name||'Attached photo'}`;img.loading='lazy';gallery.append(img);}return gallery;}
+ function photos(items){const gallery=make('div','','queued-photos');for(const [index,photo] of (items||[]).entries()){const img=make('img');img.src=photo.url;img.alt=`Photo ${index+1}: ${photo.name||'Attached photo'}`;img.loading='lazy';const link=make('a');link.href=photo.url;link.setAttribute('data-preview','image');link.setAttribute('aria-haspopup','dialog');link.target='_blank';link.rel='noopener noreferrer';link.append(img);gallery.append(link);}return gallery;}
  function display(item){
   try{const raw=item.text.trim();if(raw.startsWith('<send_user_message_question_reply>')&&raw.endsWith('</send_user_message_question_reply>')){const answers=JSON.parse(raw.slice(34,-35));if(Array.isArray(answers))return answers.map(a=>a.question+'\nReply: '+a.answer).join('\n\n');}}catch(_){}
   return item.text;
@@ -65,7 +65,7 @@ window.CompanionQueue={install({request,send,refresh,onResult,onDeleted,isConnec
    if(item.timestamp)row.append(make('small','Queued on Mac · '+formatTime(item.timestamp)));
    if(item.photos?.length)row.append(photos(item.photos));
    const total=item.attachment_count??item.photos?.length??0;
-   if(total)row.append(make('span',`${total} photo${total===1?'':'s'} attached${total>(item.photos?.length||0)?' · preview available on Mac':''}`,'queue-attachment-note'));
+   if(total)row.append(make('span',`${total} photo${total===1?'':'s'} attached${total>(item.photos?.length||0)?' · Some previews unavailable':''}`,'queue-attachment-note'));
    if(item.controls_reason)row.append(make('p',item.controls_reason,'panel-help'));row.append(actionsFor(item,data));content.append(row);
   }
   details.append(content);return details;

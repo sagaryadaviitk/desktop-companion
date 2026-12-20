@@ -360,22 +360,73 @@ test('a second gateway failure returns to normal polling and a concurrent rate l
  assert.equal(ctx.readRetryAt,deadline);
 });
 
+function installChatStatus(ctx,source){
+ const badge=()=>({
+  dataset:{},label:{},use:{setAttribute(name,value){this[name]=value;}},
+  get textContent(){return this.label.textContent;},
+  querySelector(selector){return selector==='use'?this.use:this.label;},
+  cloneNode(){return Object.assign(badge(),{dataset:{...this.dataset},label:{...this.label},use:{...this.use},title:this.title});}
+ });
+ ctx.el('chat-status-template').content={firstElementChild:badge()};
+ for(const id of ['activity','mobile-state','mobile-activity']){
+  ctx.el(id).replaceChildren=function(...parts){
+   this.firstElementChild=parts.find(item=>typeof item!=='string');
+   this.textContent=parts.map(item=>typeof item==='string'?item:item.textContent).join('');
+  };
+ }
+ vm.runInNewContext(source.slice(source.indexOf('function chatStatusBadge('),source.indexOf('function chatCard(')),ctx);
+}
+
+test('unchanged transcripts still switch between confirmed and saved work in all three status lines',async()=>{
+ const source=fs.readFileSync(__dirname+'/../web/app.js','utf8');
+ const nodes={'mobile-state':{dataset:{}}},lines=['mobile-state','activity','mobile-activity'];
+ let checked=Date.now()-45000;
+ const ctx={currentStatus:null,CompanionConversation:ui,el:id=>nodes[id]??={},api:async()=>({unchanged:true,checked_at:checked}),
+  document:{body:{classList:{contains:()=>false}}},deliveryReceipts:ui.receipts(),selected:'A',connected:true,csrf:'test',
+  selectedData:{id:'A',messages:[],waitingForPickup:[],activityView:{time:'10 AM',queued:0},last_recorded_turn:{status:'inProgress'},
+    control:{live:{connected:true,execution:{status:'working',turn_id:'turn'}}}},
+  selectionVersion:1,chatRequestVersion:1,conversationRevision:'unchanged',conversationNeedsScroll:false,renderApprovals(){},renderMessages(){}};
+ installChatStatus(ctx,source);
+ vm.runInNewContext(source.slice(source.indexOf('function renderChatActivity('),source.indexOf('function markChatStale(')),ctx);
+ const verify=async(kind,icon,label)=>{
+  assert.equal(await ctx.readCurrentChat(),true);
+  for(const id of lines){
+   const node=nodes[id],badge=node.firstElementChild;
+   assert.equal(badge.dataset.state,kind);
+   assert.equal(badge.use.href,'#status-'+icon);
+   assert.equal(node.textContent,id==='mobile-state'?label:'Synced with Mac · '+label+' · 10 AM');
+  }
+ };
+ await verify('recordedWorking','history','Last seen working');
+ assert.match(nodes.activity.firstElementChild.title,/Live confirmation is pending/);
+ checked=Date.now();
+ await verify('working','working','In progress');
+ const same=nodes['mobile-state'].firstElementChild;
+ await verify('working','working','In progress');
+ assert.equal(nodes['mobile-state'].firstElementChild,same);
+ checked-=45000;
+ await verify('recordedWorking','history','Last seen working');
+});
+
 test('offline cancels an old chat refresh, keeps the draft and lets the outstanding send settle',async()=>{
  const source=fs.readFileSync(__dirname+'/../web/app.js','utf8');
  let resolveChat,resolveSend,pauses=0,composerAvailable=true;
  const {ctx}=networkFixture((url,opts)=>new Promise(resolve=>{
   if(opts.method==='POST')resolveSend=resolve;else resolveChat=resolve;
  }));
- const nodes={instruction:{value:'draft text'}};
+ const nodes={instruction:{value:'draft text'},'mobile-state':{dataset:{state:'working'}}};
  Object.assign(ctx,{connected:true,selected:'A',selectedData:{control:{available:true,live:{connected:true}}},
   chatRequestVersion:5,selectionVersion:1,conversationRevision:'saved',displayedRevision:'rev',currentStatus:{execution:{}},
-  el:id=>nodes[id]??={},renderPanels(){},renderQuestions(){},renderMessages(){},showNotice(){},
+  el:id=>nodes[id]??={},renderPanels(){},renderQuestions(){},renderApprovals(){},updateOtherRequests(){},renderMessages(){},showNotice(){},
   updateComposer(){composerAvailable=ctx.connected&&ctx.selectedData.control.available;},pauseReads(){pauses++;}});
  ctx.document.body={classList:{contains:()=>false,toggle(){}}};
+ installChatStatus(ctx,source);
  vm.runInNewContext(source.slice(source.indexOf('async function readCurrentChat('),source.indexOf('async function refreshAll('))+
   source.slice(source.indexOf('function goOffline('),source.indexOf("window.addEventListener('offline'")),ctx);
  const pending=ctx.readCurrentChat(),delivery=ctx.api('/api/command',{method:'POST'});
  ctx.goOffline();
+ assert.equal(nodes['mobile-state'].dataset.state,'offline');
+ assert.equal(nodes['mobile-activity'].textContent,'Reconnecting · showing the last saved update');
  assert.equal(nodes.connection.textContent,'Disconnected');assert.equal(nodes['new-chat'].disabled,true);
  assert.equal(pauses,1);assert.equal(composerAvailable,false);assert.equal(ctx.selectedData.control.live.connected,false);
  assert.equal(ctx.conversationRevision,'');assert.equal(ctx.displayedRevision,null);assert.equal(nodes.instruction.value,'draft text');
@@ -401,9 +452,10 @@ test('a sustained outage spends one fast retry per endpoint and rearms only afte
  status=502;await assert.rejects(read());assert.equal(calls,11);
 });
 test('workspace success leaves the selected chat retry visible until chat recovery',()=>{
- const source=fs.readFileSync(__dirname+'/../web/app.js','utf8'),nodes={};
+ const source=fs.readFileSync(__dirname+'/../web/app.js','utf8'),nodes={'mobile-state':{dataset:{}}};
  const ctx={chatWarning:null,el:id=>nodes[id]??={},selected:'A',selectedData:null,currentStatus:null,renderQuestions(){},
   renderMessages(){},updateComposer(){},document:{body:{classList:{contains:()=>false}}}};
+ installChatStatus(ctx,source);
  vm.runInNewContext(source.slice(source.indexOf('function showNotice('),source.indexOf('function updateComposer('))+
   source.slice(source.indexOf('function markChatStale('),source.indexOf('function showHistoryConnection(')),ctx);
  ctx.markChatStale('A','Service interrupted');
@@ -434,4 +486,224 @@ test('saved questions distinguish missing, partial and complete Mac receipts',()
  assert.equal(ui.answerReceipt({question_total:3,answered_questions:[1,3]}),'✓ Mac received replies for questions 1, 3');
  assert.equal(ui.answerReceipt({question_total:2,answered_questions:[1,2]}),'✓ 2 replies received on Mac');
  assert.equal(ui.answerReceipt({question_total:1,answered_questions:[1]}),'✓ Reply received on Mac');
+});
+
+const appSource=fs.readFileSync(__dirname+'/../web/app.js','utf8');
+function navigationFixture({length=2,back=()=>{}}={}){
+ const classes=new Set(['chat-open']),nodes={},timers=[],urls=[];
+ const state={view:'chat',id:'A',companion:true,fromList:true};
+ const ctx={selected:'A',URL,location:{href:'https://phone.example/?embedded=1&chat=A'},
+  history:{length,state,back,replaceState(next,_,url){this.state=next;urls.push(url);}},
+  el:id=>nodes[id]??={},document:{body:{classList:{add:n=>classes.add(n),remove:n=>classes.delete(n),contains:n=>classes.has(n)}}},
+  setTimeout:fn=>timers.push(fn),renderChats(){},cancelConversationReads(){}};
+ vm.runInNewContext(appSource.slice(appSource.indexOf('function showList()'),appSource.indexOf('function newChatProject()')),ctx);
+ ctx.backToChats();
+ assert.equal(classes.has('chat-open'),false);assert.equal(classes.has('home-open'),true);
+ return {ctx,timers,urls};
+}
+test('Chats returns immediately even if traversal stalls, throws or has no previous entry',()=>{
+ const stalled=navigationFixture();
+ assert.equal(stalled.urls.length,0);stalled.timers[0]();
+ assert.deepEqual(stalled.urls,['/?embedded=1']);
+ assert.deepEqual(navigationFixture({back(){throw Error('restricted');}}).urls,['/?embedded=1']);
+ let called=false;
+ assert.deepEqual(navigationFixture({length:1,back(){called=true;}}).urls,['/?embedded=1']);
+ assert.equal(called,false);
+});
+test('browser navigation back to the inbox dismisses chat-specific sheets',()=>{
+ const {ctx}=navigationFixture();
+ for(const id of ['file-sheet','chat-actions-dialog','questions-dialog','approvals-dialog']){
+  const sheet=ctx.el(id);
+  sheet.open=true;sheet.close=()=>{sheet.open=false;};
+  ctx.showList();
+  assert.equal(sheet.open,false);
+ }
+});
+test('the navigation fallback leaves a newer history entry alone',()=>{
+ const {ctx,timers,urls}=navigationFixture();
+ ctx.history.state={view:'chat',id:'B'};
+ timers[0]();assert.deepEqual(urls,[]);
+});
+test('leaving a chat cancels its pending poll without losing sends or workspace reads',async()=>{
+ const pending=[];
+ const {ctx}=networkFixture((path,{signal})=>new Promise(resolve=>pending.push({signal,resolve})));
+ ctx.chatRequestVersion=10;ctx.chatRefreshPromise={};
+ const poll=ctx.api('/api/chat?id=A'),send=ctx.api('/api/command',{method:'POST'}),list=ctx.api('/api/chats');
+ ctx.cancelConversationReads();
+ assert.equal(ctx.chatRequestVersion,11);assert.equal(ctx.chatRefreshPromise,null);
+ assert.deepEqual(pending.map(p=>p.signal.aborted),[true,false,false]);
+ for(const p of pending)p.resolve(reply(200,{ok:true}));
+ await assert.rejects(poll);assert.equal((await send).ok,true);assert.equal((await list).ok,true);
+});
+test('phone history reveals cached batches before paging the Mac and preserves a reader’s anchor',async()=>{
+ const map=new Map(),requests=[];
+ const messages=(start,count)=>Array.from({length:count},(_,i)=>({id:String(start+i),ordinal:start+i}));
+ const ctx={messageMap:map,selected:'A',selectionVersion:1,loadedEarlier:false,loadingEarlier:false,nextBefore:120,
+  selectedData:null,CompanionConversation:ui,conversationScroll:{pause(){},following:()=>true},
+  renderMessages(){},api:async url=>{requests.push(url);return {messages:messages(0,120),next_before:null};}};
+ vm.runInNewContext(appSource.slice(appSource.indexOf('const phonePageSize='),appSource.indexOf('function renderMessages('))+
+  appSource.slice(appSource.indexOf('async function loadEarlier('),appSource.indexOf('async function refreshChat('))+
+  'visibleMessageCount=phonePageSize;this.visible=()=>orderedMessages().slice(-visibleMessageCount);',ctx);
+ ctx.updateMessageWindow({messages:messages(120,120),next_before:120});
+ assert.equal(ctx.visible().length,24);assert.equal(ctx.visible()[0].ordinal,216);
+ ctx.updateMessageWindow({messages:messages(121,120),next_before:121});
+ assert.equal(ctx.visible().length,24);assert.equal(ctx.visible()[0].ordinal,217);
+ await ctx.loadEarlier();assert.equal(ctx.visible().length,48);
+ ctx.updateMessageWindow({messages:messages(120,121),next_before:120});
+ assert.equal(ctx.visible()[0].ordinal,193);
+ for(let i=0;i<4;i++)await ctx.loadEarlier();
+ assert.equal(requests.length,0);
+ await ctx.loadEarlier();assert.equal(requests.length,1);
+ for(let i=0;i<4;i++)await ctx.loadEarlier();
+ assert.equal(ctx.visible().length,241);assert.equal(ctx.visible()[0].ordinal,0);
+});
+test('only progress leading directly to a saved final answer is grouped',()=>{
+ const progress={id:'p',phase:'commentary',text:'Reading the details.',role:'assistant'};
+ const final={id:'f',phase:'final_answer',text:'Finished',role:'assistant'};
+ const groups=ui.progressGroups([progress,{...progress,id:'p2'},final]);
+ assert.equal(groups.size,2);
+ assert.equal(groups.get('p').count,2);
+ assert.equal(groups.get('p2').key,'f');
+ for(const end of [null,{...final,role:'user'},{...final,phase:''},{...final,text:''}]){
+  assert.equal(ui.progressGroups([progress,...(end?[end]:[])]).size,0);
+ }
+});
+test('questions, links, attachments and code stay visible in completed replies',()=>{
+ const progress={id:'1',phase:'commentary',text:'Checking',role:'assistant'};
+ const final={id:'2',phase:'final_answer',text:'Done',role:'assistant'};
+ for(const fields of [{question_total:1},{photos:[{}]},{text:'Are you ready?'},{text:'[See](/image.jpg)'},{text:'https://example.org'},{text:'```sh\nls\n```'}]){
+  assert.equal(ui.progressGroups([{...progress,...fields},final]).size,0);
+ }
+});
+
+test('latest messages only appears away from the end with room above the composer',()=>{
+ const panel={clientHeight:600,scrollHeight:1000,scrollTop:400};
+ assert.equal(ui.showJump(panel),false);
+ panel.scrollTop=261;assert.equal(ui.showJump(panel),false);
+ panel.scrollTop=260;assert.equal(ui.showJump(panel),true);
+ panel.clientHeight=63;assert.equal(ui.showJump(panel),false);
+ panel.clientHeight=0;assert.equal(ui.showJump(panel),false);
+ panel.clientHeight=640;panel.scrollHeight=500;panel.scrollTop=0;assert.equal(ui.showJump(panel),false);
+});
+
+test('inbox dates switch from time to day at local midnight and retain old years',()=>{
+ const date=new Date(2026,11,17,23,59),stamp=date.getTime();
+ assert.equal(ui.inboxTime(stamp,date),date.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}));
+ assert.equal(ui.inboxTime(stamp,new Date(2026,11,18)),date.toLocaleDateString([],{month:'short',day:'numeric'}));
+ assert.equal(ui.inboxTime(stamp,new Date(2027,0,1)),date.toLocaleDateString([],{month:'short',day:'numeric',year:'numeric'}));
+ for(const value of [null,0,-1,NaN,1e20])assert.equal(ui.inboxTime(value),'Time unavailable');
+});
+
+test('inbox status preserves recorded outcomes while the owner is idle',()=>{
+ for(const [recorded,label] of [['completed','Completed'],['interrupted','Interrupted'],['failed','Failed']]){
+  const state=ui.status({status:recorded},{status:'idle',checked_at:1000},true,2000);
+  assert.equal(state,'idle');
+  assert.equal(ui.chatStatus(state,{recorded}).label,label);
+  assert.equal(ui.chatStatus('working',{recorded}).label,'In progress');
+ }
+ assert.equal(ui.chatStatus('idle',{recorded:'inProgress'}).label,'Ready');
+ assert.equal(ui.chatStatus('ready').label,'No turn yet');
+ assert.equal(ui.chatStatus('ready',{recorded:'unknown'}).label,'Status unavailable');
+});
+test('fresh work, saved work and queued follow-ups have distinct labels',()=>{
+ const saved={status:'inProgress'},live={status:'working',checked_at:1000};
+ const label=(online,now)=>ui.chatStatus(ui.status(saved,live,online,now),{queued:true}).label;
+ assert.equal(label(true,2000),'In progress');
+ assert.equal(label(true,32000),'Last seen working');
+ assert.equal(label(false,2000),'Last seen working');
+ assert.equal(ui.chatStatus('completed',{queued:true}).label,'Queued');
+ assert.equal(ui.chatStatus('idle',{waiting:true}).label,'Waiting for Mac');
+});
+test('questions and live requests take priority, without guessing request types',()=>{
+ const status=options=>ui.chatStatus('working',{waiting:true,...options});
+ assert.equal(status({questions:1}).label,'Question');
+ assert.equal(status({questions:3}).label,'3 questions');
+ assert.equal(status({requests:1}).label,'Needs reply');
+ assert.equal(status({requests:1,questions:2,details:null}).label,'2 questions · Needs reply');
+ assert.equal(status({requests:1,details:[{kind:'input'}]}).label,'Question');
+ assert.equal(status({requests:1,details:[{kind:'command'}]}).label,'Approval');
+ assert.equal(status({requests:2,details:[{kind:'files'},{kind:'input'}]}).label,'Question · Approval');
+ assert.equal(status({questions:2,requests:1,details:[{kind:'permissions'}]}).label,'2 questions · Approval');
+});
+test('chat files merge generated images and attached photos once within their own thread',()=>{
+ const url='/api/response/t/generated/one',input='/api/response/t/input/two/1',photo='/api/photos/'+'e'.repeat(32);
+ const messages=[{id:'one',role:'assistant',text:'![Generated image]('+url+')'},
+  {id:'two',photos:[{url:input},{url:photo},{url:input},{url:input.replace('/t/','/stranger/')},{url:'https://example.org'}]},
+  {id:'three',role:'user',text:'![Generated image](/api/response/t/generated/three)'}];
+ const files=ui.chatFiles([],messages,'t');
+ assert.deepEqual(Array.from(files,x=>x.url),[url,input,photo]);assert.ok(files.every(x=>x.inline));
+ assert.equal(ui.chatFiles([{url}],messages,'t').length,3);assert.equal(ui.chatFiles([],messages.slice(0,1),'other').length,0);
+});
+
+test('project tones are stable across list order and keep Personal distinct',()=>{
+ const projects=['project:a','project:b','project:c','personal'];
+ const tones=projects.map(ui.projectTone);
+ assert.equal(new Set(tones).size,4);
+ assert.deepEqual(projects.reverse().map(ui.projectTone).reverse(),tones);
+});
+
+test('six saved projects get distinct colors even when their hashes collide',()=>{
+ const projects=['a','g','m','s','y','z'].map(id=>({id,kind:'project'}));
+ const tones=ui.projectTones(projects);
+ assert.equal(new Set(tones.values()).size,6);
+ assert.deepEqual([...ui.projectTones([{id:'folder',kind:'folder'},...projects.reverse()])],[...tones]);
+});
+
+test('frame progress is specific to an active turn and never claims the chat has finished',()=>{
+ const t={turn_id:'a',status:'inProgress'},job={turn_id:'a',done:999,total:1000,state:'rendering',seconds:91};
+ assert.equal(ui.renderView(job,t).label,'Rendering 99%');
+ assert.equal(ui.renderView(job,t).detail,'~2 min left');
+ assert.equal(ui.renderView(job,{...t,turn_id:'b'}),null);
+ assert.equal(ui.renderView(job,{...t,status:'completed'}),null);
+ assert.equal(ui.renderView({...job,state:'framesReady',done:1000},t).label,'Frames ready');
+ assert.equal(ui.renderView({...job,state:'quiet',updated:1000},t).kind,'paused');
+ assert.equal(ui.renderView({...job,state:'failed'},t).kind,'failed');
+});
+test('tab previews are limited, isolated, expire and never restore commands or receipts',()=>{
+ let now=0;
+ const cache=ui.recentChats(()=>now);
+ const page={control:{available:true},pending_instructions:['queued'],questions:['pending'],
+   messages:Array.from({length:30},(_,id)=>({id,text:'hello',answered_questions:[1]})),responses:[{url:'a'}]};
+ cache.bind('session');
+ for(let i=0;i<6;i++)cache.remember(i,page);
+ const preview=cache.get(0);
+ assert.deepEqual(Object.keys(preview),['messages','responses']);
+ assert.equal(preview.messages.length,24);
+ assert.deepEqual(Object.keys(preview.messages[0]),['id','text']);
+ assert.equal(preview.messages[0].id,6);
+ preview.responses[0].url='edited';
+ cache.remember(6,page);
+ assert.equal(cache.get(1),undefined);
+ assert.equal(cache.get(0).responses[0].url,'a');
+ cache.remember(0,{messages:[{text:'x'.repeat(200000)}]});
+ assert.equal(cache.get(0),undefined);
+ now=300000;
+ assert.equal(cache.get(6),undefined);
+ cache.remember(4,page);cache.bind('other');
+ assert.equal(cache.get(4),undefined);
+ cache.remember(5,page);cache.clear();
+ assert.equal(cache.get(5),undefined);
+});
+test('inbox preview is pairing-bound, display-only and bounded even for long previews',()=>{
+ const data=new Map();let time=100;
+ scope.sessionStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+ const inbox=ui.inboxPreview(()=>time);
+ const rows=Array.from({length:45},(_,n)=>({id:'id'+n,title:'chat',preview:'text',preview_more:'z'.repeat(1200),
+    control:{available:true},questions:['hidden'],unread:true,has_queued_messages:true,message_revision:'hidden'}));
+ inbox.restore('A');inbox.save(rows);
+ const saved=ui.inboxPreview(()=>time).restore('A');
+ assert.equal(saved.length,40);assert.equal(saved[0].previewOnly,true);
+ assert.equal(saved[0].control,undefined);assert.equal(saved[0].unread,undefined);
+ assert.equal(saved[0].preview_more,undefined);assert.equal(saved[0].preview,'text');
+ assert(![...data.values()][0].includes('hidden'));
+ assert.equal(inbox.restore('B').length,0);assert.equal(data.size,0);
+ inbox.save(rows);time+=300000;assert.equal(inbox.restore('B').length,0);
+ inbox.save(rows);inbox.clear();assert.equal(data.size,0);
+ scope.sessionStorage={getItem(){throw Error('blocked')},setItem(){throw Error('full')}};
+ assert.equal(inbox.restore('A').length,0);inbox.save(rows);
+});
+test('event-assisted refresh backs off noisy writes and keeps the idle fallback',()=>{
+ assert.deepEqual([0,1,2,3].map(n=>ui.watchDelay(750,'active',n)),[160,320,640,750]);
+ assert.equal(ui.watchDelay(750,'',0),750);
+ assert.equal(ui.watchDelay(3000,'active',0),3000);
 });

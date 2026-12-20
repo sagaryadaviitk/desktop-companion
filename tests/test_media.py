@@ -8,11 +8,12 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from access import AccessStore, COOKIE_NAME, RemoteSettings
 from companion import Bridge, CommandJournal, CompanionServer
 from media import MediaStore, byte_range
-from tests.test_companion import make_history
+from tests.test_companion import CHAT, make_history
 
 
 VIDEO = b'\x00\x00\x00\x18ftypmp42' + bytes(range(256)) * 4
@@ -41,6 +42,35 @@ class MediaStoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_failed_new_poster_does_not_strand_video_or_remove_prior_files(self):
+        folder = self.store.root / IDENTIFIER
+        original = set(folder.iterdir())
+        index = (self.store.root / 'index.json').read_bytes()
+        for data in [VIDEO, VIDEO + b'new version']:
+            (self.source / 'pilot.mp4').write_bytes(data)
+            with self.assertRaises(ValueError):
+                self.store.publish(self.source / 'pilot.mp4', IDENTIFIER, 'Review', poster=self.source / 'missing.png')
+            self.assertEqual(set(folder.iterdir()), original)
+            self.assertEqual((self.store.root / 'index.json').read_bytes(), index)
+
+    def test_streaming_fallback_is_private_and_independent(self):
+        source = self.source / 'pilot.mp4'
+        with patch('media.clone_snapshot', return_value=False):
+            self.store.publish(source, 'fallback', 'Review')
+        target, = (self.store.root / 'fallback').iterdir()
+        self.assertNotEqual(source.stat().st_ino, target.stat().st_ino)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        source.write_bytes(b'changed')
+        self.assertEqual(target.read_bytes(), VIDEO)
+
+    def test_index_overflow_preserves_readable_catalog(self):
+        index = (self.store.root / 'index.json').read_bytes()
+        with patch.object(self.store, '_records', return_value={'large': 'x' * 999999}):
+            with self.assertRaisesRegex(ValueError, 'capacity'):
+                self.store.publish(self.source / 'pilot.mp4', 'full', 'Review')
+        self.assertEqual((self.store.root / 'index.json').read_bytes(), index)
+        self.assertFalse(list((self.store.root / 'full').iterdir()))
 
     def test_published_copy_is_exact_and_independent_of_source(self):
         self.assertEqual(self.item['bytes'], len(VIDEO))
@@ -168,6 +198,25 @@ class MediaStoreTests(unittest.TestCase):
             with self.store.open_asset(IDENTIFIER, 'video', old_digest):
                 self.fail('An outdated URL must not silently return another cut.')
 
+    def test_index_is_lazy_reused_for_seeks_and_refreshed_by_another_publisher(self):
+        reader=MediaStore(self.store.root)
+        with patch('media.json.loads',wraps=json.loads) as loads:
+            self.assertEqual(reader.describe(IDENTIFIER),self.item)
+            for _ in range(3):
+                with reader.open_asset(IDENTIFIER,'video') as (stream,_,_):
+                    self.assertEqual(stream.read(4),VIDEO[:4])
+            self.assertEqual(loads.call_count,1)
+        with patch.object(self.store,'catalog',side_effect=AssertionError('must not enumerate')):
+            updated=self.store.publish(self.source/'pilot.mp4',IDENTIFIER,'Revision two')
+        self.assertEqual(reader.describe(IDENTIFIER),updated)
+        index=self.store.root/'index.json'
+        index.write_text('{}')
+        with self.assertRaises(ValueError):
+            reader.describe(IDENTIFIER)
+        index.unlink()
+        with self.assertRaises(FileNotFoundError):
+            reader.describe(IDENTIFIER)
+
     def test_byte_range_rejects_malformed_or_unsatisfiable_values(self):
         for value in ('bytes=', 'bytes=-', 'bytes=-0', 'bytes=4-2', 'bytes=10-',
                       'bytes=0-1,3-4', 'items=0-1', 'bytes=one-two', 'bytes= 0-1',
@@ -243,7 +292,7 @@ class MediaGatewayTests(unittest.TestCase):
         return self.store.root / IDENTIFIER / record['assets'][role]['name']
 
     def test_anonymous_manifest_and_assets_require_pairing(self):
-        for path in ['/api/media', *[self.item[role + '_url'] for role in ('video', 'poster', 'captions', 'download')]]:
+        for path in ['/api/media', '/api/media/'+IDENTIFIER+'/info', *[self.item[role + '_url'] for role in ('video', 'poster', 'captions', 'download')]]:
             for method in ('GET', 'HEAD'):
                 with self.subTest(path=path, method=method):
                     status, headers, body = self.request(path, method, authenticated=False)
@@ -253,11 +302,52 @@ class MediaGatewayTests(unittest.TestCase):
                         self.assertEqual(body, b'')
                     self.assertNotIn(VIDEO, body)
 
-    def test_authenticated_manifest_and_media_return_only_expected_data(self):
-        status, headers, body = self.request('/api/media')
-        self.assertEqual(status, 200)
+    def test_retired_library_has_no_list_and_never_loads_with_chats(self):
+        with patch.object(self.server.media,'_records',side_effect=AssertionError('unexpected index read')):
+            for path in ['/api/media','/api/media/','/media.css','/media.js']:
+                self.assertEqual(self.request(path)[0],404)
+            for path in ['/','/api/chats?limit=40','/api/chat?id='+CHAT]:
+                self.assertEqual(self.request(path)[0],200)
+            for path,destination in [('/media','/'),('/media/','/'),('/media?item='+IDENTIFIER,'/?media='+IDENTIFIER),
+                                     ('/media/?item='+IDENTIFIER,'/?media='+IDENTIFIER),
+                                     ('/media?item=../other','/'),('/media?item=bad&item=other','/'),
+                                     ('/media?item=x%0d%0aHost:y','/')]:
+                status,headers,body=self.request(path,authenticated=False)
+                self.assertEqual((status,headers['location'],body),(302,destination,b''))
+                self.assertEqual(headers['cache-control'],'no-store')
+
+    def test_old_external_bookmark_can_only_navigate_to_the_app_shell(self):
+        navigate={'Origin':None,'Sec-Fetch-Site':'cross-site',
+                  'Sec-Fetch-Mode':'navigate','Sec-Fetch-Dest':'document'}
+        clip='/media?item='+IDENTIFIER
+        with patch.object(self.server.media,'_records',side_effect=AssertionError('unexpected media read')):
+            for authenticated in (False,True):
+                status,headers,body=self.request(clip,headers=navigate,authenticated=authenticated)
+                self.assertEqual((status,headers['location'],body),(302,'/?media='+IDENTIFIER,b''))
+                self.assertEqual(headers['cache-control'],'no-store')
+                for path in (self.item['video_url'],'/api/media/'+IDENTIFIER+'/info','/api/chats'):
+                    self.assertEqual(self.request(path,headers=navigate,authenticated=authenticated)[0],403)
+                for field,bad in (('Origin','https://other.example'),('Sec-Fetch-Dest','iframe'),
+                                  ('Sec-Fetch-Mode','cors'),('X-Forwarded-Proto','http'),('Host','other.example')):
+                    self.assertEqual(self.request(clip,headers={**navigate,field:bad},authenticated=authenticated)[0],403)
+
+    def test_only_the_requested_clip_is_described_and_revocation_still_applies(self):
+        self.store.publish(self.source/'pilot.mp4','unrelated-clip','Another video')
+        with patch.object(self.server.media,'catalog',side_effect=AssertionError('must not enumerate')):
+            status,headers,body=self.request('/api/media/'+IDENTIFIER+'/info')
+        self.assertEqual(status,200)
         self.assert_private(headers)
-        self.assertEqual(json.loads(body), {'items': [self.item]})
+        self.assertEqual(json.loads(body),self.item)
+        self.assertNotIn(b'unrelated-clip',body)
+        self.assertEqual(self.request('/api/media/unknown/info')[0],404)
+        self.access.revoke(self.session['id'])
+        self.assertEqual(self.request('/api/media/'+IDENTIFIER+'/info')[0],401)
+
+    def test_authenticated_metadata_and_media_return_only_expected_data(self):
+        status,headers,body=self.request('/api/media/'+IDENTIFIER+'/info')
+        self.assertEqual(status,200)
+        self.assert_private(headers)
+        self.assertEqual(json.loads(body),self.item)
         self.assertNotIn(str(self.root).encode(), body)
         status, headers, body = self.request()
         self.assertEqual(status, 200)
@@ -380,9 +470,7 @@ class MediaGatewayTests(unittest.TestCase):
             with self.subTest(assets=assets):
                 record = dict(original['items'][IDENTIFIER], assets=assets)
                 index.write_text(json.dumps({'schema': 1, 'items': {IDENTIFIER: record}}))
-                status, _, body = self.request('/api/media')
-                self.assertEqual(status, 200)
-                self.assertEqual(json.loads(body), {'items': []})
+                self.assertEqual(self.request('/api/media/'+IDENTIFIER+'/info')[0],404)
                 status, _, body = self.request()
                 self.assertEqual(status, 404)
                 self.assertNotIn(VIDEO, body)

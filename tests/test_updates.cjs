@@ -34,8 +34,8 @@ test('a fresh status can update an idle phone tab while its chat catalog is stil
  const fragment=source.slice(source.indexOf('async function refreshWorkspace('),source.indexOf('async function changeCatalog('));
  let releaseCatalog;
  const catalog=new Promise(done=>{releaseCatalog=done;}),store={bind(){}};
- const ctx={authVersion:1,catalogLimit:40,catalogRevision:'',refreshing:false,connected:false,csrf:'',currentStatus:null,
-  drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,questionDrafts:{bind(){}},modelAttempts:store,updater:f,el:()=>({open:false}),
+ const ctx={workspaceEpoch:0,catalogEpoch:0,lastStatusCheck:0,statusError:"",selectedData:null,statusPromise:null,authVersion:1,catalogPageSize:40,catalogLimit:40,catalogRevision:'',refreshing:false,connected:false,csrf:'',currentStatus:null,
+  inboxPreview:{save(){}},recentChats:store,drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,questionDrafts:{bind(){}},modelAttempts:store,updater:f,el:()=>({open:false}),
   api:path=>path==='/api/status'?Promise.resolve({build:'b'.repeat(16)}):catalog};
  vm.runInNewContext(fragment,ctx);
  const refresh=ctx.refreshWorkspace();
@@ -64,4 +64,93 @@ test('reload from the list protects drafts in other chats and never persists app
  ctx.approvalUI.hasDraft=()=>false;
  ctx.sessionStorage.setItem=()=>{throw Error('Storage full');};
  ctx.drafts.set('other','newer');assert.equal(ctx.canRestoreDrafts(),false);
+});
+
+function workspaceFixture(){
+ const app=fs.readFileSync(__dirname+'/../web/app.js','utf8');
+ const jobs=[],nodes={},classes=new Set(['booting']),el=id=>nodes[id]??={hidden:true,open:false,value:''};
+ const store={bind(){}};
+ const ctx={el,document:{body:{classList:{contains:key=>classes.has(key),add:(...names)=>names.forEach(key=>classes.add(key)),remove:(...names)=>names.forEach(key=>classes.delete(key)),toggle:(key,on)=>on?classes.add(key):classes.delete(key)}}},
+   authVersion:0,workspaceEpoch:0,catalogEpoch:0,lastStatusCheck:0,statusPromise:null,catalogLimit:40,catalogRevision:'',catalogMore:false,
+   catalogError:'',statusError:'',selectedData:null,refreshPromise:null,catalogReads:new Set(),
+   inboxView:'recent',recentLimit:40,catalogPageSize:40,shownCount:40,markingAll:false,
+   chats:[],projects:[],connected:true,csrf:'fixture',currentStatus:null,initialSelectionPending:true,starting:false,
+   inboxPreview:{save(){}},recentChats:store,drafts:store,photoDrafts:store,commandAttempts:store,newChatDrafts:store,questionDrafts:store,modelAttempts:store,
+   applyReadAcknowledgements(){},renderProjects(){},renderChats(){},renderUsage(){},renderPower(){},updateComposer(){},
+   showNotice(message){ctx.notice=message;},newChatFlow:null,updater:null,refreshChat:async()=>true,
+   api(path){return new Promise((resolve,reject)=>jobs.push({path,resolve,reject}));}};
+ el('chat-filter').value='active';
+ vm.runInNewContext(app.slice(app.indexOf('function showHistoryConnection('),app.indexOf('// Move the actual controls')),ctx);
+ const take=path=>{const i=jobs.findIndex(job=>job.path===path);assert(i>=0,'Missing '+path);return jobs.splice(i,1)[0];};
+ return {ctx,el,take,classes,jobs};
+}
+
+const page={chats:[{id:'A'}],projects:[],has_more:true,revision:'page'};
+const statusOk={csrf:'test',draft_scope:'scope',mode:'remote',control:{available:true}};
+
+test('the first inbox renders before slow status and remains readable on status failure',async()=>{
+ const {ctx,el,take,classes}=workspaceFixture();
+ const read=ctx.refreshAll();
+ const status=take('/api/status');
+ take('/api/chats?limit=40').resolve(page);
+ assert.equal(await read,true);
+ assert(classes.has('ready')&&classes.has('home-open'));assert.equal(ctx.chats[0].id,'A');
+ status.reject(new Error('slow owner'));await ctx.statusPromise;
+ assert.equal(ctx.chats[0].id,'A');assert.equal(el('new-chat').disabled,true);
+ assert.equal(el('sidebar-retry').hidden,false);
+ const retry=ctx.refreshAll();take('/api/status').resolve(statusOk);
+ take('/api/chats?limit=40').resolve({unchanged:true});
+ assert.equal(await retry,true);
+ assert.equal(el('new-chat').disabled,false);assert.equal(el('sidebar-retry').hidden,true);
+});
+
+test('a first list failure surfaces a usable retry even after a later status succeeds',async()=>{
+ const {ctx,el,take,classes}=workspaceFixture();
+ const read=ctx.refreshAll();
+ take('/api/chats?limit=40').reject(new Error('history busy'));
+ assert.equal(await read,false);
+ take('/api/status').resolve(statusOk);await ctx.statusPromise;
+ assert(classes.has('booting'));assert.equal(el('startup-retry').hidden,false);
+ assert.match(el('startup-message').textContent,/history busy/);
+ const retry=ctx.refreshAll();
+ take('/api/chats?limit=40').resolve(page);assert.equal(await retry,true);
+ assert(!classes.has('booting'));assert.equal(el('sidebar-retry').hidden,true);
+ const follow=ctx.refreshAll(true);take('/api/status').resolve(statusOk);
+ take('/api/chats?limit=40').reject(new Error('transient'));
+ assert.equal(await follow,false);assert.equal(ctx.chats[0].id,'A');
+});
+
+test('rapid complete catalog, recent, complete ignores late pages even at the same limit',async()=>{
+ const {ctx,take,jobs}=workspaceFixture();
+ const old=ctx.changeCatalog(null),previous=take('/api/chats');
+ const middle=ctx.changeCatalog(40),limited=take('/api/chats?limit=40');
+ const fresh=ctx.changeCatalog(null);
+ take('/api/chats').resolve({...page,chats:[{id:'new'}],revision:'new'});
+ assert.equal(await fresh,true);
+ previous.resolve(page);limited.reject(new Error('old'));
+ assert.equal(await old,false);assert.equal(await middle,false);
+ assert.equal(ctx.chats[0].id,'new');assert.equal(ctx.catalogRevision,'new');assert.equal(ctx.catalogError,'');
+ assert.equal(jobs.length,1);take('/api/status').resolve(statusOk);await ctx.statusPromise;
+});
+
+test('clearing a filter restores the explicitly loaded page and status is shared',async()=>{
+ const {ctx,take,el,jobs}=workspaceFixture();
+ ctx.catalogLimit=ctx.recentLimit=80;
+ el('search').value='later';ctx.resetCatalogView();
+ assert.equal(ctx.shownCount,40);take('/api/chats').resolve(page);await ctx.refreshPromise;
+ el('search').value='';ctx.resetCatalogView();
+ assert.equal(ctx.shownCount,80);
+ take('/api/chats?limit=80').resolve(page);await ctx.refreshPromise;
+ assert.equal(jobs.length,1);take('/api/status').resolve(statusOk);await ctx.statusPromise;
+ assert.equal(ctx.catalogLimit,80);assert.equal(ctx.catalogMore,true);
+});
+
+test('revoked or suspended sessions ignore late list and control responses',async()=>{
+ for(const field of ['workspaceEpoch','authVersion']){
+  const {ctx,take,classes,el}=workspaceFixture();
+  const old=ctx.refreshAll();const probe=ctx.statusPromise;ctx[field]++;
+  take('/api/status').resolve(statusOk);take('/api/chats?limit=40').resolve(page);
+  await Promise.all([old,probe]);assert.equal(ctx.chats.length,0);assert.equal(ctx.currentStatus,null);
+  assert(classes.has('booting'));assert.equal(el('sidebar-retry').hidden,true);
+ }
 });

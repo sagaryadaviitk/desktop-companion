@@ -235,6 +235,38 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(self.request(path,"POST",{"thread_id":CHAT,"message":"hello"})[0],401)
         read.assert_not_called();send.assert_not_called();power_read.assert_not_called()
 
+    def test_project_video_ranges_are_private_and_bound_to_the_recorded_answer(self):
+        import sqlite3
+        from contextlib import closing
+        cookie,_=self.pair()
+        folder=self.history.home/'review'
+        folder.mkdir()
+        settings=self.remote.responses.store.with_name('chat-outputs.json')
+        settings.write_text(json.dumps({'folders':[str(folder)]}))
+        self.addCleanup(settings.unlink)
+        file=folder/'test.mp4'
+        with file.open('wb') as stream:
+            stream.seek(34*1024*1024)
+            stream.write(b'last')
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)',(CHAT,'review','agentMessage',json.dumps({'text':f'[Watch]({file})'}),102,None,None,55))
+        def cleanup():
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("DELETE FROM thread_items WHERE item_id='review'")
+        self.addCleanup(cleanup)
+        data=json.loads(self.request('/api/chat?id='+CHAT,cookie=cookie)[2])
+        route=next(x['url'] for x in data['responses'] if x['name']==file.name)
+        self.assertEqual(self.request(route)[0],401)
+        self.assertEqual(self.request(route,headers={'Origin':'https://other.example'},cookie=cookie)[0],403)
+        status,headers,body=self.request(route,headers={'Range':'bytes=-4'},cookie=cookie)
+        self.assertEqual((status,body),(206,b'last'))
+        self.assertEqual(headers['Content-Type'],'video/mp4')
+        self.assertIn('no-store',headers['Cache-Control'])
+        self.assertEqual(self.request(route,method='HEAD',cookie=cookie)[0],200)
+        self.assertEqual(self.request(route,headers={'Range':'bytes=99-10'},cookie=cookie)[0],416)
+        file.unlink()
+        self.assertEqual(self.request(route,cookie=cookie)[0],404)
+
     def test_paired_response_media_supports_browser_byte_ranges(self):
         cookie,_=self.pair()
         file=self.history.home/'example.mp4'
@@ -259,6 +291,54 @@ class GatewayTests(unittest.TestCase):
             self.request('/api/control/status',local=True);self.assertEqual(read.call_count,2)
             self.request('/api/queue/recovery/dismiss','POST',{},cookie=cookie,headers={'X-Companion-CSRF':csrf})
             self.request('/api/control/status',local=True);self.assertEqual(read.call_count,3)
+
+    def test_new_tab_preview_requires_auth_and_never_reads_history(self):
+        cookie,_=self.pair()
+        self.request('/api/chats?limit=40',cookie=cookie)
+        def check(token):
+            return json.loads(self.request('/api/auth/status',cookie=token,
+                headers={'X-Companion-Inbox':'preview'})[2])
+        with patch.object(self.history,'list_threads',side_effect=AssertionError('extra scan')):
+            self.assertNotIn('opening_rows',check(None))
+            self.assertNotIn('opening_rows',json.loads(self.request('/api/auth/status',cookie=cookie)[2]))
+            first=check(cookie)['opening_rows'][0]
+            self.assertEqual(first['id'],CHAT)
+            self.assertNotIn('message_revision',first)
+            self.assertNotIn('unread',first)
+            self.assertNotIn('last_recorded_turn',first)
+            with patch.object(self.remote,'inbox_preview',(0,[first])):
+                with patch('companion.time.monotonic',return_value=61):
+                    self.assertEqual(self.remote.opening_rows(),[])
+
+    def test_two_paired_browsers_have_consistent_receipts_and_cached_pages_require_session(self):
+        one,_=self.pair()
+        two,_=self.pair()
+        path='/api/chats?limit=40'
+        a=json.loads(self.request(path,cookie=one)[2])['chats'][0]
+        before=self.request(path,cookie=two)
+        self.assertEqual(before[0],200)
+        def mark(cookie,operation,revision):
+            csrf=json.loads(self.request('/api/auth/status',cookie=cookie)[2])['csrf']
+            return self.request('/api/read-state','POST',{'operation':operation,'thread_id':CHAT,'revision':revision},
+                                cookie=cookie,headers={'X-Companion-CSRF':csrf})[0]
+        try:
+            self.assertEqual(mark(one,'unread',a['message_revision']),200)
+            status,headers,response=self.request(path,cookie=two)
+            self.assertEqual(status,200)
+            self.assertTrue(json.loads(response)['chats'][0]['unread'])
+            self.assertEqual(mark(two,'read','outdated'),409)
+            self.assertEqual(mark(two,'read',a['message_revision']),200)
+            conditional={'If-None-Match':headers['ETag']}
+            self.assertEqual(self.request(path,headers=conditional)[0],401)
+            status,headers,response=self.request(path,cookie=one,headers=conditional)
+            self.assertEqual(status,200)
+            self.assertFalse(json.loads(response)['chats'][0]['unread'])
+            self.assertEqual(headers['Cache-Control'],'no-store')
+            metrics=json.loads(self.request('/api/ready',cookie=one)[2])['inbox_reads']
+            self.assertEqual(set(metrics),{'count','last_ms','max_ms','failed'})
+            self.assertGreaterEqual(metrics['count'],4)
+        finally:
+            self.remote.inbox.mark(CHAT,a['message_revision'],a['unread'])
 
     def test_readiness_does_not_wait_for_catalog_or_execution(self):
         with patch.object(self.history,'active_candidates',side_effect=AssertionError('expensive read')):
@@ -336,6 +416,21 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.request("/api/pairing","POST",cookie=cookie,headers=headers)[0],404)
         self.assertEqual(self.request("/api/devices",cookie=cookie)[0],404)
         self.assertEqual(self.request("/api/pairing","POST",cookie=cookie,headers={**headers,"Host":f"127.0.0.1:{self.remote.server_port}"})[0],403)
+
+    def test_revocation_during_chat_wait_blocks_even_unchanged_transcript(self):
+        cookie,_=self.pair()
+        session=self.access.authenticate(cookie.split('=',1)[1])
+        path='/api/chat?id='+CHAT
+        _,headers,_=self.request(path,cookie=cookie)
+        def revoke(thread,marker):
+            self.assertEqual(thread,CHAT)
+            self.access.revoke(session['id'])
+            return marker
+        with patch.object(self.history,'chat_watch',side_effect=revoke):
+            code,_,body=self.request(path,cookie=cookie,headers={
+                'If-None-Match':headers['ETag'],'X-Companion-Watch':'a'*24})
+            self.assertEqual(code,401)
+            self.assertTrue(json.loads(body)['auth_required'])
 
     def test_revoke_from_mac_invalidates_browser(self):
         cookie,_ = self.pair()

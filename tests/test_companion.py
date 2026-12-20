@@ -99,6 +99,194 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(chats[0]['last_activity_at'],14000)
         self.assertEqual(chats[1]['last_activity_at'],13000)
 
+    def test_page_is_prefix_of_final_order_even_when_queue_or_tools_overtake_desktop_recency(self):
+        with closing(sqlite3.connect(self.history.state)) as db,db:
+            for tag in ('tool','queued','newer','newest'):
+                db.execute("INSERT INTO threads SELECT ?,name,title,cwd,updated_at,updated_at_ms,is_pinned,archived,agent_path,?,project_id,model,git_branch FROM threads WHERE id=?",
+                           (tag,10000 if tag.startswith('new') else 100,CHAT))
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("INSERT INTO thread_items VALUES ('tool','tool','commandExecution','{}',1000,2000,15000,1)")
+        with closing(sqlite3.connect(self.root/'queue_1.sqlite')) as db,db:
+            db.execute('CREATE TABLE queued_items(thread_id TEXT, created_at_ms INTEGER)')
+            db.execute("INSERT INTO queued_items VALUES ('queued',16000)")
+        with patch.object(self.history,'message_summaries',wraps=self.history.message_summaries) as preview:
+            page=self.history.list_threads(limit=2)
+            self.assertEqual([r['id'] for r in page],['queued','tool'])
+            self.assertEqual(preview.call_count,2)
+        self.assertEqual(page,self.history.list_threads()[:2])
+
+    def test_indexed_recency_tracks_completed_old_tools_while_preserving_latest_chat(self):
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.executescript("""
+                ALTER TABLE thread_items ADD COLUMN updated_at_ordinal INTEGER DEFAULT 0;
+                CREATE INDEX idx_thread_items_updated_page ON thread_items(thread_id,updated_at_ordinal);
+                CREATE UNIQUE INDEX idx_thread_items_page ON thread_items(thread_id,rollout_ordinal);
+                UPDATE thread_items SET updated_at_ordinal=rollout_ordinal;
+                UPDATE thread_items SET created_at_ms=9000 WHERE item_id='4';
+            """)
+            db.executemany('INSERT INTO thread_items VALUES (?,?,?,?,?,?,?,?,?)',
+                [(CHAT,str(i),'reasoning','{}',99999,None,None,i,i) for i in range(5,24)])
+        first=self.history.list_threads(limit=1)[0]
+        self.assertEqual(first['last_activity_at'],9000)
+        self.assertNotIn('rollout_ordinal',first['last_recorded_turn'])
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_items SET completed_at_ms=12000,updated_at_ordinal=24 WHERE item_id='3'")
+            db.execute("UPDATE thread_items SET item_json=?,updated_at_ordinal=25 WHERE item_id='4'",(json.dumps({'text':'Revised'}),))
+        latest=self.history.list_threads()[0]
+        self.assertEqual(latest['last_activity_at'],12000)
+        self.assertEqual(latest['preview'],'Revised')
+        self.assertNotEqual(first['message_revision'],latest['message_revision'])
+        self.assertEqual(self.history.current_message_revision(CHAT),latest['message_revision'])
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute('UPDATE thread_items SET updated_at_ordinal=0')
+            db.execute("UPDATE thread_items SET completed_at_ms=16000 WHERE item_id='3'")
+        self.assertEqual(self.history.list_threads()[0]['last_activity_at'],16000)
+        for identifier in ['missing','../../unsafe',None]:
+            with self.assertRaises(KeyError):self.history.current_message_revision(identifier)
+
+    def indexed_projection(self):
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.executescript("""
+                ALTER TABLE thread_items ADD COLUMN updated_at_ordinal INTEGER DEFAULT 0;
+                CREATE INDEX idx_thread_items_updated_page ON thread_items(thread_id,updated_at_ordinal);
+                CREATE UNIQUE INDEX idx_thread_items_page ON thread_items(thread_id,rollout_ordinal);
+                UPDATE thread_items SET updated_at_ordinal=rollout_ordinal;
+                CREATE TABLE thread_history_projection_state(
+                    thread_id TEXT PRIMARY KEY, items_revision TEXT,
+                    items_revision_byte_offset INTEGER, next_rollout_byte_offset INTEGER);
+            """)
+            db.execute("INSERT INTO thread_history_projection_state VALUES (?, 'first', 101, 101)",(CHAT,))
+
+    def test_opening_excerpt_uses_only_the_latest_redacted_message(self):
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            text='a'*240+' password=nevervisible123 '+('z'*1200)
+            db.execute("UPDATE thread_items SET item_json=? WHERE item_id='4'",(json.dumps({'text':text}),))
+        with patch.object(self.history,'read_thread',side_effect=AssertionError('full chat read')):
+            item=self.history.list_threads()[0]
+        self.assertEqual(item['preview'],'a'*220)
+        self.assertEqual(len(item['preview_more']),981)
+        self.assertTrue(item['preview_more'].endswith('…'))
+        self.assertIn('[hidden]',item['preview_more'])
+        self.assertNotIn('nevervisible',str(item))
+        self.assertNotIn('PRIVATE_TOOL_OUTPUT',str(item))
+        self.assertNotIn('preview_more',self.history.read_thread(CHAT))
+
+    def test_page_reuse_requires_complete_revision_and_rechecks_turn(self):
+        from unittest.mock import patch
+        self.indexed_projection()
+        journal=CommandJournal(Path(self.temp.name)/'page.sqlite')
+        def read():
+            return self.history.read_thread(CHAT,journal=journal)
+        with patch.object(self.history,'_message_page',wraps=self.history._message_page) as page:
+            read()['messages'][0]['text']='mutated'
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_turns SET status='interrupted'")
+            fresh=read()
+            self.assertEqual(fresh['last_recorded_turn']['status'],'interrupted')
+            self.assertEqual(fresh['messages'][0]['text'],'Review my code')
+            self.assertEqual(page.call_count,1)
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_items SET item_json=? WHERE item_id='4'",(json.dumps({'text':'Updated'}),))
+                db.execute("UPDATE thread_history_projection_state SET items_revision='new'")
+            self.assertEqual(read()['messages'][-1]['text'],'Updated')
+            self.history.read_thread(CHAT)
+            self.assertEqual(page.call_count,3)
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_history_projection_state SET next_rollout_byte_offset=102")
+            read()
+            read()
+            self.assertEqual(page.call_count,5)
+
+    def test_same_ordinal_correction_invalidates_activity_and_preview_in_one_snapshot(self):
+        self.indexed_projection()
+        initial=self.history.list_threads()[0]
+        # A turn can change independently of item text. Unchanged items
+        # must not cause a new preview scan, even across page sizes.
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_turns SET status='interrupted'")
+        with patch.object(self.history,'message_summaries',side_effect=AssertionError('duplicate preview')):
+            repeated=self.history.list_threads(limit=40)[0]
+        self.assertEqual(repeated['last_recorded_turn']['status'],'interrupted')
+        self.assertEqual(repeated['preview'],initial['preview'])
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_items SET item_json=?,completed_at_ms=13000 WHERE item_id='4'",
+                       (json.dumps({'text':'Changed','questions':[{'title':'Choose'}],'delivery':'async'}),))
+            db.execute("UPDATE thread_history_projection_state SET items_revision='second'")
+            db.execute("UPDATE thread_turns SET status='inProgress'")
+        changed=self.history.list_threads()[0]
+        self.assertEqual((changed['preview'],changed['last_activity_at'],changed['question_count']),('Changed',13000,1))
+        self.assertNotEqual(changed['message_revision'],initial['message_revision'])
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_turns SET status='completed'")
+        self.assertEqual(self.history.list_threads()[0]['question_count'],0)
+
+    def test_incomplete_projection_never_reuses_old_previews_or_timestamps(self):
+        self.indexed_projection()
+        self.history.list_threads()
+        for index,statement in enumerate((
+                "UPDATE thread_history_projection_state SET next_rollout_byte_offset=104",
+                "UPDATE thread_history_projection_state SET items_revision=NULL,items_revision_byte_offset=104",
+                "DELETE FROM thread_history_projection_state")):
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute(statement)
+                db.execute("UPDATE thread_items SET item_json=?,created_at_ms=? WHERE item_id='4'",
+                           (json.dumps({'text':str(index)}),16000+index))
+            row=self.history.list_threads()[0]
+            self.assertEqual((row['preview'],row['last_activity_at']),(str(index),16000+index))
+
+    def test_open_chat_reuses_only_redacted_changes_and_checks_active_turn_every_time(self):
+        self.indexed_projection()
+        secret='github_pat_'+'x'*30
+        def update(phase, revision):
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_items SET item_type='fileChange',item_json=? WHERE item_id='3'",
+                           (json.dumps({'changes':[{'path':'test.py','diff':phase+' '+secret}]}),))
+                db.execute("UPDATE thread_history_projection_state SET items_revision=?",(revision,))
+        update('one','first')
+        with patch.object(self.history,'public_activity',wraps=self.history.public_activity) as parse:
+            one=self.history.read_thread(CHAT)
+            self.assertNotIn(secret,str(self.history.changes_cache.values))
+            one['changes'][0]['diff']='mutated'
+            with closing(sqlite3.connect(self.history.history)) as db,db:
+                db.execute("UPDATE thread_turns SET status='inProgress'")
+            two=self.history.read_thread(CHAT)
+            self.assertTrue(two['changes'][0]['diff'].startswith('one '))
+            self.assertEqual(two['last_recorded_turn']['status'],'inProgress')
+            self.assertEqual(self.history.read_thread(CHAT,before=3)['changes'],[])
+            self.assertEqual(parse.call_count,1)
+            update('two','new')
+            self.assertTrue(self.history.read_thread(CHAT)['changes'][0]['diff'].startswith('two '))
+            update('three',None)
+            self.assertTrue(self.history.read_thread(CHAT)['changes'][0]['diff'].startswith('three '))
+            self.assertEqual(parse.call_count,3)
+
+    def test_workspace_lookup_shared_only_inside_a_single_list(self):
+        with closing(sqlite3.connect(self.history.state)) as db,db:
+            db.execute('UPDATE threads SET project_id=NULL')
+            db.execute("INSERT INTO project_roots VALUES ('first','/repo',0)")
+            db.execute("INSERT INTO threads SELECT 'another',name,title,cwd,updated_at,updated_at_ms,is_pinned,archived,agent_path,recency_at_ms,project_id,model,git_branch FROM threads WHERE id=?",(CHAT,))
+        with patch.object(self.history,'_workspace',wraps=self.history._workspace) as lookup:
+            rows=self.history.list_threads()
+            self.assertEqual(lookup.call_count,1)
+            self.assertEqual([row['project_key'] for row in rows],['project:first']*2)
+            with closing(sqlite3.connect(self.history.state)) as db,db:
+                db.execute("UPDATE project_roots SET project_id='second'")
+            fresh=self.history.list_threads()
+            self.assertEqual(lookup.call_count,2)
+            self.assertEqual([row['project_key'] for row in fresh],['project:second']*2)
+            self.assertIsNot(fresh[0]['project_keys'],fresh[1]['project_keys'])
+
+    def test_preview_and_receipt_keep_different_user_and_assistant_revisions(self):
+        prior=self.history.current_message_revision(CHAT)
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute('INSERT INTO thread_items VALUES (?,?,?,?,?,?,?,?)',
+                (CHAT,'5','userMessage',json.dumps({'content':[{'type':'text','text':'Next'}]}),13999,None,None,5))
+        latest=self.history.list_threads()[0]
+        self.assertEqual(latest['preview'],'Next')
+        self.assertEqual(latest['preview_role'],'user')
+        self.assertEqual(latest['message_revision'],prior)
+        self.assertEqual(self.history.current_message_revision(CHAT),prior)
+
     def test_reading_does_not_change_source_databases(self):
         paths=[self.root/"state_5.sqlite",self.root/"thread_history_1.sqlite"]
         before=[hashlib.sha256(p.read_bytes()).hexdigest() for p in paths]
@@ -353,6 +541,18 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(bridge.send(CHAT,'Next')['queue_item_id'],'queue-123')
         client.call.assert_called_once()
 
+    def test_photo_send_uses_one_prepared_client_without_another_start(self):
+        bridge,calls=self.bridge()
+        client=Mock()
+        self.prepare(bridge,client)
+        client.call.side_effect=lambda method,p:{'queuedSubmission':{'id':'warm-item','input':p['input'],'clientUserMessageId':p['clientUserMessageId']}}
+        with patch('companion.queue_photo_message',side_effect=AssertionError('extra client')):
+            result=bridge.send(CHAT,'Caption',photos=['/fixture/image.jpg'])
+        self.assertEqual(result['queue_item_id'],'warm-item')
+        self.assertEqual(client.call.call_args.args[1]['input'][-1],{'type':'localImage','path':'/fixture/image.jpg'})
+        client.close.assert_called_once()
+        self.assertEqual(len(calls),1)
+
     def test_concurrent_sends_claim_each_prepared_client_only_once(self):
         bridge,calls=self.bridge()
         bridge.photos_supported=True
@@ -475,6 +675,22 @@ class HttpTests(unittest.TestCase):
         connection.request(method,path,body=body,headers=headers or {})
         response=connection.getresponse();result=(response.status,dict(response.getheaders()),response.read())
         connection.close();return result
+
+    def test_compressed_chat_reads_keep_validators_and_respect_opt_out(self):
+        import gzip
+        path='/api/chat?id='+CHAT
+        code,headers,body=self.request(path,headers={'Accept-Encoding':'br, gzip'})
+        self.assertEqual(code,200)
+        self.assertEqual(headers['Content-Encoding'],'gzip')
+        self.assertEqual(headers['Vary'],'Accept-Encoding')
+        self.assertEqual(json.loads(gzip.decompress(body))['id'],CHAT)
+        code,_,body=self.request(path,headers={'If-None-Match':headers['ETag']})
+        self.assertEqual((code,body),(304,b''))
+        for path in (path,'/api/chats','/api/status'):
+            code,headers,body=self.request(path,headers={'Accept-Encoding':'gzip;q=0, br'})
+            self.assertEqual(code,200)
+            self.assertNotIn('Content-Encoding',headers)
+            self.assertIsInstance(json.loads(body),dict)
 
     def test_local_api_and_content_security_headers(self):
         code,headers,body=self.request()
@@ -700,7 +916,7 @@ class HttpTests(unittest.TestCase):
         payload={'thread_id':CHAT,'revision':thread['message_revision'],'operation':'read'}
         self.assertEqual(self.request('/api/read-state','POST',body=json.dumps(payload))[0],403)
         headers={'X-Companion-CSRF':self.server.csrf}
-        with patch.object(self.server.inbox,'mark') as mark:
+        with patch.object(self.server.inbox,'mark') as mark,patch.object(self.server.history,'read_thread',side_effect=AssertionError('read receipt must not load transcripts')):
             stale={**payload,'revision':'older-revision'}
             self.assertEqual(self.request('/api/read-state','POST',headers=headers,body=json.dumps(stale))[0],409)
             mark.assert_not_called()
@@ -717,15 +933,89 @@ class HttpTests(unittest.TestCase):
         self.server.inbox.mark(CHAT,'new-revision')
         self.assertEqual(self.request('/api/chats',headers={'If-None-Match':'"'+revision+'"'})[0],200)
 
+    def test_phone_page_revalidates_receipts_and_all_sources_without_reloading_history(self):
+        path='/api/chats?limit=40'
+        self.server.inbox.mark(CHAT,self.server.history.current_message_revision(CHAT))
+        self.request(path)
+        _,headers,_=self.request(path)
+        validator={'If-None-Match':headers['ETag']}
+        with patch.object(self.server.history,'list_threads',side_effect=AssertionError('repeated scan')):
+            status,_,body=self.request(path,headers=validator)
+            self.assertEqual((status,body),(304,b''))
+        self.server.inbox.mark(CHAT,'different',True)
+        try:
+            status,_,body=self.request(path,headers=validator)
+            self.assertEqual(status,200)
+            self.assertTrue(json.loads(body)['chats'][0]['unread'])
+            with closing(sqlite3.connect(self.server.history.state)) as db,db:
+                db.execute("UPDATE threads SET name='Renamed' WHERE id=?",(CHAT,))
+            self.assertEqual(json.loads(self.request(path)[2])['chats'][0]['title'],'Renamed')
+        finally:
+            self.server.inbox.mark(CHAT,self.server.history.current_message_revision(CHAT))
+            with closing(sqlite3.connect(self.server.history.state)) as db,db:
+                db.execute("UPDATE threads SET name='My existing chat' WHERE id=?",(CHAT,))
+
+    def test_slow_status_observations_are_shared_and_do_not_block_other_chats(self):
+        release=threading.Event()
+        def observe(ident):
+            if ident=='slow':
+                release.wait(4)
+            if ident=='missing':
+                raise OSError('owner gone')
+            return {'status':'working','checked_at':42}
+        runtime=SimpleNamespace(execution_state=Mock(side_effect=observe))
+        self.server.reads.clear()
+        with patch.object(self.server,'runtime',runtime),patch.object(self.server.history,'active_candidates',return_value=['slow','fast','missing']):
+            try:
+                snapshot=self.server.execution_snapshot(timeout=.25)
+                self.assertEqual(snapshot,{'fast':{'status':'working','checked_at':42}})
+                self.assertEqual(self.server.execution_snapshot(timeout=.03),snapshot)
+                self.assertEqual([call.args for call in runtime.execution_state.call_args_list].count(('slow',)),1)
+                self.assertEqual(self.request('/api/chats?limit=40')[0],200)
+                release.set()
+                self.assertIn('slow',self.server.execution_snapshot())
+            finally:
+                release.set()
+                self.server.reads.clear()
+
+    def test_late_owner_can_report_attention_without_authorizing_stale_actions(self):
+        now=[0]
+        from read_cache import ReadCache
+        cache=ReadCache(clock=lambda:now[0])
+        release=threading.Event()
+        previous={'status':'working','turn_id':'old','checked_at':42,'approval_count':1,
+                  'approvals':[{'id':'expired'}],'async_question_ids':[]}
+        def observe(_):
+            release.wait(3)
+            return {'status':'idle','checked_at':50}
+        with patch.object(self.server,'runtime',SimpleNamespace(execution_state=observe)), \
+             patch.object(self.server,'reads',cache), \
+             patch.object(self.server.history,'active_candidates',return_value=['slow']):
+            try:
+                cache.get(('execution','slow'),lambda:previous,.75)
+                now[0]=5
+                self.assertEqual(self.server.execution_snapshot(timeout=.01),
+                    {'slow':{'status':'unknown','turn_id':None,'checked_at':42,'approval_count':1}})
+                now[0]=21
+                self.assertEqual(self.server.execution_snapshot(timeout=.01),{})
+                cache.clear()
+                self.assertIsNone(cache.last_completed(('execution','slow'),max_age=60))
+                release.set()
+                self.assertEqual(self.server.execution_snapshot(),{'slow':{'status':'idle','checked_at':50}})
+            finally:
+                release.set()
+
     def test_html_and_status_have_consistent_build_and_versioned_assets(self):
         from companion import web_build
         build=web_build();html=self.request('/')[2].decode()
         self.assertNotIn('__BUILD__',html);self.assertIn('/app.js?v='+build,html)
         for path in re.findall(r'(?:src|href)="(/[^"?]+)\?v='+build+'"',html):
             status,headers,body=self.request(path+'?v='+build)
-            self.assertEqual(status,200,path);self.assertTrue(body,path);self.assertEqual(headers['Cache-Control'],'no-store')
+            self.assertEqual(status,200,path);self.assertTrue(body,path);self.assertEqual(headers['Cache-Control'],'private, max-age=86400, immutable')
             self.assertIn('text/css' if path.endswith('.css') else 'text/javascript',headers['Content-Type'])
         self.assertEqual(json.loads(self.request('/api/status')[2])['build'],build)
+        for path in ['/','/media','/app.js','/app.js?v=old','/style.css?v='+build+'&probe=1','/api/chats?v='+build,'/api/status','/api/auth/status']:
+            self.assertEqual(self.request(path)[1]['Cache-Control'],'no-store',path)
 
     def test_connect_chat_opens_only_an_existing_chat_with_csrf_and_no_inference(self):
         opener=SimpleNamespace(opener=lambda _:None)

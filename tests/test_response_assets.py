@@ -115,6 +115,40 @@ class ResponseAssetsTests(unittest.TestCase):
         path.unlink();path.symlink_to(self.history.state)
         with self.assertRaises(OSError):self.assets.read(CHAT,'input','paste',1)
 
+    def test_expired_clipboard_fallback_requires_exact_session_turn_marker_and_user_role(self):
+        path=self.root/('codex-clipboard-'+'a'*36+'.png')
+        directory=self.history.home/'sessions'
+        directory.mkdir()
+        location=directory/('rollout-example-'+CHAT+'.jsonl')
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute('ALTER TABLE thread_items ADD COLUMN turn_id TEXT')
+            content={'content':[{'type':'text','text':'Review this'},{'type':'localImage','path':str(path)}]}
+            db.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?,?)',(CHAT,'past','userMessage',json.dumps(content),100,None,None,55,'turn'))
+        with closing(sqlite3.connect(self.history.state)) as db,db:
+            db.execute('ALTER TABLE threads ADD COLUMN rollout_path TEXT')
+            db.execute('UPDATE threads SET rollout_path=? WHERE id=?',(str(location),CHAT))
+        def record(thread=CHAT,turn='turn',role='user',source=path):
+            header={'type':'session_meta','payload':{'id':thread}}
+            parts=[{'type':'input_text','text':f'<image name=[Image #1] path="{source}">'},
+                   {'type':'input_image','image_url':'data:image/png;base64,'+self.encoded},
+                   {'type':'input_text','text':'</image>'}]
+            item={'type':'response_item','payload':{'type':'message','role':role,'content':parts,
+                  'internal_chat_message_metadata_passthrough':{'turn_id':turn}}}
+            location.write_text(json.dumps(header)+'\n'+json.dumps(item)+'\n')
+        def image():
+            return self.assets.read(CHAT,'input','past',1)
+        record()
+        self.assertEqual(image(),(self.image,'image/png'))
+        self.assertFalse(path.exists())
+        for change in ({'turn':'other'}, {'thread':'other'}, {'role':'assistant'}, {'source':'other.png'}):
+            record(**change)
+            with self.assertRaises(KeyError):image()
+        record()
+        other=self.root/'outside.jsonl'
+        location.rename(other)
+        location.symlink_to(other)
+        with self.assertRaises(KeyError):image()
+
     def test_browser_directive_skipped_in_both_preview_and_messages_preserving_literal_examples(self):
         directive='::browser-complete{title="Checked files"}'
         def put(db,key,text,phase,ordinal):
@@ -141,3 +175,88 @@ class CatalogPerformanceTests(unittest.TestCase):
             recent=h.list_threads(limit=1)
             self.assertEqual(len(recent),1)
             self.assertIn(recent[0]['id'],[item['id'] for item in h.list_threads(include_archived=True,include_children=True)])
+
+class ProjectOutputTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name).resolve()
+        self.history=make_history(self.root)
+        self.assets=ResponseAssets(self.root/'assets.sqlite',self.history)
+        self.folder=self.root/'outputs'
+        self.folder.mkdir()
+        self.settings=self.root/'chat-outputs.json'
+        self.settings.write_text(json.dumps({'folders':[str(self.folder)]}))
+        self.file=self.folder/'my image.jpg'
+        self.file.write_bytes(b'example')
+        with closing(sqlite3.connect(self.history.state)) as db,db:
+            db.execute('UPDATE threads SET cwd=?',(str(self.root),))
+
+    def record(self,text):
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_items SET item_json=? WHERE item_id='4'",(json.dumps({'text':text}),))
+        return self.assets.project_links(CHAT,self.history.read_thread(CHAT)['messages'],self.root,[])
+
+    def test_listing_and_seek_never_open_unrelated_files(self):
+        from unittest.mock import patch
+        from response_assets import project_stream
+        other=self.folder/'another.jpg'
+        other.write_bytes(b'unsolicited')
+        with patch('response_assets.project_stream', wraps=project_stream) as opened:
+            cards=self.record(f'![other]({other}) [wanted]({self.file})')
+            opened.assert_not_called()
+            with self.assets.open_project(CHAT,cards[1]['url'].split('/')[-1]) as (stream,_,_):
+                self.assertEqual(stream.read(),b'example')
+            opened.assert_called_once_with(self.folder,self.file)
+
+    def test_paths_stay_bound_to_chat_message_and_version(self):
+        card,=self.record(f'![alt](<{self.file}>) [file]({self.file.as_uri()}) [again](outputs/my%20image.jpg)')
+        self.assertEqual(len(card['aliases']),3)
+        token=card['url'].split('/')[-1]
+        self.assertNotIn('image',token)
+        with self.assets.open_project(CHAT,token) as (stream,asset,info):
+            self.assertEqual(stream.read(),b'example')
+            self.assertEqual(asset['mime'],'image/jpeg')
+        for thread,identity in [('wrong',token),(CHAT,'1_'+token.split('_')[1]),(CHAT,'../'+token)]:
+            with self.assertRaises(KeyError), self.assets.open_project(thread,identity):pass
+        self.file.write_bytes(b'changed file')
+        with self.assertRaises(KeyError), self.assets.open_project(CHAT,token):pass
+        card,=self.record(f'[new]({self.file})')
+        self.record('No longer attached')
+        with self.assertRaises(KeyError), self.assets.open_project(CHAT,card['url'].split('/')[-1]):pass
+
+    def test_rejects_escapes_examples_hidden_files_and_user_links(self):
+        other=self.root/'private.jpg'
+        other.write_bytes(b'private')
+        (self.folder/'link.jpg').symlink_to(other)
+        (self.folder/'dir').symlink_to(self.root)
+        for name in ['.hidden.jpg','password.txt','config.local.json','auth.json','launch.command']:
+            (self.folder/name).write_bytes(b'no')
+        for path in ['.hidden.jpg','password.txt','config.local.json','auth.json','link.jpg','dir/private.jpg',
+                     'launch.command','../private.jpg','%2e%2e/private.jpg','missing.jpg']:
+            self.assertEqual(self.record(f'![example](outputs/{path})'),[],path)
+        self.assertEqual(self.record(f'[no]({other}) `[no]({self.file})`\n```\n[x]({self.file})\n```'),[])
+        self.assertEqual(self.assets.project_links(CHAT,[dict(role='user',text=f'![x]({self.file})',ordinal=4)],self.root,[]),[])
+        card,=self.record(f'[ok]({self.file})')
+        self.settings.unlink()
+        self.assertEqual(self.record(f'[disabled]({self.file})'),[])
+        with self.assertRaises(KeyError), self.assets.open_project(CHAT,card['url'].split('/')[-1]):pass
+
+    def test_queue_and_snapshot_use_recorded_data_in_their_own_chat_only(self):
+        raw=b'\x89PNG\r\n\x1a\ntest'
+        src='data:image/png;base64,'+base64.b64encode(raw).decode()
+        with closing(sqlite3.connect(self.history.state)) as db,db:
+            db.execute('CREATE TABLE thread_attachments(id,thread_id,attachment_type,payload,created_at)')
+            db.execute('INSERT INTO thread_attachments VALUES(?,?,?,?,?)',('p',CHAT,'browser_preview',json.dumps({'screenshotUrl':src}),0))
+        with closing(sqlite3.connect(self.root/'queue_1.sqlite')) as db,db:
+            db.execute('CREATE TABLE queued_items(id,thread_id,payload_json,created_at_ms,queue_order)')
+            db.execute('INSERT INTO queued_items VALUES(?,?,?,?,?)',('q',CHAT,json.dumps({'UserInput':{'content':[{'type':'image','url':src}]}}),0,1))
+        self.assertEqual(self.assets.recorded_previews(CHAT),[])
+        with self.assertRaises(KeyError):self.assets.read(CHAT,'snapshot','p')
+        self.settings.write_text(json.dumps({'folders':[str(self.folder)],'browser_snapshots':True}))
+        self.assertEqual(len(self.assets.recorded_previews(CHAT)),1)
+        entry,=self.history.pending_instructions(CHAT)
+        self.assertFalse(entry['can_edit'])
+        self.assertTrue(entry['photos'][0]['url'].endswith('/queued/q/0'))
+        for kind,item in [('queued','q'),('snapshot','p')]:
+            self.assertEqual(self.assets.read(CHAT,kind,item),(raw,'image/png'))
+            with self.assertRaises(KeyError):self.assets.read('other',kind,item)

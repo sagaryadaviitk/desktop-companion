@@ -1,6 +1,8 @@
 import json
 from contextlib import closing
 import sqlite3
+import select
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,6 +31,27 @@ class MobileTranscriptTests(unittest.TestCase):
         self.append({'type': 'response_item', 'timestamp': '2026-11-25T12:00:00Z',
                      'payload': {'type': 'message', 'id': ident, 'role': 'assistant',
                                  'phase': 'final_answer', 'content': [{'type': 'output_text', 'text': text}], **extra}})
+
+    @unittest.skipUnless(hasattr(select,'kqueue'), 'requires macOS file notifications')
+    def test_bounded_notification_covers_writes_before_and_during_wait(self):
+        marker=self.history.chat_watch(CHAT,'now')
+        self.assertRegex(marker,'^[a-f0-9]{24}$')
+        self.reply('first','First')
+        newer=self.history.chat_watch(CHAT,marker)
+        self.assertNotEqual(marker,newer)
+        timer=threading.Timer(.08,lambda:self.reply('second','Second'))
+        timer.start()
+        try:
+            after=self.history.chat_watch(CHAT,newer)
+        finally:
+            timer.join()
+        self.assertIsNotNone(after)
+        self.assertNotEqual(after,newer)
+        self.assertEqual(self.history.read_thread(CHAT)['messages'][-1]['text'],'Second')
+        tail=self.history.session_tail
+        self.assertIsNone(tail.wait_for_write(str(self.root/'other.jsonl'),CHAT,'now'))
+        with tail.waiters,tail.waiters,tail.waiters,tail.waiters:
+            self.assertIsNone(self.history.chat_watch(CHAT,after))
 
     def test_open_chat_reads_newer_public_reply_then_reconciles_index(self):
         self.reply('new', 'Latest public reply')

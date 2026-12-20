@@ -192,3 +192,15 @@ The bundle command above exports the current checkout. Record its source commit 
 Desktop app updates can change the local history schema and coordination protocol. Run doctor and the tests after an update, then exercise the affected flow with a disposable chat. See [desktop capability limits and acceptance tests](COMPATIBILITY.md) and [day-to-day Send, queue and Archive](README.md#send-queue-and-archive).
 
 Personal chats use this Mac’s own `~/Library/Application Support/Desktop Companion/Chats` folder. Saved project targets are discovered from this Mac’s desktop history and verified before the first question runs. Browser appearance preferences are local to each browser; chats, photo drafts, pairing, request journals, and private configuration are not carried in the source export.
+
+## Optional mobile permission hook
+
+Use this only for a trusted private installation. The hook sends supported permission requests to Companion on this Mac while Codex waits. Check every paired browser and revoke anything you no longer control. Install this version of the web service first. The service state directory must belong to you with mode 0700. No daemon migration or approval-policy change is required.
+
+Following the [Codex hook instructions](https://developers.openai.com/codex/hooks/), add this matcher to the user hooks.json under CODEX_HOME. Merge with existing entries and substitute absolute paths for Python 3.11+ and the installed script. Do not register twice.
+
+```json
+{"hooks":{"PermissionRequest":[{"matcher":"^(Bash|apply_patch)$","hooks":[{"type":"command","command":"/absolute/python3 -I -B /absolute/desktop-companion/permission_bridge.py","timeout":135,"statusMessage":"Review the request in Desktop Companion"}]}]}}
+```
+
+Review the exact command and matcher using `/hooks` in Codex. Only the user can trust the hook. Check a fresh turn with a harmless request and confirm the outcome in both clients. Do not approve a test against a real command you have not reviewed. To disable, disable this entry in `/hooks` or remove only this matcher from the user configuration. The listener is a private Unix socket. It holds pending request details only in memory. The normal command journal retains a fingerprint and receipt. Missing, unsupported or timed-out requests defer to Codex. For a live supported Terminal or file request with hidden details, the phone can only decline. No command or patch details are shown in that case. Neither this hook nor the ordinary question reader can answer secure OS prompts.

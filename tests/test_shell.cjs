@@ -14,6 +14,9 @@ test('photo and polling updates do not repeatedly collapse an unchanged focused 
  input.value='A caption';f.ui.sizeInput(input);assert.equal(height,'90px');const size=writes.length;f.ui.sizeInput(input);assert.equal(writes.length,size);
  input.clientWidth=180;input.scrollHeight=180;f.ui.sizeInput(input,120);assert.equal(height,'120px');
  input.value='';f.ui.sizeInput(input);assert.equal(height,'52px');
+ f.ui.sizeInput(input,160,false,44);assert.equal(height,'44px');
+ input.value='Short';input.scrollHeight=42;f.ui.sizeInput(input,160,false,44);assert.equal(height,'44px');
+ f.ui.sizeInput(input,160,false);assert.equal(height,'52px');
 });
 test('photo layout reanchors the current selection without moving focus or overwriting newer typing',()=>{
  const f=fixture(),ranges=[],input={isConnected:true,disabled:false,selectionStart:2,selectionEnd:4,selectionDirection:'forward',setSelectionRange:(...args)=>ranges.push(args)};
@@ -37,7 +40,7 @@ function keyboardFixture(){
   querySelector(){return nodes.icon;}
   closest(selector){if(selector.startsWith('#messages')||selector.startsWith('#chats'))return state.outside?null:nodes.messages;if(selector.startsWith('.topbar'))return null;return state.blocked?this:null;}
  }
- for(const id of ['instruction','messages','manual-refresh','pull-refresh','pull-refresh-label','icon'])nodes[id]=new Element();
+ for(const id of ['new-chat-prompt','instruction','messages','manual-refresh','pull-refresh','pull-refresh-label','icon'])nodes[id]=new Element();
  const input=nodes.instruction;input.value='Keep draft';input.selectionStart=input.selectionEnd=7;
  const document={activeElement:input,documentElement:{dataset:{},style:{setProperty(){}}},body:{classList:{contains:name=>classes.has(name)}},getElementById:id=>nodes[id],querySelector:s=>s==='.topbar'?nodes.messages:state.dialog?{}:null,addEventListener:(name,fn,options)=>{(listeners[name]??=[]).push(fn);fn.options=options;}};
  input.blur=()=>{state.blurs++;document.activeElement=null;classes.delete('keyboard-open');};
@@ -101,4 +104,73 @@ test('the composer has a full-width text row and model controls before typing',(
  assert.ok(form.indexOf('id="instruction"')<form.indexOf('id="add-photo"'));
  for(const id of ['model-trigger','expand-draft','add-photo'])assert.match(form,new RegExp('id="'+id+'" type="button"'));
  assert.doesNotMatch(fs.readFileSync(__dirname+'/../web/style.css','utf8'),/not\(\.has-draft\) \.composer-tools/);
+});
+
+test('phone draft height reserves space for the header, actions and attachments',()=>{
+ const {ui}=fixture();
+ for(const height of [260,320,390,436,844]){
+  for(const expanded of [false,true]){
+   const plain=ui.draftHeight(height,expanded,true,false);
+   const photos=ui.draftHeight(height,expanded,true,true);
+   assert.ok(photos>=44&&photos<=plain);
+   assert.ok(photos<=Math.max(44,height-256));
+   assert.ok(plain<=Math.max(44,height-190));
+  }
+ }
+ assert.ok(ui.draftHeight(436,true,true,false)>ui.draftHeight(436,false,true,false));
+ assert.equal(ui.draftHeight(844,false,false,false),158);
+ assert.equal(ui.draftHeight(350,true,true,true,true),50);
+ assert.equal(ui.draftHeight(245,true,true,true,true),44);
+});
+
+test('keyboard tracking survives focus transitions and resets when the viewport recovers',()=>{
+ const tracker=fixture().ui.keyboardTracker();
+ for(const layoutResizes of [true,false]){
+  tracker.reset();
+  const event=(h,editing)=>tracker.update(h,layoutResizes?h:932,430,editing);
+  assert.equal(event(932,false),false);
+  assert.equal(event(868,true),false); // Browser chrome, not the keyboard.
+  assert.equal(event(458,true),true);
+  assert.equal(event(460,false),true); // Tapping Photos blurs before the keyboard moves.
+  assert.equal(event(458,true),true);
+  assert.equal(event(830,true),true);
+  assert.equal(event(932,false),false);
+  assert.equal(event(458,false),false);
+ }
+});
+test('rotation and width changes discard the previous keyboard baseline',()=>{
+ const tracker=fixture().ui.keyboardTracker();
+ assert.equal(tracker.update(458,932,430,true),true);
+ assert.equal(tracker.update(390,390,844,true),false);
+ assert.equal(tracker.update(245,390,844,true),true);
+ tracker.reset();
+ assert.equal(tracker.update(244,244,844,true),false);
+});
+test('revealing a clipped answer includes its action and uses only the containing scroll area',()=>{
+ const {ui}=fixture(),box=(top,bottom)=>({getBoundingClientRect:()=>({top,bottom,height:bottom-top})});
+ const dialog={...box(0,300),scrollTop:0},inner={...box(50,250),scrollTop:0};
+ const elements={'dialog[open]':dialog,'.question-form':{querySelector:()=>box(295,340)}};
+ const field={...box(170,270),matches:()=>true,closest:key=>elements[key]};
+ ui.revealEditor(field);assert.equal(dialog.scrollTop,46);
+ elements['.queue-dialog-body']=inner;delete elements['.question-form'];
+ ui.revealEditor(field);assert.equal(inner.scrollTop,26);assert.equal(dialog.scrollTop,46);
+ ui.revealEditor({...field,...box(65,220)});assert.equal(inner.scrollTop,26);
+ ui.revealEditor({...field,...box(50,125)});assert.equal(inner.scrollTop,20);
+});
+
+test('swiping beside attachments dismisses only the matching keyboard and preserves other gestures',()=>{
+ for(const isNew of [true,false]){
+  for(const action of ['down','horizontal','button','other']){
+   const f=keyboardFixture();f.state.dialog=isNew;
+   if(isNew){
+    const prompt=f.nodes['new-chat-prompt'];prompt.blur=f.input.blur;f.document.activeElement=prompt;
+   }
+   const start=f.event(),selector=(action==='other'?!isNew:isNew)?'.new-composer':'.composer-area';
+   start.target.closest=sel=>sel.includes(selector)||(action==='button'&&sel.includes('button'))?start.target:null;
+   f.fire('touchstart',start);
+   if(action==='horizontal')f.fire('touchmove',f.event(58,13));
+   f.fire('touchmove',f.event(13,74));f.fire('touchmove',f.event(13,104));
+   assert.equal(f.state.blurs,action==='down'?1:0,action);
+  }
+ }
 });

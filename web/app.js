@@ -1,21 +1,28 @@
 "use strict";
 let readRetryAt=0;
 const el = id => document.getElementById(id);
-let chats = [], selected = null, selectedData = null, csrf = "", refreshing = false, lastSignature = "", currentStatus=null, pairingTimer=null;
+let chats = [], selected = null, selectedData = null, csrf = "", lastSignature = "", currentStatus=null, pairingTimer=null;
 let earlierResponses=new Map();
 let messageMap = new Map(), nextBefore = null, loadedEarlier = false, loadingEarlier = false;
 const drafts=CompanionConversation.draftMap('text'),newChatDrafts=CompanionConversation.draftMap('new-chat');
-let projects=[], projectSignature="", panelSignature="", activeView="conversation", initialSelectionPending=true, conversationNeedsScroll=true;
-let chatSignature="",pendingSignature="",selectionVersion=0,authVersion=0,connected=false,starting=false;
+let projects=[], projectTones=new Map(), projectSignature="", panelSignature="", activeView="conversation", initialSelectionPending=true, conversationNeedsScroll=true;
+let pendingSignature="",selectionVersion=0,authVersion=0,connected=false,starting=false;
 const sendingChats=new Set();
 const commandAttempts=CompanionConversation.draftMap('attempts');
+const inboxPreview=CompanionConversation.inboxPreview();
+const recentChats=CompanionConversation.recentChats();
+let previewResponses=[];
 const messageSignatures=new WeakMap();
 let inboxView="recent",homeSignature="",deliveryMode="queue",markingAll=false,modelSaving=false;
 let archiveRequest=null,archiving=false,closeArchiveRow=null;
 const readAcknowledgements=new Map(),modelAttempts=CompanionConversation.draftMap('model-attempts');
 const readRequests=new Set();
 let displayedRevision=null,readFrame=0,refreshPromise=null,chatRequestVersion=0;
-let catalogRevision='',conversationRevision='',chatRefreshPromise=null,catalogLimit=40;
+const catalogPageSize=40;
+let catalogRevision='',conversationRevision='',chatRefreshPromise=null,catalogLimit=catalogPageSize;
+let recentLimit=catalogPageSize,shownCount=catalogPageSize,catalogMore=false;
+let workspaceEpoch=0,catalogEpoch=0,statusPromise=null,catalogError='',statusError='';
+let lastStatusCheck=0;
 const deliveryReceipts=CompanionConversation.receipts();
 let conversationScroll=null,approvalUI=null,photoStorageBusy=false;
 const loadedBuild=document.querySelector('meta[name=companion-build]').content;
@@ -36,17 +43,29 @@ let resultTimer=null;
 let desktopOpenRequest=null;
 let newChatFlow=null,healthFlow=null,queueUI=null,connectingChat=false,followDesktopSelection=false,renamingChat=false;
 function showCommandResult(message,temporary=false){clearTimeout(resultTimer);el("command-result").textContent=message;if(temporary)resultTimer=setTimeout(()=>{if(el("command-result").textContent===message)el("command-result").textContent="";},7000);}
-const mobile=()=>window.matchMedia("(max-width:760px)").matches;
+const phoneLayout=window.matchMedia("(max-width:760px), (max-width:1000px) and (max-height:500px) and (pointer:coarse)");
+const mobile=()=>phoneLayout.matches;
+phoneLayout.addEventListener('change',()=>{if(document.body.classList.contains('ready'))renderChats();});
 if(new URLSearchParams(location.search).get("embedded")==="1")document.body.classList.add("embedded");
-const shortTime = value => value ? new Date(value).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "Time unavailable";
+const shortTime=value=>CompanionConversation.messageTime(value,'minute');
 
-const refreshReads=new Set(),retryUsed=new Set();
+const refreshReads=new Set(),retryUsed=new Set(),conversationReads=new Set(),catalogReads=new Set();
+let watchMarker='',watchMisses=0;
+function cancelConversationReads(){
+  watchMarker='';watchMisses=0;
+  // Leave workspace reads and all command acknowledgements alone.
+  chatRequestVersion++;
+  chatRefreshPromise=null;
+  for(const controller of conversationReads)controller.abort();
+}
 let chatWarning=null;
 async function api(path, options = {}) {
   const version=authVersion,controller=new AbortController(),reading=!options.method||options.method==='GET',timer=setTimeout(()=>controller.abort(),reading?8000:20000);
   const endpoint=path.split('?')[0];
   const refresh=reading&&['/api/status','/api/auth/status','/api/chats','/api/chat'].includes(endpoint);
   if(refresh)refreshReads.add(controller);
+  if(reading&&endpoint==='/api/chats')catalogReads.add(controller);
+  if(reading&&endpoint==='/api/chat'&&!/[?&]before=/.test(path))conversationReads.add(controller);
   try{
     const request=()=>fetch(path,{cache:"no-store",...options,headers:{...options.headers,'X-Companion-UI':loadedBuild},signal:controller.signal});
     // One brief edge interruption can otherwise discard the current chat's
@@ -66,7 +85,7 @@ async function api(path, options = {}) {
     }
     if(refresh&&controller.signal.aborted)throw new DOMException('Read cancelled','AbortError');
     if(response.status===304&&refresh&&version===authVersion)retryUsed.delete(endpoint);
-    if(response.status===304&&path.startsWith('/api/chat?')){if(version!==authVersion)throw new Error('The browser session changed.');return {unchanged:true,checked_at:Number(response.headers.get('X-Companion-Execution-Checked-At'))};}
+    if(response.status===304&&path.startsWith('/api/chat?')){if(version!==authVersion)throw new Error('The browser session changed.');return {unchanged:true,watch:response.headers.get('X-Companion-Watch'),checked_at:Number(response.headers.get('X-Companion-Execution-Checked-At'))};}
     if(response.status===304&&(path==='/api/chats'||path.startsWith('/api/chats?limit='))){if(version!==authVersion)throw new Error('The browser session changed.');return {unchanged:true};}
     const data=await response.json().catch(()=>null);
     if(refresh&&controller.signal.aborted)throw new DOMException('Read cancelled','AbortError');
@@ -81,40 +100,50 @@ async function api(path, options = {}) {
     }
     if(!data)throw new Error("The connection returned an unexpected response. Try again.");
     if(refresh)retryUsed.delete(endpoint);
-    if(path.startsWith('/api/chat?'))data.view_revision=response.headers.get('ETag')||'';
+    if(path.startsWith('/api/chat?')){
+      data.view_revision=response.headers.get('ETag')||'';
+      data.watch=response.headers.get('X-Companion-Watch');
+    }
     return data;
   }catch(error){
     if(error.name==="AbortError")throw new Error(navigator.onLine===false?"Your browser is offline.":"The connection timed out. Check your connection and try again.");
     if(error instanceof TypeError)throw new Error("Your Mac could not be reached. Check your connection and try again.");
     throw error;
-  }finally{clearTimeout(timer);refreshReads.delete(controller);}
+  }finally{clearTimeout(timer);refreshReads.delete(controller);conversationReads.delete(controller);catalogReads.delete(controller);}
 }
 
 function lockScreen(){
+  inboxPreview.clear();recentChats.clear();previewResponses=[];
+  viewer.reset();
+  el('file-search').value='';
   retryUsed.clear();chatWarning=null;
   renderResponses([]);
   followDesktopSelection=false;connectingChat=false;
-  earlierResponses.clear();authVersion++;selectionVersion++;sendingChats.clear();deliveryReceipts.reset();chatRefreshPromise=null;connected=false;currentStatus=null;chatSignature="";pendingSignature="";commandAttempts.clear();
+  earlierResponses.clear();authVersion++;selectionVersion++;sendingChats.clear();deliveryReceipts.reset();chatRefreshPromise=null;connected=false;currentStatus=null;pendingSignature="";commandAttempts.clear();
   inboxView="recent";homeSignature="";deliveryMode="queue";readAcknowledgements.clear();modelAttempts.clear();
   displayedRevision=null;readRequests.clear();refreshPromise=null;cancelAnimationFrame(readFrame);el('pull-refresh').hidden=true;
-  catalogRevision='';conversationRevision='';catalogLimit=40;
+  catalogRevision='';conversationRevision='';recentLimit=shownCount=catalogLimit=catalogPageSize;
+  workspaceEpoch++;lastStatusCheck=0;starting=false;catalogMore=false;catalogError=statusError='';statusPromise=null;
+  for(const controller of refreshReads)controller.abort();
   photoDrafts.clear();photoUploads.clear();clearTimeout(resultTimer);renderPhotoDrafts();questionDrafts.clear();questionBusy.clear();questionErrors.clear();questionSignature='';el('questions-banner').hidden=true;el('question-cards').replaceChildren();
-  for(const id of ['usage-dialog','model-dialog','phone-dialog','photo-storage-dialog','questions-dialog','host-dialog','new-chat-dialog','account-dialog','chat-actions-dialog','system-dialog'])if(el(id).open)el(id).close();
+  for(const id of ['file-sheet','filter-sheet','usage-dialog','model-dialog','phone-dialog','photo-storage-dialog','questions-dialog','host-dialog','new-chat-dialog','account-dialog','chat-actions-dialog','system-dialog'])if(el(id).open)el(id).close();
   newChatFlow?.reset();newChatDrafts.clear();el('new-chat').disabled=true;
   if(el('archive-dialog').open)el('archive-dialog').close();
   archiveRequest=null;archiving=false;
   healthFlow?.reset();
+  el('other-requests').hidden=true;
   queueUI?.reset();approvalUI?.reset();el('photo-storage-drafts').replaceChildren();el('photo-storage-status').textContent='';
   chats=[];projects=[];selected=null;selectedData=null;csrf="";lastSignature="";panelSignature="";projectSignature="";initialSelectionPending=true;messageMap.clear();nextBefore=null;loadedEarlier=false;
-  el("chats").replaceChildren();el("messages").replaceChildren();el("pending").replaceChildren();el("instruction").value="";
+  el("chat-rows").replaceChildren();el("messages").replaceChildren();el("pending").replaceChildren();el("instruction").value="";
   drafts.clear();
   el('inbox-message').textContent='';
   el("search").value="";el("chat-filter").value="active";el("projects").hidden=true;el("projects-toggle").setAttribute("aria-pressed","false");
   renderPower();
+  el('weekly-level').setAttribute('stroke-dasharray','0 100');
   el('weekly-value').textContent='Checking…';el('weekly-usage').dataset.tone='neutral';el('weekly-usage').classList.remove('low','stale');el('inbox-overview').replaceChildren();el('home-chats').replaceChildren();
   for(const id of ["projects","changes-panel","details-panel"])el(id).replaceChildren();
   el("project-filter").replaceChildren(new Option("All projects & folders",""));el("workspace-summary").textContent="";
-  el("title").textContent="Choose a conversation";el("activity").textContent="";el("command-result").textContent="";
+  el("render-progress").hidden=true;el("title").textContent="Choose a conversation";el("activity").textContent="";el("command-result").textContent="";
   el("instruction").disabled=true;el("send").disabled=true;
   document.body.classList.remove("booting","ready","chat-open");document.body.classList.add("signed-out");
   setView("conversation");updateComposer();
@@ -133,10 +162,11 @@ function updateComposer(){
   const input=el("instruction"),available=Boolean(selectedData?.control?.available);
   const photoCount=(photoDrafts.get(selected)||[]).length,uploading=photoUploads.get(selected)||0;
   document.querySelector('.composer-area').classList.toggle('has-draft',Boolean(input.value.trim()||photoCount));
-  el('add-photo').disabled=!available||!connected||sending||uploading>0||photoCount>=3;renderPhotoDrafts();
+  el('add-photo').disabled=!available||!connected||sending||uploading>0||photoCount>=3;
+  renderPhotoDrafts();
   // A temporary connection failure must never prevent drafting. Sending still
   // requires a fresh, available control channel below.
-  input.disabled=!selectedData||Boolean(selectedData.archived);
+  input.disabled=selectedData?Boolean(selectedData.archived):!chats.some(chat=>chat.id===selected&&!chat.archived);
   if(!available||!connected){
     pendingSignature='';
     for(const button of document.querySelectorAll('.queue-action'))button.disabled=true;
@@ -144,7 +174,7 @@ function updateComposer(){
   el('queue-save').disabled=!available||!connected||Boolean(queueUI?.isBusy());
   const live=selectedData?.control?.live||{},canSend=live.send_now===true;
   const refused=live.stage==='listener_refused';
-  if(selectedData)input.placeholder=!available?'Draft a message…':'Message Codex…';
+  input.placeholder=!available?'Draft a message…':'Message Codex…';
   const active=Boolean(available&&!canSend&&workingChat(selectedData));
   deliveryMode=canSend?'send':selectedData?.control?.queue_and_open&&!active?'queue_and_open':'queue';
   const retrying=Boolean(commandAttempts.get(selected)?.retrying);
@@ -153,7 +183,8 @@ function updateComposer(){
   el("send").setAttribute("aria-label",sending?'Sending…':label);el('send').querySelector('.send-label').textContent=label;
   const status=el('control-status');
   status.classList.toggle('desktop-unavailable',(refused||active)&&available&&connected);
-  if(selectedData)status.textContent=!connected?'You can keep drafting. Reconnect to send your message.':
+  if(!selectedData)status.textContent='Checking Mac…';
+  else status.textContent=!connected?'You can keep drafting. Reconnect to send your message.':
     !available?(selectedData.control.reason||'Sending is unavailable. You can keep drafting.'):
     retrying?'Check the previous request before sending a new message.':
     active?'Follow-ups wait until the current reply finishes.':
@@ -163,6 +194,7 @@ function updateComposer(){
   el('connect-chat').textContent=connectingChat?'Syncing with Mac…':'Sync with Mac';
   el('connect-chat').setAttribute('aria-busy',String(connectingChat));
   const model=live.model||selectedData?.details?.model;
+  status.classList.toggle('routine',available&&connected&&!active&&!retrying&&deliveryMode==='send');
   const modelName=(currentStatus?.models||[]).find(item=>item.id===model)?.name||model;
   const effort=live.effort||selectedData?.details?.reasoning_effort;
   el('model-label').textContent=modelName&&modelName!=='Unknown'?modelName:'Model';
@@ -170,19 +202,25 @@ function updateComposer(){
   el('model-trigger').disabled=!selectedData||sending||modelSaving;
   el('model-trigger').setAttribute('aria-label','Model and reasoning, '+el('model-label').textContent+(effort?', '+effortLabel(effort):''));
   const expand=el('expand-draft');
-  if(!input.value||expandedChat!==selected)expandedChat=null;
+  if(expandedChat!==selected||(!input.value&&document.activeElement!==input))expandedChat=null;
   const expanded=Boolean(expandedChat);
-  expand.hidden=!input.value;
+  const phone=mobile(),composer=el('composer');
+  const writing=phone&&Boolean(input.value||photoCount||uploading||document.activeElement===input||
+    composer.classList.contains('writing')&&composer.contains(document.activeElement));
+  composer.classList.toggle('writing',writing);
+  expand.hidden=phone?!writing:!input.value;
   expand.setAttribute('aria-pressed',String(expanded));
   expand.setAttribute('aria-label',expanded?'Collapse draft':'Expand draft');
   expand.querySelector('path').setAttribute('d',expanded?'M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7':'M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7');
   const count=input.value.length;el("composer-meta").hidden=count<7000;el("draft-count").textContent=count>=7000?`${count.toLocaleString()} / 8,000`:"";el("draft-count").classList.toggle("limit",count>=8000);
   const height=window.visualViewport?.height||window.innerHeight;
-  CompanionShell.sizeInput(input,expanded?Math.max(96,Math.min(height*.58,height-220,520)):Math.max(72,Math.min(158,height*.29)),expanded);
+  const promptVisible=!el('questions-banner').hidden||!el('approvals-banner').hidden;
+  const limit=CompanionShell.draftHeight(height,expanded,phone,photoCount>0||uploading>0,promptVisible);
+  CompanionShell.sizeInput(input,limit,expanded,phone?44:52);
   if(atBottom&&activeView==="conversation")jumpLatest();
 }
 function jumpLatest(){const panel=el("messages");if(conversationScroll)conversationScroll.bottom();else panel.scrollTop=panel.scrollHeight;conversationNeedsScroll=false;updateJump();scheduleMarkViewed();}
-function updateJump(){const panel=el("messages");el("jump-latest").hidden=!selected||activeView!=="conversation"||panel.scrollHeight-panel.scrollTop-panel.clientHeight<140;}
+function updateJump(){const panel=el("messages");el("jump-latest").hidden=!selected||activeView!=="conversation"||!CompanionConversation.showJump(panel);}
 
 function inConversation(){return selected&&activeView==='conversation'&&!document.hidden&&!document.querySelector('dialog[open]')&&!document.body.classList.contains('home-open')&&(!mobile()||document.body.classList.contains('chat-open'));}
 function scheduleMarkViewed(){cancelAnimationFrame(readFrame);readFrame=requestAnimationFrame(()=>markViewed());}
@@ -192,35 +230,64 @@ async function markViewed(){
   const panel=el('messages'),version=authVersion,key=version+':'+id;
   if(!connected||!revision||displayedRevision!==revision||!inConversation()||panel.clientHeight===0||panel.scrollHeight-panel.scrollTop-panel.clientHeight>100||readRequests.has(key)||readAcknowledgements.get(id)===revision)return;
   readRequests.add(key);
-  try{await api('/api/read-state',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:id,revision,operation:'read'})});if(version!==authVersion)return;readAcknowledgements.set(id,revision);const chat=chats.find(chat=>chat.id===id);if(chat?.message_revision===revision)chat.unread=false;renderChats();renderHome();}
+  try{await api('/api/read-state',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:id,revision,operation:'read'})});if(version!==authVersion)return;readAcknowledgements.set(id,revision);const chat=chats.find(chat=>chat.id===id);if(chat?.message_revision===revision)chat.unread=false;renderChats();}
   catch(_){/* A newer revision must be displayed before it can be marked seen. */}
   finally{readRequests.delete(key);if(version===authVersion&&id===selected&&selectedData?.message_revision!==revision)scheduleMarkViewed();}
 }
 
 function mainChats(){return chats.filter(chat=>!chat.archived&&!chat.subagent);}
-function renderHome(){
-  const main=mainChats(),unread=main.filter(chat=>chat.unread),working=main.filter(workingChat);
-  el('unread-count').textContent=unread.length;
-  el('reply-count').textContent=main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).length;
+function updateOtherRequests(){
+  const button=el('other-requests');
+  const home=document.body.classList.contains('home-open');
+  const pending=Object.entries(currentStatus?.execution||{}).filter(([id,live])=>
+    live?.approval_count>0&&(home||id!==selected));
+  button.hidden=!connected||!pending.length||home;
+  if(!button.hidden)button.textContent=pending.length===1?'Another chat needs attention ›':pending.length+' other chats need attention ›';
+}
+el('other-requests').addEventListener('click',()=>{
+  chooseInbox('reply');
+});
+function renderHome(visible=visibleChats()){
+  updateOtherRequests();
+  const main=mainChats(),unread=main.filter(chat=>chat.unread);
+  const waiting=new Set(main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).map(chat=>chat.id));
+  if(connected)for(const [id,state] of Object.entries(currentStatus?.execution||{})){
+    if(state?.approval_count)waiting.add(id);
+  }
+  const replies=waiting.size;
+  for(const [view,count] of [['unread',unread.length],['reply',replies]]){
+    const badge=el(view+'-count');
+    badge.hidden=!count;
+    badge.textContent=count>99?'99+':String(count);
+    badge.title=String(count);
+    el('quick-'+view).setAttribute('aria-label',(view==='reply'?'To reply':'Unread')+(count?' '+count:''));
+  }
   for(const view of ['recent','unread','working','reply'])el('quick-'+view).setAttribute('aria-pressed',String(inboxView===view));
   const project=el('project-filter').selectedOptions[0]?.textContent||'All projects',filter=el('chat-filter').selectedOptions[0]?.textContent||'Main chats';
   el('filter-summary').textContent=project.replace(' & folders','')+' · '+filter;
-  el('mark-all-read').disabled=markingAll||!connected||!visibleChats().some(chat=>chat.unread);
+  const applied=[el('project-filter').value&&project,!['active','working'].includes(el('chat-filter').value)&&filter].filter(Boolean);
+  el('reset-filters').hidden=!applied.length;
+  el('reset-filters').textContent=applied.join(' · ')+'  ×';
+  el('reset-filters').setAttribute('aria-label','Clear filters '+applied.join(', '));
+  el('mark-all-read').disabled=markingAll||!connected||!visible.some(chat=>chat.unread);
   el('mark-all-read').textContent=markingAll?'Marking…':'Mark seen';
-  const visible=visibleChats();
-  const signature=JSON.stringify([visible.map(chat=>[chat.id,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),chat.project_keys,executionStatus(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
+  if(mobile()){
+    // Only the sidebar is visible on phones. Drop the desktop grid on resize.
+    if(homeSignature){el('home-chats').replaceChildren();homeSignature='';}
+    return;
+  }
+  const signature=JSON.stringify([new Date().toDateString(),visible.map(chat=>[chat.id,chat.previewOnly,chat.last_recorded_turn?.status,chat.has_queued_messages,chat.title,chat.preview,chat.preview_role,chat.last_activity_at,chat.updated_at,chat.unread,questionCount(chat),approvalCount(chat),requestKinds(chat),chat.project_keys,executionStatus(chat),jobLabel(chat),canArchive(chat)]),statsKey(main),projects.map(p=>[p.id,p.name,p.chat_count]),inboxView,el('project-filter').value,el('chat-filter').value,el('search').value]);
   if(signature===homeSignature)return;homeSignature=signature;
-  const stats=[[String(unread.length),'Unread updates'],[String(working.length),'Chats in progress'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
+  const stats=[[String(unread.length),'Unread updates'],[String(main.filter(workingChat).length),'Chats in progress'],[String(projects.filter(p=>p.kind==='project').length),'Projects']];
   el('inbox-overview').replaceChildren();el('home-stats').replaceChildren();
   for(const [index,[number,label]]of stats.entries())for(const id of ['inbox-overview','home-stats']){
     const button=document.createElement('button');button.className='home-stat';button.type='button';
     const value=document.createElement('strong');value.textContent=number;const name=document.createElement('span');name.textContent=id==='inbox-overview'?(index===0?'Unread':index===1?'Working':'Projects'):label;button.append(value,name);
-    button.addEventListener('click',()=>{if(index===2){el('browse-options').open=true;el('projects').hidden=false;el('projects-toggle').setAttribute('aria-pressed','true');goHome();}else chooseInbox(index===0?'unread':'working');});el(id).append(button);
+    button.addEventListener('click',()=>{if(index===2){el('browse-options').open=true;el('projects').hidden=false;el('projects-toggle').setAttribute('aria-pressed','true');void changeCatalog(null);goHome();}else chooseInbox(index===0?'unread':'working');});el(id).append(button);
   }
   el('home-chats').replaceChildren();
-  const ordered=visible;
-  for(const chat of ordered)el('home-chats').append(chatRow(chat,true));
-  if(!ordered.length){const empty=document.createElement('p');empty.className='empty-message';empty.textContent=inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';el('home-chats').append(empty);}
+  for(const chat of visible)el('home-chats').append(chatRow(chat,true));
+  if(!visible.length){const empty=document.createElement('p');empty.className='empty-message';empty.textContent=inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';el('home-chats').append(empty);}
   el('home-chats-heading').textContent=inboxView==='reply'?'Needs your response':inboxView==='unread'?'Unread conversations':inboxView==='working'?'Working now':'Recent conversations';
   const fresh=visible.filter(chat=>chat.unread).length;el('home-updated').textContent=fresh?`${fresh} with unread updates`:inboxView==='unread'?'You’re caught up':`${visible.length} conversations`;
 }
@@ -228,7 +295,7 @@ function statsKey(chats){return [chats.length,chats.filter(chat=>chat.unread).le
 
 function projectLabel(chat){const keys=chat.project_keys||[chat.project_key],filter=el('project-filter').value;return projects.find(project=>project.id===filter&&keys.includes(project.id))||projects.find(project=>project.kind==='project'&&keys.includes(project.id))||projects.find(project=>keys.includes(project.id))||{id:chat.project_key||'',name:chat.workspace||'Personal chat',kind:'folder'};}
 function canArchive(chat){
-  return Boolean(connected&&currentStatus?.control?.available&&!chat.archived&&!chat.subagent&&!chat.has_queued_messages&&!workingChat(chat));
+  return Boolean(!chat.previewOnly&&connected&&currentStatus?.control?.available&&!chat.archived&&!chat.subagent&&!chat.has_queued_messages&&!workingChat(chat));
 }
 function chatRow(chat,home=false){
   const card=chatCard(chat,home);
@@ -379,35 +446,103 @@ el('archive-confirm').addEventListener('click',async()=>{
     if(version===authVersion){archiving=false;confirm.disabled=false;cancel.disabled=false;}
   }
 });
+function requestKinds(chat){
+  return currentStatus?.execution?.[chat.id]?.approvals?.map(item=>item.kind);
+}
+function chatStatusBadge({kind,icon,label}){
+  const badge=el('chat-status-template').content.firstElementChild.cloneNode(true);
+  badge.dataset.state=kind;
+  badge.querySelector('use').setAttribute('href','#status-'+icon);
+  badge.querySelector('.status-label').textContent=label;
+  badge.title=kind==='recordedWorking'?'The latest saved turn is in progress. Live confirmation is pending.':label;
+  return badge;
+}
+function showChatStatus(status,prefix='',suffix=''){
+  const mobile=el('mobile-state'),activity=el('activity');
+  // Leave the icon in place while new messages arrive with the same status.
+  if(mobile.dataset.state!==status.kind||mobile.textContent!==status.label){
+    mobile.dataset.state=status.kind;
+    mobile.replaceChildren(chatStatusBadge(status));
+  }else if(activity.textContent===prefix+status.label+suffix)return;
+  for(const line of [activity,el('mobile-activity')]){
+    line.replaceChildren(prefix,mobile.firstElementChild.cloneNode(true),suffix);
+  }
+}
+function renderJob(chat){
+  return connected&&currentStatus?.renders?.[chat.id];
+}
+function jobLabel(chat){
+  return CompanionConversation.renderView(renderJob(chat),chat.last_recorded_turn)?.label;
+}
+function showRenderProgress(data,status){
+  const job=renderJob(data);
+  const view=CompanionConversation.renderView(job,data.last_recorded_turn);
+  const panel=el('render-progress');
+  panel.hidden=!view;
+  if(!view)return status;
+  panel.dataset.state=view.kind;
+  el('render-frames').textContent='Blender · '+view.count;
+  el('render-estimate').textContent=view.detail;
+  const meter=el('render-meter');
+  meter.max=job.total;meter.value=job.done;
+  return status.kind==='attention'?status:view;
+}
 function chatCard(chat,home=false){
   const button=document.createElement('button');button.type='button';button.className=(home?'home-chat':'chat')+(!home&&chat.id===selected&&!document.body.classList.contains('home-open')?' selected':'')+(chat.unread?' unread':'');button.dataset.chat=chat.id;
   button.setAttribute('aria-pressed',String(!home&&chat.id===selected&&!document.body.classList.contains('home-open')));button.title=chat.title;
   const heading=document.createElement('span');heading.className='chat-title';heading.textContent=chat.title;
-  if(chat.unread){const dot=document.createElement('span');dot.className='unread-dot';dot.setAttribute('aria-label','Unread updates');heading.prepend(dot);}
   const preview=document.createElement('span');preview.className='chat-preview';preview.textContent=chat.preview?(chat.preview_role==='user'?'You: ':'')+chat.preview:'Open the recorded conversation';
-  const meta=document.createElement('span');meta.className='chat-meta';const workspace=document.createElement('span'),project=projectLabel(chat);let tint=0;for(const char of project.id)tint=(tint*31+char.charCodeAt(0))>>>0;workspace.className='project-label project-color-'+(tint%5);workspace.textContent=project.name;workspace.title=(project.kind==='project'?'Project: ':'Folder: ')+project.name;const time=document.createElement('time');time.textContent=shortTime(chat.last_activity_at||chat.last_message_at||chat.updated_at);meta.append(workspace,time);
+  const meta=document.createElement('span'),workspace=document.createElement('span'),project=projectLabel(chat);
+  meta.className='chat-meta';
+  workspace.className='project-label';
+  workspace.dataset.projectTone=projectTones.get(project.id)||CompanionConversation.projectTone(project.id||project.name);
+  workspace.append(el('folder-icon').content.cloneNode(true),project.name);
+  workspace.title=(project.kind==='project'?'Project: ':'Folder: ')+project.name;
+  const time=document.createElement('time'),stamp=chat.last_activity_at||chat.last_message_at||chat.updated_at;
+  time.textContent=CompanionConversation.inboxTime(stamp);
+  time.title=shortTime(stamp);
+  time.setAttribute('aria-label',time.title);
   const tags=document.createElement('span');tags.className='chat-tags';
-  const status=executionStatus(chat),badge=document.createElement('span');
-  badge.className='status-tag '+(status==='working'?'inProgress':status);
-  badge.textContent=approvalCount(chat)?'Needs response':({working:'Working',recordedWorking:'Last seen working',failed:'Failed',paused:'Interrupted',completed:'Completed',idle:'Ready',ready:'No turn yet'})[status];
-  badge.title=status==='recordedWorking'?'The latest saved turn is in progress. Live confirmation is pending.':badge.textContent;
-  button.classList.add(workingChat(chat)?'working-chat':'idle-chat');
-  const headingRow=document.createElement('span');headingRow.className='chat-heading-row';headingRow.append(heading,badge);
+  const state=executionStatus(chat);
+  const status=CompanionConversation.chatStatus(state,{
+    recorded:chat.last_recorded_turn?.status,questions:questionCount(chat),
+    requests:approvalCount(chat),details:currentStatus?.execution?.[chat.id]?.approvals,queued:chat.has_queued_messages
+  });
+  button.classList.add(['working','recordedWorking'].includes(state)?'working-chat':'idle-chat');
+  const headingRow=document.createElement('span');headingRow.className='chat-heading-row';headingRow.append(heading);
   if(chat.archived||chat.subagent){const kind=document.createElement('span');kind.textContent=chat.archived?'Archived':'Subagent';tags.append(kind);}
-  if(chat.unread){const newTag=document.createElement('span');newTag.className='new-tag';newTag.textContent='Unread';tags.append(newTag);}
-  if(approvalCount(chat)){const approval=document.createElement('span');approval.className='approval-tag';approval.textContent=`${approvalCount(chat)} live request${approvalCount(chat)===1?'':'s'}`;tags.prepend(approval);}
-  if(questionCount(chat)){const reply=document.createElement('span');reply.className='reply-tag';reply.textContent=`${questionCount(chat)} question${questionCount(chat)===1?'':'s'}`;tags.prepend(reply);}
-  button.append(headingRow,preview,meta,tags);button.addEventListener('click',()=>openSelectedChat(chat.id));return button;
+  if(chat.unread){
+    const dot=document.createElement('span');
+    dot.className='unread-dot';
+    dot.setAttribute('role','img');
+    dot.setAttribute('aria-label','Unread updates');
+    headingRow.append(dot);
+  }
+  headingRow.append(time);
+  const render=CompanionConversation.renderView(renderJob(chat),chat.last_recorded_turn);
+  meta.append(workspace,tags,chatStatusBadge(chat.previewOnly?{kind:'offline',icon:'history',label:'Updating…'}:status.kind==='attention'?status:render||status));
+  button.append(headingRow,preview,meta);button.addEventListener('click',()=>openSelectedChat(chat.id));return button;
 }
 
-function chooseInbox(view){if(view!=="recent")void changeCatalog(null);inboxView=view;el('chat-filter').value=view==='working'?'working':'active';goHome();renderChats();renderHome();}
-function goHome(){if(el('approvals-dialog').open)el('approvals-dialog').close();el('approvals-banner').hidden=true;document.activeElement?.blur();const wasChat=new URLSearchParams(location.search).has('chat');document.body.classList.remove('chat-open');document.body.classList.add('home-open');el('home-screen').hidden=false;const url=new URL(location.href);url.searchParams.delete('chat');if(wasChat)history.pushState({companion:true,view:'list'},'',url.pathname+url.search);renderHome();renderChats();}
+function chooseInbox(view){
+  inboxView=view;
+  if(view==='reply'){el('search').value='';el('project-filter').value='';}
+  el('chat-filter').value=view==='working'?'working':'active';
+  resetCatalogView();
+  goHome();
+}
+function goHome(){
+  const wasChat=new URLSearchParams(location.search).has('chat');
+  showList();
+  if(wasChat)writeListURL(true);
+}
 
 function renderUsage(){
   const usage=currentStatus?.usage,weekly=usage?.weekly||[],main=weekly.find(item=>item.id==='codex')||weekly[0];
   const presentation=CompanionStatus.allowance(main?.remaining_percent,usage?.stale);
   el('weekly-value').textContent=presentation.value!==null?`${presentation.value}% left`:usage?.loading||!usage?'Checking…':'Unavailable';
   el('weekly-usage').dataset.tone=presentation.tone;
+  el('weekly-level').setAttribute('stroke-dasharray',(presentation.value??0)+' 100');
   el('weekly-usage').setAttribute('aria-label','Weekly allowance: '+el('weekly-value').textContent+(usage?.stale?' · Last known reading':''));
   el('weekly-usage').classList.toggle('stale',Boolean(usage?.stale));
   el('weekly-usage').title=main?.resets_at?`Resets ${shortTime(main.resets_at*1000)}${usage.stale?' · Last known reading':''}`:usage?.reason||'Weekly account allowance';
@@ -419,6 +554,7 @@ function renderUsage(){
 function renderPower(power={},stale=false){
   const presentation=CompanionStatus.power(power,stale),button=el('host-power');
   button.dataset.tone=presentation.tone;button.title=presentation.title+' · Click for Mac status';button.setAttribute('aria-label',presentation.title+' · Mac status');
+  el('battery-level').setAttribute('width',String(15*(presentation.percent??0)/100));
   el('host-battery').textContent=presentation.battery;el('host-lid').textContent=presentation.lid;el('host-power-icon').toggleAttribute('hidden',!presentation.charging);
 }
 
@@ -467,10 +603,16 @@ let photoSignature='';
 function renderPhotoDrafts(){
   const photos=photoDrafts.get(selected)||[],uploading=photoUploads.get(selected)||0,panel=el('photo-drafts');
   const sending=sendingChats.has(selected);
-  const signature=JSON.stringify([selected,photos,uploading,sending]);if(signature===photoSignature)return;photoSignature=signature;
+  const signature=JSON.stringify([selected,photos,uploading,sending,el('add-photo').disabled]);if(signature===photoSignature)return;photoSignature=signature;
   panel.replaceChildren();panel.hidden=!photos.length&&!uploading;
-  for(const photo of photos){const card=document.createElement('div');card.className='photo-draft';const img=document.createElement('img');img.src=photo.url;img.alt=photo.name;const remove=document.createElement('button');remove.type='button';remove.className='remove-photo';remove.textContent='×';remove.disabled=sending;remove.setAttribute('aria-label','Remove '+photo.name);remove.addEventListener('click',async()=>{const target=selected;photoDrafts.set(target,(photoDrafts.get(target)||[]).filter(p=>p.id!==photo.id));updateComposer();try{await api('/api/photos/remove',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:target,photo_id:photo.id})});}catch(error){showCommandResult(error.message);}});card.append(img,remove);panel.append(card);}
-  if(uploading){const note=document.createElement('span');note.className='photo-progress';note.textContent='Adding photo…';note.setAttribute('role','status');panel.append(note);}
+  el('photo-limit').textContent=photos.length?`${photos.length} of 3 photos attached`:'Up to 3 photos per message';
+  panel.setAttribute('aria-label',`Attached photos, ${photos.length} of 3`);
+  if(el('add-photo').disabled){
+    el('photo-menu').hidden=true;
+    el('add-photo').setAttribute('aria-expanded','false');
+  }
+  for(const photo of photos){const card=document.createElement('div');card.className='photo-draft';const img=document.createElement('img');img.src=photo.url;img.alt=photo.name;const remove=document.createElement('button');remove.type='button';remove.className='remove-photo';remove.textContent='×';remove.disabled=sending;remove.setAttribute('aria-label','Remove '+photo.name);remove.addEventListener('click',async()=>{const target=selected;photoDrafts.set(target,(photoDrafts.get(target)||[]).filter(p=>p.id!==photo.id));updateComposer();try{await api('/api/photos/remove',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:target,photo_id:photo.id})});}catch(error){showCommandResult(error.message);}});card.append(CompanionViewer.thumbnail(img),remove);panel.append(card);}
+  if(uploading){const note=document.createElement('span');note.className='photo-progress';note.textContent=photos.length?'Adding…':'Adding photo…';note.setAttribute('role','status');panel.append(note);}
 }
 
 async function preparePhoto(file){
@@ -497,9 +639,9 @@ async function addPhotoFiles(files){
 if(window.CompanionAttachments)CompanionAttachments.install({addFiles:addPhotoFiles,canAdd:()=>Boolean(selected&&connected&&selectedData?.control?.available&&!sendingChats.has(selected)),onError:showCommandResult,getContext:()=>authVersion+':'+selected});
 else el('add-photo').addEventListener('click',()=>el('photo-input').click());
 
-approvalUI=CompanionApprovals.create({dialog:el('approvals-dialog'),banner:el('approvals-banner'),panel:el('approval-cards'),close:el('approvals-close'),summary:el('approvals-summary'),
+approvalUI=CompanionApprovals.create({heading:el('approvals-heading'),dialog:el('approvals-dialog'),banner:el('approvals-banner'),panel:el('approval-cards'),close:el('approvals-close'),summary:el('approvals-summary'),
   submit:payload=>api('/api/approvals/respond',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)}),
-  changed:result=>{if(result)showCommandResult(result.message,true);refreshChat(true);}});
+  changed:result=>{if(result)showCommandResult(result.message,true);refreshChat(true);workspacePoll.wake();}});
 function questionCount(chat){
   const live = connected ? currentStatus?.execution?.[chat.id] : null;
   if(Array.isArray(chat.unanswered_question_ids) && Array.isArray(live?.async_question_ids)){
@@ -511,7 +653,12 @@ function questionCount(chat){
     : chat.question_count || 0;
 }
 function approvalCount(chat){return connected?currentStatus?.execution?.[chat.id]?.approval_count||0:0;}
-function renderApprovals(){approvalUI.update({thread:selected,visible:Boolean(selected&&!document.body.classList.contains('home-open')),connected:Boolean(connected&&selectedData?.control?.live?.connected&&!selectedData?.archived),requests:selectedData?.control?.live?.execution?.approvals||[]});}
+function renderApprovals(){
+  const live=selectedData?.control?.live,requests=live?.execution?.approvals||[];
+  const ready=live?.connected||requests.every(item=>item.kind==='notice')||live?.permission_channel&&requests.every(item=>item.source==='permission_hook');
+  approvalUI.update({thread:selected,visible:Boolean(selected&&!document.body.classList.contains('home-open')),
+    connected:Boolean(connected&&ready&&!selectedData?.archived),requests});
+}
 async function renderPhotoStorage(){
  const version=authVersion,panel=el('photo-storage-drafts');
  try{
@@ -531,7 +678,7 @@ async function renderPhotoStorage(){
      for(const [id,photos]of photoDrafts)photoDrafts.set(id,photos.filter(p=>p.id!==photo.id));updateComposer();await renderPhotoStorage();
     }catch(error){if(version===authVersion)el('photo-storage-status').textContent=error.message;}
     finally{photoStorageBusy=false;remove.disabled=false;}
-   });row.append(img,text,remove);panel.append(row);
+   });row.append(CompanionViewer.thumbnail(img),text,remove);panel.append(row);
   }
  }catch(error){if(version===authVersion)el('photo-storage-status').textContent=error.message;}
 }
@@ -581,7 +728,7 @@ function renderQuestions(){
     const submit=note('button',busy?'Sending…':submitted?'Reply submitted':ready?'Send reply':'Connect & send','primary-button');submit.type='submit';
     const failure=questionErrors.get(key);
     const retry=ready&&failure?.retryable?'Connected again. Tap Send reply.':failure?.message;
-    const feedback=note('p',(!submitted&&retry)||(question.delivery==='queued'?'Your reply is queued.':question.delivery==='unknown'?'Delivery is unconfirmed. Check the desktop queue and conversation before trying again.':question.delivery==='steered'||question.delivery==='sent'?'Reply delivered to the desktop chat.':submitted?'A reply was already attempted. Check the conversation on your Mac.':!available?'Replies are unavailable until this chat reconnects. Your draft is kept.':question.receiver_ready?'Your agent is waiting on the Mac.':!ready?'Live replies are disconnected. We’ll try opening this chat on your Mac. Your answer stays here if it can’t connect.':''),'question-feedback');feedback.setAttribute('role','status');
+    const feedback=note('p',(!submitted&&retry)||(question.delivery==='queued'?'Your reply is queued.':question.delivery==='unknown'?'Delivery is unconfirmed. Check the desktop queue and conversation before trying again.':question.delivery==='steered'||question.delivery==='sent'?'Reply delivered to the desktop chat.':submitted?'A reply was already attempted. Check the conversation on your Mac.':!available?'Replies are unavailable until this chat reconnects. Your draft is kept.':question.receiver_ready?'Your agent is waiting on the Mac.':!ready?'Opens this chat on your Mac. If it can’t connect, your draft stays here.':''),'question-feedback');feedback.setAttribute('role','status');
     function update(){submit.disabled=!available||submitted||busy||!textarea.value.trim();}
     textarea.addEventListener('input',()=>{questionDrafts.set(key,textarea.value);for(const radio of options.querySelectorAll('input'))radio.checked=radio.value===textarea.value;update();});
     form.addEventListener('submit',async event=>{
@@ -618,40 +765,50 @@ function renderQuestions(){
 }
 el('questions-banner').addEventListener('click',()=>{questionSignature='';el('questions-dialog').showModal();renderQuestions();});
 el('questions-close').addEventListener('click',()=>el('questions-dialog').close());
-let viewportFrame=0,viewportBaseline=window.innerHeight;
+const keyboard=CompanionShell.keyboardTracker();
+let viewportFrame=0,lastHeight=0,lastEditor=null;
 function fitViewport(){
   cancelAnimationFrame(viewportFrame);viewportFrame=requestAnimationFrame(()=>{
     const viewport=window.visualViewport,unzoomed=!viewport||Math.abs(viewport.scale-1)<.05;
     // Pinch zoom must keep its native panning and magnification behavior.
     if(!unzoomed)return;
     const panel=el("messages"),atBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
-    const editing=document.activeElement?.matches("input,textarea,select");
+    const editor=document.activeElement;
+    const editing=editor?.matches("input,textarea,select");
     const height=viewport?.height||window.innerHeight;
-    if(!editing)viewportBaseline=height;else viewportBaseline=Math.max(viewportBaseline,window.innerHeight,height);
-    document.body.classList.toggle("keyboard-open",Boolean(editing&&viewportBaseline-height>120));
+    const open=keyboard.update(height,window.innerHeight,window.innerWidth,Boolean(editing));
+    document.body.classList.toggle("keyboard-open",open);
+    document.body.classList.toggle("short-keyboard",open&&height<370);
     document.documentElement.style.setProperty("--app-height",height+"px");
     document.documentElement.style.setProperty("--viewport-top",(viewport?.offsetTop||0)+"px");
+    if(open&&editing&&(lastHeight!==height||lastEditor!==editor))CompanionShell.revealEditor(editor);
+    lastHeight=height;lastEditor=editor;
     updateComposer();if(atBottom&&activeView==="conversation")jumpLatest();else updateJump();
   });
 }
 window.visualViewport?.addEventListener("resize",fitViewport);window.visualViewport?.addEventListener("scroll",fitViewport);
-window.addEventListener("resize",fitViewport);window.addEventListener("orientationchange",()=>{viewportBaseline=0;fitViewport();});
+window.addEventListener("resize",fitViewport);window.addEventListener("orientationchange",()=>{keyboard.reset();fitViewport();});
 document.addEventListener("focusin",fitViewport);document.addEventListener("focusout",fitViewport);
 CompanionShell.installKeyboard({isMobile:mobile});
 conversationScroll=CompanionConversation.scroller(el("messages"),{changed:()=>{updateJump();scheduleMarkViewed();}});
-el("messages").addEventListener("scroll",()=>{updateJump();markViewed();},{passive:true});el("jump-latest").addEventListener("click",jumpLatest);
+// Keep the keyboard and draft selection in place when jumping while writing.
+el("jump-latest").addEventListener("pointerdown",event=>{
+  if(document.activeElement===el('instruction'))event.preventDefault();
+});
+el("jump-latest").addEventListener("click",jumpLatest);
 fitViewport();
 
 function visibleChats(){
   const query = el("search").value.trim().toLowerCase();
   const project=el("project-filter").value,filter=el("chat-filter").value;
-  return chats.filter(chat=> (inboxView!=='unread'||chat.unread)&&(inboxView!=='reply'||questionCount(chat)>0||approvalCount(chat)>0)&&(!project||(chat.project_keys||[chat.project_key]).includes(project))&&`${chat.title} ${chat.workspace} ${projectLabel(chat).name} ${chat.preview||''} ${chat.id}`.toLowerCase().includes(query)&&
+  return chats.filter(chat=> (inboxView!=='unread'||chat.unread)&&(inboxView!=='reply'||questionCount(chat)>0||approvalCount(chat)>0)&&(!project||(chat.project_keys||[chat.project_key]).includes(project))&&(!query||`${chat.title} ${chat.workspace} ${projectLabel(chat).name} ${chat.preview||''} ${chat.id}`.toLowerCase().includes(query))&&
     (filter==="all"||filter==="active"&&!chat.archived&&!chat.subagent||filter==="archived"&&chat.archived||filter==="pinned"&&chat.pinned||filter==="subagents"&&chat.subagent||filter==="working"&&!chat.archived&&workingChat(chat)));
 }
 
 function renderProjects(){
   const signature=JSON.stringify(projects);
   if(signature===projectSignature)return;projectSignature=signature;
+  projectTones=CompanionConversation.projectTones(projects);
   const selectedProject=el("project-filter").value;
   el("project-filter").replaceChildren(new Option("All projects & folders",""));el("projects").replaceChildren();
   let group="";
@@ -668,33 +825,66 @@ function renderProjects(){
   if(selectedData)renderPanels(selectedData);
 }
 
+function syncChatSelection(){
+  const active=document.body.classList.contains('chat-open')?selected:null;
+  for(const button of el('chats').querySelectorAll('[data-chat]')){
+    const pressed=button.dataset.chat===active;
+    if(button.classList.contains('selected')===pressed)continue;
+    button.classList.toggle('selected',pressed);
+    button.setAttribute('aria-pressed',String(pressed));
+  }
+}
+
 function renderChats() {
   const visible=visibleChats();
-  renderHome();
+  renderHome(visible);
   el("chat-count").textContent = `${visible.length}`;
   el("workspace-summary").textContent=`${projects.filter(project=>project.kind==="project").length} projects · ${chats.length} chats · ${chats.filter(chat=>chat.archived).length} archived`;
-  const signature=JSON.stringify([visible,visible.map(executionStatus),visible.map(approvalCount),visible.map(questionCount),visible.map(canArchive),selected,inboxView,el('project-filter').value,projects.map(p=>[p.id,p.name]),document.body.classList.contains('home-open')]);if(signature===chatSignature)return;chatSignature=signature;
+  const ordered=mobile()?visible.slice(0,shownCount):visible;
+  const more=el('catalog-more');
+  more.hidden=ordered.length>=visible.length&&(!catalogLimit||!catalogMore);
+  more.textContent=ordered.length<visible.length?'Show more chats':'Load more chats';
   const panel=el("chats"),oldTop=panel.scrollTop,focused=document.activeElement?.dataset.chat;
-  panel.replaceChildren();
-  // The catalog already uses the desktop's saved recency order. Badges never change it.
-  const ordered = visible;
-  for (const chat of ordered) {
-    el("chats").append(chatRow(chat));
+  const rows=el("chat-rows"),day=new Date().toDateString();
+  const existing=new Map(Array.from(rows.children,row=>[row.chatId,row]));
+  const nextIds=new Set(ordered.map(chat=>chat.id));
+  for(const [id,row] of existing)if(!nextIds.has(id))row.remove();
+  // Patch changed cards in place. A background update should not tear down a
+  // gesture, keyboard focus or all the other rows' handlers.
+  for(const [index,chat] of ordered.entries()){
+    const project=projectLabel(chat);
+    const signature=JSON.stringify([day,chat.previewOnly,chat.title,chat.preview,chat.preview_role,chat.last_activity_at||chat.last_message_at||chat.updated_at,
+      chat.last_recorded_turn?.status,chat.unread,chat.archived,chat.subagent,chat.has_queued_messages,
+      executionStatus(chat),jobLabel(chat),approvalCount(chat),requestKinds(chat),questionCount(chat),canArchive(chat),
+      project.id,project.name,project.kind,projectTones.get(project.id)]);
+    let row=existing.get(chat.id);
+    if(row?.chatSignature!==signature){
+      const previous=row;
+      row=chatRow(chat);
+      row.chatId=chat.id;
+      row.chatSignature=signature;
+      previous?.replaceWith(row);
+    }
+    const here=rows.children[index];
+    if(here!==row)rows.insertBefore(row,here||null);
   }
-  if (!visible.length) {const text=document.createElement("p");text.className="empty-message";text.textContent=inboxView==='working'?'No chats in this view have a live or recorded turn in progress.':inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';el("chats").append(text);}
+  while(rows.children.length>ordered.length)rows.lastElementChild.remove();
+  syncChatSelection();
+  if (!visible.length) {const text=document.createElement("p");text.className="empty-message";text.textContent=inboxView==='working'?'No chats in this view have a live or recorded turn in progress.':inboxView==='unread'?'You’re caught up. New replies will appear here.':'No chats match these filters.';rows.append(text);}
   panel.scrollTop=oldTop;if(focused)[...panel.querySelectorAll("button")].find(button=>button.dataset.chat===focused)?.focus({preventScroll:true});
 }
 
-function applyFilter(){void changeCatalog(null);
+function applyFilter(){
   el('questions-banner').hidden=true;el('approvals-banner').hidden=true;
   inboxView=el('chat-filter').value==='working'?'working':'recent';
   initialSelectionPending=false;
+  resetCatalogView();
   renderChats();
   if(selected&&!visibleChats().some(chat=>chat.id===selected)){
-    selected=null;selectedData=null;selectionVersion++;lastSignature="";panelSignature="";messageMap.clear();nextBefore=null;pendingSignature="";
+    cancelConversationReads();selected=null;selectedData=null;selectionVersion++;lastSignature="";panelSignature="";messageMap.clear();nextBefore=null;pendingSignature="";
     for(const id of ["messages","changes-panel","details-panel","pending"])el(id).replaceChildren();
-    el("title").textContent="Choose a conversation";el("activity").textContent="Select a chat from this project or filter.";el("instruction").value="";el("instruction").disabled=true;el("send").disabled=true;el("control-status").textContent="Choose an existing chat to queue a follow-up.";
-    const url=new URL(location.href);url.searchParams.delete("chat");history.replaceState(null,"",url.pathname+url.search);
+    el("render-progress").hidden=true;el("title").textContent="Choose a conversation";el("activity").textContent="Select a chat from this project or filter.";el("instruction").value="";el("instruction").disabled=true;el("send").disabled=true;el("control-status").textContent="Choose an existing chat to queue a follow-up.";
+    writeListURL(false);
     document.body.classList.remove("chat-open");
     document.body.classList.add('home-open');el('home-screen').hidden=false;
     el("command-result").textContent="";renderChats();updateComposer();updateJump();
@@ -703,6 +893,7 @@ function applyFilter(){void changeCatalog(null);
 
 function setView(view){
   activeView=view;
+  document.body.classList.toggle('inspecting',view!=='conversation');
   for(const name of ["conversation","changes","details"]){
     el("tab-"+name).setAttribute("aria-selected",String(name===view));
     el("tab-"+name).tabIndex=name===view?0:-1;
@@ -784,64 +975,125 @@ async function openSelectedChat(id){
 }
 
 async function selectChat(id,navigate=true) {
+  if(el('filter-sheet').open)el('filter-sheet').close();
   if(el('model-dialog').open&&id!==selected)el('model-dialog').close();
   if(el('approvals-dialog').open)el('approvals-dialog').close();el('approvals-banner').hidden=true;
   const reopening=document.body.classList.contains('home-open');
   if(el('questions-dialog').open)el('questions-dialog').close();el('questions-banner').hidden=true;questionSignature='';
   const url=new URL(location.href);url.searchParams.set("chat",id);
   if(navigate&&(!document.body.classList.contains("chat-open")||selected!==id)){
-    if(!history.state?.companion){const listURL=new URL(location.href);listURL.searchParams.delete("chat");history.replaceState({companion:true,view:"list"},"",listURL.pathname+listURL.search);}
-    history.pushState({companion:true,view:"chat",id},"",url.pathname+url.search);
+    try{
+      if(!history.state?.companion)writeListURL(false);
+      const fromList=history.state?.view==='list';
+      history.pushState({companion:true,view:"chat",id,fromList},"",url.pathname+url.search);
+    }catch(_){/* Browser history may be rate limited. Keep local navigation usable. */}
   }
   document.body.classList.remove('home-open');el('home-screen').hidden=true;
-  if(id===selected&&selectedData){document.activeElement?.blur();document.body.classList.add("chat-open");if(reopening){conversationNeedsScroll=true;conversationScroll.open();jumpLatest();}renderQuestions();updateComposer();return refreshChat();}
-  document.activeElement?.blur();selectionVersion++;connectingChat=false;
+  if(id===selected&&selectedData){updateOtherRequests();document.activeElement?.blur();document.body.classList.add("chat-open");if(reopening){setView("conversation");syncChatSelection();conversationNeedsScroll=true;conversationScroll.open();jumpLatest();}renderQuestions();updateComposer();return refreshChat();}
+  document.activeElement?.blur();cancelConversationReads();selectionVersion++;connectingChat=false;
   earlierResponses.clear();renderResponses([]);
   if(chatWarning){chatWarning=null;showNotice('');}
-  selected=id;conversationRevision=''; conversationScroll.open();selectedData=null;displayedRevision=null;deliveryMode='queue'; lastSignature="";panelSignature="";pendingSignature="";conversationNeedsScroll=true; messageMap.clear();nextBefore=null;loadedEarlier=false;loadingEarlier=false;el("command-result").textContent="";
+  visibleMessageCount=mobile()?phonePageSize:Infinity;
+  selected=id;updateOtherRequests();conversationRevision=''; conversationScroll.open();selectedData=null;displayedRevision=null;deliveryMode='queue'; lastSignature="";panelSignature="";pendingSignature="";conversationNeedsScroll=true; messageMap.clear();nextBefore=null;loadedEarlier=false;loadingEarlier=false;el("command-result").textContent="";
   el("instruction").value=drafts.get(id)||"";
   el("instruction").disabled=true; el("send").disabled=true;
   el("messages").replaceChildren();el("pending").replaceChildren();el("title").textContent=chats.find(chat=>chat.id===id)?.title||"Loading conversation…";el("activity").textContent="Loading the recorded conversation…";
+  el("workspace").textContent='';el('render-progress').hidden=true;el('mobile-state').textContent='Loading…';el('mobile-state').dataset.state='loading';
   for(const id of ["changes-panel","details-panel"])el(id).replaceChildren();
   document.body.classList.add("chat-open");
-  setView("conversation");updateComposer();renderChats();
-  return refreshChat();
+  previewResponses=[];
+  setView("conversation");updateComposer();syncChatSelection();
+  const fresh=refreshChat();
+  const chat=chats.find(item=>item.id===id);
+  if(chat){
+    el("workspace").textContent=projectLabel(chat).name||chat.workspace||'Personal';
+    const page=recentChats.get(id);
+    if(page){
+      previewResponses=page.responses;
+      CompanionConversation.replaceWindow(messageMap,page,false);
+      el('mobile-state').textContent='Last viewed · Updating…';
+      renderMessages();
+    }else if(chat.preview){
+      const preview=document.createElement('div');
+      preview.className='message chat-opening';
+      const label=document.createElement('strong');
+      label.className='message-role';
+      label.textContent=chat.preview_role==='user'?'You · Preview':'ChatGPT · Preview';
+      const body=document.createElement('div');
+      body.className='message-text';body.textContent=chat.preview+(chat.preview_more||'');
+      preview.append(label,body);el('messages').append(preview);
+    }
+  }
+  return fresh;
 }
 
+// Keep the complete read for receipts and history, but lay out only the
+// latest phone messages until the reader asks for earlier ones.
+const phonePageSize=24;
+let visibleMessageCount=Infinity;
+function orderedMessages(){
+  return [...messageMap.values()].sort((a,b)=>(a.ordinal??a.timestamp??0)-(b.ordinal??b.timestamp??0));
+}
+function updateMessageWindow(data){
+  // Keep the first visible batch anchored while reading older history. A
+  // sliding server window must not grow an idle phone's DOM on every poll.
+  const anchored=Number.isFinite(visibleMessageCount)&&
+    (visibleMessageCount>phonePageSize||!conversationScroll.following());
+  const first=anchored?orderedMessages().slice(-visibleMessageCount)[0]:null;
+  CompanionConversation.replaceWindow(messageMap,data,loadedEarlier);
+  if(first&&messageMap.has(first.id)){
+    const index=orderedMessages().findIndex(message=>message.id===first.id);
+    visibleMessageCount=Math.max(visibleMessageCount,messageMap.size-index);
+  }
+}
 function renderMessages(preservePosition=false){
-  const messages=[...messageMap.values()].sort((a,b)=>(a.ordinal??a.timestamp??0)-(b.ordinal??b.timestamp??0));
+  const allMessages=orderedMessages();
   const anchorId=CompanionConversation.pickupAnchor(selectedData);
   const queueKey=CompanionConversation.queueKey(selectedData);
-  const receipts=deliveryReceipts.list(selected,messages).filter(item=>{
+  const responses=selectedData?.responses||previewResponses;
+  const receipts=!selectedData?[]:deliveryReceipts.list(selected,allMessages).filter(item=>{
     if(item.priorQueue==null)return true;
     if(selectedData?.pending_instructions?.some(row=>row.id===item.queue_id))return false;
     if(item.queue_id)return Boolean(item.client_id)||item.anchor===anchorId;
     return item.anchor===anchorId&&item.priorQueue===queueKey;
   });
-  const working=CompanionConversation.working(selectedData?.control?.live?.execution,connected);
+  const execution=selectedData?.control?.live?.execution;
+  const working=CompanionConversation.working(execution,connected);
+  const liveStatus=working&&CompanionConversation.chatStatus('working',{
+    requests:execution.approval_count,details:execution.approvals,
+    questions:selectedData.questions?.filter(q=>q.delivery==='unanswered').length
+  });
   const waiting=selectedData?.waitingForPickup||[];
-  const signature=JSON.stringify([messages,selectedData?.responses,nextBefore,loadingEarlier,receipts,waiting,working,
+  const messages=allMessages.slice(-visibleMessageCount);
+  const hasEarlier=messages.length<allMessages.length||nextBefore!==null;
+  const signature=JSON.stringify([mobile(),messages,Boolean(selectedData),responses,hasEarlier,loadingEarlier,receipts,waiting,working,
     waiting.length&&[connected,selectedData.control.available,queueUI.canSendNow(selectedData)],
-    selectedData?.control?.live?.execution?.approval_count]);
+    liveStatus?.icon]);
   if(signature===lastSignature)return;
   const panel=el("messages"),nearBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
   const first=!lastSignature,oldTop=panel.scrollTop,top=panel.getBoundingClientRect().top;
   const existing=new Map([...panel.querySelectorAll("article[data-message]")].map(article=>[article.dataset.message,article]));
-  const anchor=[...existing.values()].find(article=>article.getBoundingClientRect().bottom>top);
+  const previousGroups=new Map([...panel.querySelectorAll('details.progress-run')].map(group=>[group.dataset.answer,group]));
+  const groups=mobile()?CompanionConversation.progressGroups(messages):new Map();
+  const anchor=(!nearBottom||preservePosition)&&[...panel.children].find(item=>
+    item.matches('article[data-message],details.progress-run')&&item.getBoundingClientRect().bottom>top);
   const anchorOffset=anchor?anchor.getBoundingClientRect().top-top:0;
   let historyNote=panel.querySelector(".history-note");
   if(!historyNote){historyNote=document.createElement("div");historyNote.className="history-note";panel.prepend(historyNote);}
-  const historySignature=JSON.stringify([nextBefore,loadingEarlier,Boolean(messages.length)]);
+  const historySignature=JSON.stringify([Boolean(selectedData),hasEarlier,loadingEarlier,Boolean(messages.length)]);
   if(historyNote.dataset.signature!==historySignature){historyNote.replaceChildren();historyNote.dataset.signature=historySignature;
-  if(nextBefore!==null){
+  if(!selectedData)historyNote.textContent="Last viewed messages";
+  else if(hasEarlier){
     const button=document.createElement("button");button.type="button";button.className="earlier-button";button.textContent=loadingEarlier?"Loading earlier messages…":"Load earlier messages";button.disabled=loadingEarlier;
     button.addEventListener("click",loadEarlier);historyNote.append(button);
   }else{const text=document.createElement("span");text.textContent=messages.length?"Beginning of the recorded conversation":"Conversation history";historyNote.append(text);}
   }
   let previous=historyNote;
   const retained=new Set();
+  let run=null,inside=null;
   for(const message of messages){
-    const key=String(message.id),signature=JSON.stringify([message,selectedData?.responses]);retained.add(key);
+    const assets=responses.filter(card=>message.text.includes(card.url)||card.aliases?.some(alias=>message.text.includes(alias))||message.text.includes('file://'));
+    const key=String(message.id),signature=JSON.stringify([message,assets]);retained.add(key);
     let article=existing.get(key);
     if(!article||messageSignatures.get(article)!==signature){
     const replacement=document.createElement("article");replacement.className=`message ${message.role}`;replacement.dataset.message=key;messageSignatures.set(replacement,signature);
@@ -854,28 +1106,76 @@ function renderMessages(preservePosition=false){
       time.title="Recorded on your Mac";
       if(!message.timestamp_precision||message.timestamp_precision==='second')time.dateTime=new Date(message.timestamp).toISOString();
     }
-    const copy=document.createElement("button");copy.type="button";copy.className="copy-message";copy.textContent="Copy";copy.setAttribute("aria-label","Copy message");
-    copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(message.text);copy.textContent="Copied";}catch(_){copy.textContent="Select to copy";}setTimeout(()=>{copy.textContent="Copy";},1800);});
+    const copy=document.createElement("button");copy.type="button";copy.className="copy-message";copy.setAttribute("aria-label","Copy message");
+    const showCopyIcon=()=>copy.replaceChildren(el('copy-icon').content.cloneNode(true));
+    showCopyIcon();
+    copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(message.text);copy.textContent="Copied";}catch(_){copy.textContent="Select to copy";}setTimeout(showCopyIcon,1800);});
     heading.append(avatar,role,time);
     if(message.phase==="commentary"){const phase=document.createElement("span");phase.className="message-phase";phase.textContent="Progress update";heading.append(phase);}
     heading.append(copy);
-    const body=document.createElement("div");body.className="message-text";ChatMarkdown.render(body,message.text,0,selectedData?.responses||[]);
+    const body=document.createElement("div");body.className="message-text";ChatMarkdown.render(body,message.text,0,assets);
     replacement.append(heading,body);
     const answerReceipt=CompanionConversation.answerReceipt(message);
     if(answerReceipt){
       const status=document.createElement('p');status.className='answer-receipt';
       status.textContent=answerReceipt;replacement.append(status);
     }
-    if(message.photos?.length){const photos=document.createElement('div');photos.className='message-photos';for(const photo of message.photos){if(!/^\/api\/(?:photos\/[a-f0-9]{32}|response\/[\w-]+\/input\/[\w-]+\/\d{1,3})$/.test(photo.url))continue;const link=document.createElement('a');link.href=photo.url;link.target='_blank';link.rel='noopener noreferrer';const img=document.createElement('img');img.src=photo.url;img.alt=photo.name||'Attached photo';img.loading='lazy';link.append(img);photos.append(link);}replacement.append(photos);}
+    if(message.photos?.length){
+      const photos=document.createElement('div');photos.className='message-photos';
+      for(const photo of message.photos){
+        if(!/^\/api\/(?:photos\/[a-f0-9]{32}|response\/[\w-]+\/input\/[\w-]+\/\d{1,3})$/.test(photo.url))continue;
+        const link=document.createElement('a');link.href=photo.url;link.dataset.preview='image';
+        link.setAttribute('aria-haspopup','dialog');link.target='_blank';link.rel='noopener noreferrer';
+        const img=document.createElement('img');img.alt=photo.name||'Attached photo';img.loading='lazy';img.decoding='async';
+        img.addEventListener('error',()=>{link.textContent='Photo unavailable · Tap to retry';});
+        img.src=photo.url;link.append(img);photos.append(link);
+      }
+      replacement.append(photos);
+    }
     if(article)article.replaceWith(replacement);article=replacement;
     }
-    if(previous.nextElementSibling!==article)previous.after(article);
-    previous=article;
+    const group=groups.get(message.id);
+    if(group){
+      if(run?.dataset.answer!==group.key){
+        run=previousGroups.get(group.key);
+        previousGroups.delete(group.key);
+        if(!run){
+          run=document.createElement('details');
+          run.className='progress-run';run.dataset.answer=group.key;
+          const summary=document.createElement('summary');
+          summary.addEventListener('click',()=>{
+            // Let the reader inspect progress without a resize jumping to the end.
+            // A short update or a collapse can still leave us at the bottom.
+            conversationScroll.pause();
+            requestAnimationFrame(()=>{
+              if(!summary.isConnected||!panel.clientHeight)return;
+              if(panel.scrollHeight-panel.scrollTop-panel.clientHeight<2)conversationScroll.bottom();
+              else updateJump();
+            });
+          });
+          run.append(summary);
+          // If a final answer arrives while the reader is reviewing the updates,
+          // leave them expanded so the visible text does not disappear.
+          run.open=!first&&!nearBottom&&existing.has(key);
+        }
+        inside=run.firstElementChild;
+        const label=group.count===1?'1 progress update':group.count+' progress updates';
+        if(inside.textContent!==label)inside.textContent=label;
+        if(previous.nextElementSibling!==run)previous.after(run);
+        previous=run;
+      }
+      if(inside.nextElementSibling!==article)inside.after(article);
+      inside=article;
+    }else{
+      if(previous.nextElementSibling!==article)previous.after(article);
+      previous=article;
+    }
   }
+  for(const group of previousGroups.values())group.remove();
   for(const [key,article]of existing)if(!retained.has(key))article.remove();
   panel.querySelector(".empty-message")?.remove();
   if(!messages.length&&!receipts.length&&!waiting.length){const text=document.createElement("p");text.className="empty-message";text.textContent=selectedData?.archived?'No messages are saved in this chat.':'No messages yet. Write your first message below to get started.';panel.append(text);}
-  renderConversationTail(panel,receipts,working,waiting);
+  renderConversationTail(panel,receipts,liveStatus,waiting);
   if((first||nearBottom)&&!preservePosition&&activeView==="conversation")jumpLatest();
   else if(anchor?.isConnected)panel.scrollTop=oldTop+anchor.getBoundingClientRect().top-top-anchorOffset;
   else panel.scrollTop=oldTop;
@@ -891,19 +1191,36 @@ function mergeResponses(latest=[]){
 
 function renderResponses(cards){
   const panel=el('response-assets');
+  el('open-files').hidden=!cards.length;
+  el('file-count').textContent=cards.length>99?'99+':cards.length;
+  el('open-files').setAttribute('aria-label','Chat files and links, '+cards.length);
+  if(!cards.length&&el('file-sheet').open)el('file-sheet').close();
   const signature=JSON.stringify(cards);
   if(panel.dataset.signature===signature)return;
   panel.dataset.signature=signature;panel.hidden=!cards.length;panel.replaceChildren();
   for(const card of cards){
     const link=document.createElement('a');link.href=card.url;link.target='_blank';link.rel='noopener noreferrer';
     if(card.kind==='file'&&/\.(?:xlsx|docx|pptx|zip|csv)$/i.test(card.name))link.download=card.name;
-    if(card.kind==='image'){
+    if(card.kind==='image'&&!card.inline&&!card.cloud&&!card.url.includes('/project/')){
       const image=document.createElement('img');image.src=card.url;image.loading='lazy';image.alt=card.name;link.append(image);
     }
-    const label=document.createElement('span');label.textContent=card.name+' ↗';link.append(label);panel.append(link);
+    const preview=['image','snapshot','video','audio'].includes(card.kind);
+    if(preview){
+      link.dataset.preview=card.kind==='snapshot'?'image':card.kind;
+      link.dataset.filename=card.name;
+      link.setAttribute('aria-haspopup','dialog');
+    }
+    const label=document.createElement('span');
+    const pull=card.kind==='link'&&card.url.match(/^https:\/\/github.com\/[^/]+\/([^/]+)\/pull\/(\d+)$/);
+    const name=pull?pull[1]+' #'+pull[2]:card.name;
+    link.dataset.kind=card.kind;
+    link.title=card.name;
+    label.textContent=(card.cloud?'☁ ':'')+name+(preview||link.hasAttribute('download')?'':' ↗');
+    link.append(label);panel.append(link);
   }
+  filterFiles();
 }
-function renderConversationTail(panel,receipts,working,waiting){
+function renderConversationTail(panel,receipts,liveStatus,waiting){
   let tail=panel.querySelector('.conversation-live');
   if(!tail){tail=document.createElement('div');tail.className='conversation-live';panel.append(tail);}
   const openOptions=new Set([...tail.querySelectorAll('.waiting-options[open]')].map(node=>node.dataset.queueId));
@@ -926,69 +1243,113 @@ function renderConversationTail(panel,receipts,working,waiting){
     card.setAttribute('role','status');card.append(state);
     tail.append(card);
   }
-  if(working){const status=document.createElement('div');status.className='working-indicator';status.setAttribute('role','status');
-    const orb=document.createElement('span');orb.className='working-orb';orb.setAttribute('aria-hidden','true');
-    const text=document.createElement('span');text.textContent=selectedData?.control?.live?.execution?.approval_count?'Waiting for your response…':'Working on your Mac…';status.append(orb,text);tail.append(status);}
+  if(liveStatus){
+    const indicator=document.createElement('div');
+    indicator.className='working-indicator';indicator.setAttribute('role','status');
+    const label=liveStatus.kind==='attention'?'Waiting for your response…':'Working on your Mac…';
+    indicator.append(chatStatusBadge({...liveStatus,label}));
+    tail.append(indicator);
+  }
 }
 
 async function loadEarlier(){
-  if(loadingEarlier||nextBefore===null||!selected)return;
+  if(loadingEarlier||!selected)return;
+  if(visibleMessageCount<messageMap.size){
+    conversationScroll.pause();
+    visibleMessageCount+=phonePageSize;
+    renderMessages(true);
+    return;
+  }
+  if(nextBefore===null)return;
   const id=selected,cursor=nextBefore,version=selectionVersion;conversationScroll.pause();loadingEarlier=true;renderMessages();
   try{
     const data=await api(`/api/chat?id=${encodeURIComponent(id)}&before=${cursor}`);
     if(id!==selected||version!==selectionVersion)return;
     for(const card of data.responses||[])earlierResponses.set(card.url,card);
-    if(selectedData){selectedData.responses=mergeResponses(selectedData.responses);renderResponses(selectedData.responses);}
     for(const message of data.messages)messageMap.set(message.id,message);
+    if(selectedData){
+      selectedData.responses=mergeResponses(selectedData.responses);
+      renderResponses(CompanionConversation.chatFiles(selectedData.responses,messageMap.values(),id));
+    }
+    visibleMessageCount+=phonePageSize;
     nextBefore=data.next_before??null;loadedEarlier=true;loadingEarlier=false;renderMessages(true);
   }catch(error){if(id===selected&&version===selectionVersion){loadingEarlier=false;renderMessages();el("command-result").textContent=`Earlier messages could not load: ${error.message}`;}}
 }
 
-async function refreshChat(fresh=false){
+async function refreshChat(fresh=false,watch=false){
   if(!selected||document.body.classList.contains('home-open'))return true;
   const key=authVersion+':'+selectionVersion+':'+selected;
   if(chatRefreshPromise?.key===key){
     const previous=chatRefreshPromise.promise;
     if(!fresh)return previous;
+    if(chatRefreshPromise.waiting){
+      cancelConversationReads();
+      return refreshChat();
+    }
     await previous;
     if(key!==authVersion+':'+selectionVersion+':'+selected)return;
     return refreshChat();
   }
-  const task=readCurrentChat();chatRefreshPromise={key,promise:task};
+  if(!watch){watchMarker='';watchMisses=0;}
+  const marker=watch&&conversationRevision?(watchMarker||'now'):'';
+  const task=readCurrentChat(marker);chatRefreshPromise={key,promise:task,waiting:marker&&marker!=='now'};
   try{return await task;}finally{if(chatRefreshPromise?.promise===task)chatRefreshPromise=null;}
 }
-async function readCurrentChat() {
+function renderChatActivity(data){
+  const live=data.control.live,execution=live?.execution;
+  const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
+  const status=CompanionConversation.chatStatus(state,{
+    recorded:data.last_recorded_turn?.status,requests:execution?.approval_count,details:execution?.approvals,
+    questions:data.questions?.filter(q=>q.delivery==='unanswered').length,
+    waiting:data.waitingForPickup.length,queued:data.activityView.queued
+  });
+  const sync=live?.connected?'Synced with Mac':'Viewing Mac history';
+  showChatStatus(showRenderProgress(data,status),sync+' · ',' · '+data.activityView.time);
+}
+async function readCurrentChat(marker='') {
   if (!selected||document.body.classList.contains('home-open')) return true;
   const id=selected,version=selectionVersion,request=++chatRequestVersion;
   try {
-    const data=await api(`/api/chat?id=${encodeURIComponent(id)}`,conversationRevision?{headers:{'If-None-Match':conversationRevision}}:{});
+    const headers=conversationRevision?{'If-None-Match':conversationRevision}:{};
+    if(marker)headers['X-Companion-Watch']=marker;
+    const data=await api(`/api/chat?id=${encodeURIComponent(id)}`,{headers});
     if(id!==selected||version!==selectionVersion||request!==chatRequestVersion||document.body.classList.contains('home-open'))return;
+    if(marker){
+      watchMarker=data.watch||'';
+      watchMisses=data.unchanged&&marker!=='now'&&marker!==watchMarker?Math.min(3,watchMisses+1):0;
+    }
     if(csrf&&!connected){
       connected=true;
       showHistoryConnection(true);
     }
     deliveryReceipts.observed(id,request,data.unchanged?selectedData:data);
     if(data.unchanged&&selectedData){
-      if(selectedData.control?.live?.execution&&Number.isFinite(data.checked_at)&&data.checked_at>0)selectedData.control.live.execution.checked_at=data.checked_at;
+      renderApprovals();
+      // The transcript ETag omits the live check time. Work may have gone stale or just been confirmed.
+      const execution=selectedData.control?.live?.execution;
+      if(execution){
+        if(Number.isFinite(data.checked_at)&&data.checked_at>0)execution.checked_at=data.checked_at;
+        renderChatActivity(selectedData);
+      }
       renderMessages();if(conversationNeedsScroll&&activeView==='conversation')jumpLatest();return true;
     }
+    recentChats.remember(id,data);
+    previewResponses=[];
+    el('messages').querySelector('.chat-opening')?.remove();
     data.responses=mergeResponses(data.responses);conversationRevision=data.view_revision||'';selectedData=data;
     chatWarning=null;
     if(connected)showNotice('');
     if(data.control.live?.execution&&currentStatus){currentStatus.execution=currentStatus.execution||{};currentStatus.execution[id]=data.control.live.execution;}
     renderQuestions();
-    renderResponses(data.responses||[]);
     renderPanels(data);
     el("title").textContent=data.title; el("workspace").textContent=projectLabel(data).name||data.workspace||'Personal';
-    const execution=data.control.live?.execution;
-    const sync=data.control.live?.connected?'Synced with Mac':'Viewing Mac history';
-    const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
     const queue=CompanionConversation.queueView(data,workingChat(data),deliveryReceipts.list(id,data.messages));
     data.waitingForPickup=queue.waiting;
-    const status=execution?.approval_count?'Needs your response':queue.waiting.length?'Waiting for Mac':({working:'Working',recordedWorking:'Last seen working',idle:'Ready',completed:'Completed',paused:'Interrupted',failed:'Failed',ready:'No turn yet'})[state];
-    const timestamps=data.messages.map(message=>message.timestamp||0);
-    const latest=Math.max(data.updated_at||0,...timestamps);
-    el("activity").textContent=`${sync} · ${status} · ${shortTime(latest)}`;
+    data.activityView={
+      queued:queue.queued.length,
+      time:shortTime(Math.max(data.updated_at||0,...data.messages.map(message=>message.timestamp||0)))
+    };
+    renderChatActivity(data);
     const available=data.control.available;
     const signature=JSON.stringify([queue.queued,available,queueUI.canSendNow(data),data.queue_recovery]);
     if(signature!==pendingSignature){pendingSignature=signature;el("pending").replaceChildren();
@@ -996,7 +1357,8 @@ async function readCurrentChat() {
       for(const item of data.queue_recovery||[])if(!item.confirmed)el('pending').append(recoveryCard(data,item));
 
     }
-    CompanionConversation.replaceWindow(messageMap,data,loadedEarlier);
+    updateMessageWindow(data);
+    renderResponses(CompanionConversation.chatFiles(data.responses,messageMap.values(),id));
     if(!loadedEarlier)nextBefore=data.next_before??null;
     renderMessages();
     displayedRevision=data.message_revision;
@@ -1013,10 +1375,11 @@ async function readCurrentChat() {
 function markChatStale(id,message){
   if(selectedData)selectedData={...selectedData,control:{...selectedData.control,available:false,reason:'Reconnecting. Your draft is kept; sending resumes after a fresh check.',live:{connected:false,execution:{status:'unknown'}}}};
   conversationRevision='';displayedRevision=null;
+  el('render-progress').hidden=true;
   if(currentStatus?.execution)currentStatus.execution[id]={status:'unknown'};
-  el('activity').textContent='Reconnecting · showing the last saved update';
+  showChatStatus({kind:'offline',icon:'reconnect',label:'Reconnecting'},'',' · showing the last saved update');
   if(selectedData)renderPanels(selectedData);
-  renderQuestions();renderMessages();updateComposer();
+  renderQuestions();if(selectedData)renderMessages();updateComposer();
   el("control-status").textContent='Reconnecting. Your draft is kept; sending resumes after a fresh check.';
   chatWarning={id,message:`Showing the last conversation update. ${message}`};
   showNotice(chatWarning.message);
@@ -1029,78 +1392,234 @@ function showHistoryConnection(online){
   el('footer-connection').textContent=online?'Mac history online':'Connection interrupted';
 }
 
+function showStartupError(message){
+  if(!document.body.classList.contains('booting'))return;
+  el('startup-message').textContent=message;
+  el('startup-retry').hidden=false;
+}
+function showWorkspaceState(){
+  const message=catalogError||statusError;
+  el('sidebar-retry').hidden=!message;
+  showNotice(message);
+  if(message)el('footer-connection').textContent=catalogError?'Couldn’t refresh chats':'Checking Mac status…';
+}
 async function refreshAll(force=false,skipChat=false){
+  if(refreshPromise){
+    if(force!==true)return refreshPromise;
+    const before=workspaceEpoch;
+    await refreshPromise;
+    if(before!==workspaceEpoch)return false;
+    if(refreshPromise)return refreshPromise;
+  }
   if(force===true)catalogRevision='';
-  if(refreshPromise)return refreshPromise;
-  const task=refreshWorkspace(skipChat);refreshPromise=task;
+  const task=refreshWorkspace(skipChat,force===true);refreshPromise=task;
   try{return await task;}finally{if(refreshPromise===task)refreshPromise=null;}
 }
-async function refreshWorkspace(skipChat=false){
-  refreshing=true;
-  const version=authVersion;
+async function refreshWorkspace(skipChat=false,force=false){
+  const version=authVersion,epoch=workspaceEpoch,scope=catalogEpoch,limit=catalogLimit;
+  const current=()=>version===authVersion&&epoch===workspaceEpoch&&scope===catalogEpoch;
+  // Status and history have independent deadlines. A busy owner or an
+  // account lookup should not prevent browsing the inbox.
+  if(force||!currentStatus||statusError||Date.now()-lastStatusCheck>=1500)void refreshStatus();
   try{
-    const limit=catalogLimit;
-    const catalog=api(limit?'/api/chats?limit='+limit:'/api/chats',catalogRevision?{headers:{'If-None-Match':'"'+catalogRevision+'"'}}:{}).then(list=>({list}),error=>({error}));
-    const status=await api('/api/status');
-    if(version!==authVersion)return;
-    csrf=status.csrf;currentStatus=status;connected=true;
-    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(status.draft_scope);
-    if(updater?.check(status.build))return;
-    if(el('model-dialog').open)renderModelDialog();
-    const outcome=await catalog;
-    if(version!==authVersion)return;
-    if(outcome.error){
-      showNotice('The chat list could not refresh. '+outcome.error.message);
-      el('sidebar-retry').hidden=false;updateComposer();return false;
+    const list=await api(limit?'/api/chats?limit='+limit:'/api/chats',catalogRevision?{headers:{'If-None-Match':'"'+catalogRevision+'"'}}:{});
+    if(!current())return false;
+    if(!list.unchanged){
+      if(!Array.isArray(list.chats))throw new Error('The Mac returned an incomplete list.');
+      chats=list.chats;projects=list.projects||[];catalogRevision=list.revision||'';
+      if(limit===catalogPageSize)inboxPreview.save(chats);
+      catalogMore=Boolean(limit&&list.has_more);
+      applyReadAcknowledgements();renderProjects();
     }
-    const list=outcome.list;
-    if(limit!==catalogLimit)return false;
-    if(!list.unchanged){el('catalog-more').hidden=!limit||!list.has_more;el('catalog-more').textContent='Load more chats';}
-    if(version!==authVersion)return;
-    if(!list.unchanged){chats=list.chats;projects=list.projects||[];catalogRevision=list.revision||'';}applyReadAcknowledgements();renderProjects();renderChats();renderUsage();el('new-chat').disabled=!status.control?.available;
-    document.body.classList.remove("booting","signed-out","disconnected");document.body.classList.add("ready");
-    el("phone-setup").hidden=!status.phone_setup_available;el('sign-out-area').hidden=status.mode!=="remote";el('account-description').textContent=status.mode==='remote'?'This browser is paired with your Mac.':'You’re viewing Companion on this Mac.';
-    el("location-badge").textContent=status.mode==="remote"?"Paired browser":"On this Mac";
-    renderPower(status.power||{});
-    showHistoryConnection(true);
-    el("sidebar-retry").hidden=true;
-    showNotice("");
-    if(status.phone_setup_available&&el("phone-dialog").open)await showDevices();
-    if(el('host-dialog').open)renderHostStatus();
-    if(initialSelectionPending){initialSelectionPending=false;const requested=new URLSearchParams(location.search).get("chat");const target=chats.find(chat=>chat.id===requested);if(target?.archived||target?.subagent){el("chat-filter").value=target.archived?"archived":"subagents";renderChats();}if(target)await selectChat(target.id,Boolean(mobile()&&!history.state?.companion));else{document.body.classList.add('home-open');el('home-screen').hidden=false;}}
-    else if(!skipChat&&await refreshChat()===false)return false;
+    catalogError='';
+    if(csrf)connected=true;
+    renderChats();
+    document.body.classList.remove('booting','signed-out','disconnected');document.body.classList.add('ready');
+    showHistoryConnection(true);showWorkspaceState();
+    if(initialSelectionPending){
+      initialSelectionPending=false;
+      document.body.classList.add('home-open');el('home-screen').hidden=false;
+    }else if(!skipChat&&await refreshChat()===false)return false;
+    if(!current())return false;
     updateComposer();
     return true;
-  }catch(error){if(version!==authVersion)return;
-    if(selectedData?.control?.available&&connected&&csrf){
-      showNotice('Workspace status could not refresh. '+error.message);el('sidebar-retry').hidden=false;return false;
+  }catch(error){
+    if(!current())return false;
+    catalogError='The chat list could not refresh. '+error.message;
+    if(statusError&&!selectedData?.control?.available){
+      connected=false;showHistoryConnection(false);updateComposer();
     }
-    connected=false;renderChats();renderQuestions();renderPower(currentStatus?.power||{},true);if(currentStatus?.usage){currentStatus.usage.stale=true;renderUsage();}showHistoryConnection(false);el("sidebar-retry").hidden=false;showNotice(`Updates paused. ${error.message}`);el("control-status").textContent="You can keep drafting. Reconnect to queue your follow-up.";updateComposer();if(document.body.classList.contains("booting")){el("startup-message").textContent=error.message;el("startup-retry").hidden=false;}return false;}
-  finally{refreshing=false;}
+    showStartupError(catalogError);
+    showWorkspaceState();
+    return false;
+  }
+}
+
+function refreshStatus(){
+  if(statusPromise)return statusPromise;
+  const task=readStatus().finally(()=>{if(statusPromise===task)statusPromise=null;});
+  statusPromise=task;
+  return task;
+}
+async function readStatus(){
+  const version=authVersion,epoch=workspaceEpoch;
+  const current=()=>version===authVersion&&epoch===workspaceEpoch;
+  try{
+    const status=await api('/api/status');
+    if(!current())return;
+    // A selected chat can finish a fresher live check while status is pending.
+    const live=selectedData?.control?.live?.execution;
+    const snapshot=status.execution?.[selectedData?.id];
+    const independentRequest=value=>value?.hook_count||value?.approvals?.some(item=>item.kind==='notice');
+    if(!independentRequest(live)&&!independentRequest(snapshot)&&live?.checked_at&&live.checked_at>(status.execution?.[selectedData.id]?.checked_at||0)&&Date.now()-live.checked_at<=15000){
+      status.execution={...status.execution,[selectedData.id]:live};
+    }
+    const updateRender=selectedData?.activityView&&(currentStatus?.renders?.[selectedData.id]||status.renders?.[selectedData.id]);
+    csrf=status.csrf;currentStatus=status;connected=true;
+    if(updateRender&&!chatWarning)renderChatActivity(selectedData);
+    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts,recentChats])store.bind(status.draft_scope);
+    if(updater?.check(status.build))return;
+    statusError='';lastStatusCheck=Date.now();
+    newChatFlow?.refreshModels();
+    if(el('model-dialog').open)renderModelDialog();
+    if(!document.body.classList.contains('booting'))renderChats();
+    renderUsage();renderPower(status.power||{});
+    el('new-chat').disabled=!status.control?.available;
+    el('phone-setup').hidden=!status.phone_setup_available;
+    el('sign-out-area').hidden=status.mode!=='remote';
+    el('account-description').textContent=status.mode==='remote'?'This browser is paired with your Mac.':'You’re viewing Companion on this Mac.';
+    el('location-badge').textContent=status.mode==='remote'?'Paired browser':'On this Mac';
+    showHistoryConnection(true);showWorkspaceState();
+    if(el('host-dialog').open)renderHostStatus();
+    updateComposer();
+    if(status.phone_setup_available&&el('phone-dialog').open)await showDevices();
+  }catch(error){
+    if(!current())return;
+    statusError='Mac status could not refresh. '+error.message;
+    el('new-chat').disabled=true;
+    if(currentStatus){
+      currentStatus.renders={};
+      el('render-progress').hidden=true;
+      currentStatus.execution={};
+      if(currentStatus.usage)currentStatus.usage.stale=true;
+      currentStatus.control={available:false};
+    }
+    renderPower(currentStatus?.power||{},true);renderUsage();
+    if(catalogError&&!selectedData?.control?.available){
+      connected=false;showHistoryConnection(false);
+    }
+    if(!document.body.classList.contains('booting'))renderChats();
+    showWorkspaceState();updateComposer();
+  }
 }
 
 async function changeCatalog(limit){
-  if(catalogLimit===limit)return;
-  catalogLimit=limit;catalogRevision='';
-  if(refreshPromise)await refreshPromise;
-  return await refreshAll(true,true);
+  if(document.body.classList.contains('signed-out'))return false;
+  if(limit>999)limit=null;
+  if(catalogLimit===limit)return refreshPromise||!catalogError;
+  catalogEpoch++;catalogLimit=limit;catalogRevision='';
+  // An old full search must never block, replace, or re-expand Recent.
+  for(const controller of catalogReads)controller.abort();
+  refreshPromise=null;
+  return refreshAll(false,true);
 }
-el('catalog-more').addEventListener('click',()=>changeCatalog(catalogLimit>=160?null:catalogLimit+40));
-el("search").addEventListener("input",()=>{if(el('search').value)void changeCatalog(null);renderChats();});
+function needsFullCatalog(){
+  return inboxView!=='recent'||el('chat-filter').value!=='active'||el('project-filter').value||
+    el('search').value.trim()||!el('projects').hidden||el('filter-sheet').open||markingAll;
+}
+function resetCatalogView(){
+  el('chats').scrollTop=0;
+  const full=needsFullCatalog();
+  shownCount=full?catalogPageSize:recentLimit;
+  void changeCatalog(full?null:recentLimit);
+}
+// Move the actual controls on layout changes. Their current selection, listeners,
+// pairing and draft state stay shared with the desktop layout.
+const filterBar=document.querySelector('.browse-toolbar');
+function placePhoneControls(){
+  const phone=mobile();
+  for(const id of ['file-sheet','filter-sheet'])if(el(id).open)el(id).close();
+  if(phone){
+    el('file-list').append(el('response-assets'));
+    el('filter-content').append(filterBar,el('projects'));
+    el('browse-options').open=true;
+  }else{
+    el('files-home').after(el('response-assets'));
+    el('inbox-message').before(filterBar);
+    el('browse-options').open=false;
+    el('chats').before(el('projects'));
+  }
+  filterFiles();
+  if(selectedData){
+    if(document.body.classList.contains('chat-open'))renderMessages(true);
+    else lastSignature='';
+  }
+}
+function filterFiles(){
+  const query=mobile()?el('file-search').value.trim().toLowerCase():'';
+  let count=0;
+  for(const link of el('response-assets').children){
+    link.hidden=!!query&&!(link.title+' '+link.textContent).toLowerCase().includes(query);
+    if(!link.hidden)count++;
+  }
+  el('file-empty').hidden=!!count||!query;
+}
+placePhoneControls();
+phoneLayout.addEventListener('change',placePhoneControls);
+el('file-search').addEventListener('input',filterFiles);
+el('open-files').addEventListener('click',()=>{
+  el('file-search').value='';filterFiles();
+  el('file-sheet').showModal();el('file-list').scrollTop=0;
+});
+el('files-close').addEventListener('click',()=>el('file-sheet').close());
+el('open-filters').addEventListener('click',()=>{el('filter-sheet').showModal();void changeCatalog(null);});
+el('filter-sheet').addEventListener('close',()=>{
+  el('projects').hidden=true;el('projects-toggle').setAttribute('aria-pressed','false');
+  if(!needsFullCatalog()){shownCount=recentLimit;void changeCatalog(recentLimit);}
+});
+el('filters-close').addEventListener('click',()=>el('filter-sheet').close());
+el('reset-filters').addEventListener('click',()=>{
+  el('project-filter').value='';el('chat-filter').value='active';applyFilter();
+});
+el('projects').addEventListener('click',event=>{
+  if(el('filter-sheet').open&&event.target.closest('button'))el('filter-sheet').close();
+});
+for(const button of document.querySelectorAll('.chat-shortcuts button')){
+  button.addEventListener('click',()=>{
+    el('chat-actions-dialog').close();
+    if(button.dataset.control)el(button.dataset.control).click();
+    else{
+      const view=button.dataset.view;
+      setView(el('tab-'+view).hidden?'conversation':view);
+      el(activeView==='conversation'?'messages':activeView+'-panel').focus({preventScroll:true});
+    }
+  });
+}
+
+el('catalog-more').addEventListener('click',()=>{
+  shownCount+=catalogPageSize;
+  if(!needsFullCatalog()){
+    recentLimit=shownCount;
+    void changeCatalog(recentLimit);
+  }
+  renderChats();
+});
+el('search').addEventListener('input',()=>{resetCatalogView();renderChats();});
 el('home').addEventListener('click',goHome);
 for(const view of ['recent','unread','working','reply'])el('quick-'+view).addEventListener('click',()=>chooseInbox(view));
 el('weekly-usage').addEventListener('click',()=>{renderUsage();el('usage-dialog').showModal();});el('usage-close').addEventListener('click',()=>el('usage-dialog').close());
 el('mark-all-read').addEventListener('click',async()=>{
   if(markingAll||!connected)return;markingAll=true;el('inbox-message').textContent='';renderHome();const version=authVersion;
-  try{if(catalogLimit&&await changeCatalog(null)!==true)return;if(version!==authVersion)return;
+  try{if(await changeCatalog(null)!==true||version!==authVersion||catalogError)return;
     for(const chat of visibleChats().filter(chat=>chat.unread)){await api('/api/read-state',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify({thread_id:chat.id,revision:chat.message_revision,operation:'read'})});if(version!==authVersion)return;chat.unread=false;readAcknowledgements.set(chat.id,chat.message_revision);}renderChats();}
   catch(error){if(version===authVersion)el('inbox-message').textContent=error.message;}
-  finally{markingAll=false;renderHome();}
+  finally{markingAll=false;if(version===authVersion&&!needsFullCatalog())void changeCatalog(recentLimit);renderHome();}
 });
 el('expand-draft').addEventListener('pointerdown',event=>event.preventDefault());
 el('expand-draft').addEventListener('click',()=>{
+  el('instruction').focus({preventScroll:true});
   expandedChat=expandedChat===selected?null:selected;
-  updateComposer();el('instruction').focus({preventScroll:true});
+  updateComposer();
 });
 let modelDialogChat=null,copyReview=null,modelOptions='',modelRoute=null;
 function modelState(){
@@ -1225,7 +1744,7 @@ el("instruction").addEventListener("input",()=>{
 });
 el("instruction").addEventListener("keydown",event=>{if(event.key==="Enter"&&(event.metaKey||event.ctrlKey)&&!event.isComposing){event.preventDefault();if(!el("send").disabled)el("composer").requestSubmit();}});
 el("project-filter").addEventListener("change",applyFilter);el("chat-filter").addEventListener("change",applyFilter);
-el("projects-toggle").addEventListener("click",()=>{el("projects").hidden=!el("projects").hidden;if(!el("projects").hidden)void changeCatalog(null);el("projects-toggle").setAttribute("aria-pressed",String(!el("projects").hidden));});
+el("projects-toggle").addEventListener("click",()=>{el("projects").hidden=!el("projects").hidden;void changeCatalog(needsFullCatalog()?null:recentLimit);el("projects-toggle").setAttribute("aria-pressed",String(!el("projects").hidden));});
 const views=["conversation","changes","details"];
 for(const name of views){const tab=el("tab-"+name);tab.addEventListener("click",()=>setView(name));tab.addEventListener("keydown",event=>{const visible=views.filter(view=>!el('tab-'+view).hidden),index=visible.indexOf(name);let next;if(event.key==="ArrowRight")next=(index+1)%visible.length;else if(event.key==="ArrowLeft")next=(index+visible.length-1)%visible.length;else if(event.key==="Home")next=0;else if(event.key==="End")next=visible.length-1;else return;event.preventDefault();setView(visible[next]);el("tab-"+visible[next]).focus();});}
 el("refresh").addEventListener("click",refreshAll);
@@ -1234,22 +1753,67 @@ el("sidebar-retry").addEventListener("click",refreshAll);
 if(window.CompanionRefresh)CompanionRefresh.install({refresh:()=>refreshAll(true),reload:()=>updater?.reload(),isMobile:mobile});
 else el('manual-refresh').addEventListener('click',refreshAll);
 for(const dialog of document.querySelectorAll('dialog'))dialog.addEventListener('close',scheduleMarkViewed);
-function showList(){document.activeElement?.blur();document.body.classList.remove("chat-open");document.body.classList.add('home-open');el('home-screen').hidden=false;renderHome();renderChats();}
+function showList(){
+  cancelConversationReads();
+  for(const id of ['file-sheet','chat-actions-dialog','approvals-dialog','questions-dialog']){
+    if(el(id).open)el(id).close();
+  }
+  el('approvals-banner').hidden=true;
+  document.activeElement?.blur();
+  document.body.classList.remove('chat-open');
+  document.body.classList.add('home-open');
+  el('home-screen').hidden=false;
+  renderChats();
+}
+function writeListURL(push){
+  const url=new URL(location.href);
+  url.searchParams.delete('chat');
+  try{
+    history[push?'pushState':'replaceState']({companion:true,view:'list'},'',url.pathname+url.search);
+  }catch(_){/* A restricted history API must not block the list. */}
+}
+function backToChats(){
+  showList();
+  const entry=history.state;
+  // Only traverse a known list entry. A restored web app may have lost it.
+  if(entry?.companion&&entry.view==='chat'&&entry.fromList&&entry.id===selected&&history.length>1){
+    try{
+      history.back();
+      setTimeout(()=>{
+        if(document.body.classList.contains('home-open')&&history.state===entry)writeListURL(false);
+      },500);
+      return;
+    }catch(_){/* Fall through when traversal is unavailable. */}
+  }
+  writeListURL(false);
+}
 function newChatProject(){return el('project-filter').value||(!document.body.classList.contains('home-open')?selectedData?.project_key:'')||'personal';}
 function post(path,payload){return api(path,{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)});}
-if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,preparePhoto,draftStore:newChatDrafts,isConnected:()=>connected,getVersion:()=>authVersion,onCreated:async(result,draft,submitted)=>{
+if(window.CompanionNewChat)newChatFlow=CompanionNewChat.install({api,post,preparePhoto,draftStore:newChatDrafts,getModels:()=>currentStatus?.models||[],getRecentProjects:()=>mainChats().flatMap(chat=>chat.project_keys||[chat.project_key]),isConnected:()=>connected,getVersion:()=>authVersion,onCreated:async(result,draft,submitted)=>{
   if(submitted&&['sent','queued'].includes(result.delivery?.state)){
     const id='initial:'+result.thread_id;
     deliveryReceipts.begin(result.thread_id,id,submitted.message,submitted.photos,result.delivery.state==='queued'?CompanionConversation.queueKey(null):null);
     deliveryReceipts.settle(result.thread_id,id,result.delivery,chatRequestVersion);
   }
   inboxView='recent';el('search').value='';el('project-filter').value='';el('chat-filter').value='active';
-  await refreshAll(true);await selectChat(result.thread_id);
+  shownCount=recentLimit;
+  if(catalogLimit===recentLimit)await refreshAll(true,true);
+  else await changeCatalog(recentLimit);
+  await selectChat(result.thread_id);
   if(draft){drafts.set(result.thread_id,draft.message);photoDrafts.set(result.thread_id,draft.photos);el('instruction').value=draft.message;updateComposer();}
   if(result.delivery?.state!=='queued'||!result.desktop_opened)showCommandResult(result.delivery?.message||result.message,['queued','sent'].includes(result.delivery?.state));
 }});
 el('new-chat').addEventListener('click',()=>newChatFlow?.open(newChatProject()));
-el('chat-options').addEventListener('click',()=>{if(!selectedData)return;el('chat-actions-title').textContent=selectedData.title;el('chat-actions-result').textContent='';el('rename-form').hidden=true;el('chat-link-fallback').hidden=true;el('chat-rename').disabled=!selectedData.control?.available;el('chat-new').disabled=!currentStatus?.control?.available;el('chat-actions-dialog').showModal();});
+el('chat-options').addEventListener('click',()=>{if(!selectedData)return;
+  el('mobile-model').textContent=[el('model-label').textContent,el('effort-label').textContent].filter(Boolean).join(' · ');
+  el('mobile-power').textContent=[el('host-battery').textContent,el('host-lid').textContent].join(' ').trim();
+  el('mobile-usage').textContent=el('weekly-value').textContent;
+  for(const button of document.querySelectorAll('[data-view]')){
+    button.hidden=el('tab-'+button.dataset.view).hidden;
+    button.setAttribute('aria-pressed',String(activeView===button.dataset.view));
+  }
+  for(const button of document.querySelectorAll('[data-control]'))button.disabled=el(button.dataset.control).disabled;
+  el('chat-actions-title').textContent=selectedData.title;el('chat-actions-result').textContent='';el('rename-form').hidden=true;el('chat-link-fallback').hidden=true;el('chat-rename').disabled=!selectedData.control?.available;el('chat-new').disabled=!currentStatus?.control?.available;el('chat-actions-dialog').showModal();});
 el('chat-actions-close').addEventListener('click',()=>{if(!renamingChat)el('chat-actions-dialog').close();});
 el('chat-actions-dialog').addEventListener('cancel',event=>{if(renamingChat)event.preventDefault();});
 el('chat-rename').addEventListener('click',()=>{el('rename-title').value=selectedData?.title||'';el('rename-form').hidden=false;el('rename-title').focus();el('rename-title').select();});
@@ -1257,15 +1821,22 @@ el('rename-cancel').addEventListener('click',()=>el('rename-form').hidden=true);
 el('chat-new').addEventListener('click',()=>{const project=selectedData?.project_key||'personal';el('chat-actions-dialog').close();newChatFlow?.open(project);});
 el('chat-copy-link').addEventListener('click',async()=>{const url=new URL(currentStatus?.public_origin||location.origin);url.searchParams.set('chat',selected);try{await navigator.clipboard.writeText(url.href);el('chat-actions-result').textContent='Chat link copied. Opening it still requires a paired browser.';}catch(_){el('chat-link-fallback').value=url.href;el('chat-link-fallback').hidden=false;el('chat-link-fallback').select();el('chat-actions-result').textContent='Select and copy this chat link.';}});
 el('rename-form').addEventListener('submit',async event=>{event.preventDefault();if(renamingChat||!selected)return;const target=selected,title=el('rename-title').value.trim();if(!title)return;renamingChat=true;for(const id of ['rename-save','rename-cancel','rename-title','chat-actions-close'])el(id).disabled=true;el('chat-actions-result').textContent='Saving name…';try{const result=await post('/api/chat/rename',{command_id:crypto.randomUUID(),thread_id:target,title});catalogRevision='';await refreshAll(true);el('rename-form').hidden=true;el('chat-actions-title').textContent=result.title;el('chat-actions-result').textContent=result.message;}catch(error){el('chat-actions-result').textContent=error.message;}finally{renamingChat=false;for(const id of ['rename-save','rename-cancel','rename-title','chat-actions-close'])el(id).disabled=false;}});
-el("back").addEventListener("click",()=>{if(history.state?.view==="chat")history.back();else{showList();const url=new URL(location.href);url.searchParams.delete("chat");history.replaceState({companion:true,view:"list"},"",url.pathname+url.search);}});
-window.addEventListener("popstate",()=>{const id=new URLSearchParams(location.search).get("chat");if(id&&chats.some(chat=>chat.id===id))selectChat(id,false);else showList();});
+el("back").addEventListener("click",backToChats);
+const viewer=CompanionViewer.install({api});
+window.addEventListener("popstate",()=>{if(viewer.handleBack())return;const id=new URLSearchParams(location.search).get("chat");if(id&&chats.some(chat=>chat.id===id))selectChat(id,false);else showList();});
 el("login-form").addEventListener("submit",async event=>{
   event.preventDefault();el("login-submit").disabled=true;el("login-error").textContent="";
-  try{await api("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:el("pairing-code-input").value,name:el("device-name").value})});el("pairing-code-input").value="";if(mediaReturn()){location.assign(mediaReturn());return;}await refreshAll();}
+  try{await api("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:el("pairing-code-input").value,name:el("device-name").value})});el("pairing-code-input").value="";document.body.classList.remove('signed-out');document.body.classList.add('booting');await initialize();}
   catch(error){el("login-error").textContent=error.message;}
   finally{el("login-submit").disabled=false;}
 });
-el('account-trigger').addEventListener('click',()=>{el('reload-result').textContent='';el('refresh-help').textContent=CompanionShell.standalone()?'Tap ↻ to update without losing your draft. Pull down from the app header to reload the full page. Pull inside a list/reader at its top for a soft refresh.':'Tap ↻ or pull down inside a list/reader at its top to update without losing your draft. Pulling from the header keeps the browser’s own refresh gesture. Use Reload app for a full interface reload.';el('account-dialog').showModal();});
+el('account-trigger').addEventListener('click',()=>{
+  el('reload-result').textContent='';
+  el('refresh-help').textContent='Pull down at the top of the list or chat to refresh without losing your draft.'+
+    (CompanionShell.standalone()?' Pull down from the header to reload the app.':'');
+  el('account-dialog').showModal();
+});
+el('manual-refresh').addEventListener('click',()=>{if(el('account-dialog').open)el('account-dialog').close();});
 el('account-close').addEventListener('click',()=>el('account-dialog').close());
 if(window.CompanionHealth)healthFlow=CompanionHealth.install({api,getVersion:()=>authVersion});
 el('system-open').addEventListener('click',()=>{el('account-dialog').close();healthFlow?.open();});
@@ -1317,13 +1888,17 @@ el("composer").addEventListener("submit",async event=>{
   const checking=Boolean(attempt.retrying);
   const pickup=attempt.pickup??(mode==='queue_and_open');
   deliveryReceipts.begin(target,attempt.id,attempt.message,(photoDrafts.get(target)||[]).filter(photo=>photos.includes(photo.id)),pickup&&!checking?CompanionConversation.queueKey(selectedData):null,pickup?CompanionConversation.pickupAnchor(selectedData):'');
-  sendingChats.add(target);renderMessages();jumpLatest();updateComposer();
+  sendingChats.add(target);
   el("command-result").textContent=checking?'Checking previous send…':pickup?'':deliveryMode==='send'?'Starting the next desktop turn…':'Queueing for the selected desktop chat…';
   try{
     const payload={command_id:attempt.id,thread_id:target,message:attempt.message,mode,photos};
     // Older tabs saved the turn as part of the receipt fingerprint.
     if(checking&&mode==='steer')payload.expected_turn_id=attempt.turn;
-    const result=await api(checking?"/api/command/receipt":"/api/command",{method:"POST",headers:{"Content-Type":"application/json","X-Companion-CSRF":csrf},body:JSON.stringify(payload)});
+    const delivery=api(checking?"/api/command/receipt":"/api/command",{method:"POST",headers:{"Content-Type":"application/json","X-Companion-CSRF":csrf},body:JSON.stringify(payload)});
+    // Dispatch before layout work. A local rendering failure cannot change
+    // the delivery outcome or turn it into a retry.
+    try{renderMessages();jumpLatest();updateComposer();}catch(error){console.error(error);}
+    const result=await delivery;
     if(version!==authVersion)return;
     if(checking&&!['sent','steered','queued'].includes(result.state)){
       deliveryReceipts.remove(attempt.id);
@@ -1345,7 +1920,20 @@ el("composer").addEventListener("submit",async event=>{
     if(message===attempt.message&&drafts.get(target)===original)drafts.delete(target);
     if(selected===target){showCommandResult(result.desktop_opened===true?'Queued on your Mac.':result.message,true);if(message===attempt.message&&el("instruction").value===original)el("instruction").value="";}
   }catch(error){if(version!==authVersion)return;attempt.retrying=true;const rejected=!checking&&(error.result?.state==='rejected'||error.status>=400&&error.status<500&&error.result?.state!=='unknown'&&error.status!==429);if(rejected)commandAttempts.delete(target);else commandAttempts.set(target,attempt);deliveryReceipts.remove(attempt.id);if(version===authVersion&&selected===target)el("command-result").textContent=rejected?`${error.message} Your draft is kept. Refresh and send again when ready.`:`${error.message} Your draft is kept. Check ${mode==='queue'?'the queued follow-ups':'the desktop conversation'} before retrying; an unchanged retry uses the same request ID.`;}
-  finally{if(version===authVersion){sendingChats.delete(target);if(selected===target){renderMessages();updateComposer();if(pickup&&!document.hidden)conversationPoll.wake();else await refreshChat(true);}}}
+  finally{
+    if(version===authVersion){
+      sendingChats.delete(target);
+      if(selected===target){
+        renderMessages();updateComposer();
+        if(!document.hidden){
+          // A pre-send read cannot confirm this command. Cancel only reads,
+          // then schedule one immediate check through the existing poller.
+          if(chatRefreshPromise)cancelConversationReads();
+          conversationPoll.wake();
+        }
+      }
+    }
+  }
 });
 el('connect-chat').addEventListener('click',()=>{if(el('chat-actions-dialog').open)el('chat-actions-dialog').close();return connectChat();});
 async function connectChat(){
@@ -1406,9 +1994,15 @@ if(window.CompanionUpdates)updater=CompanionUpdates.install({loadedBuild,hasDraf
   }else showCommandResult(message,true);
 }});
 el('app-reload').addEventListener('click',()=>updater?.reload());
-window.addEventListener('pageshow',event=>{if(event.persisted&&!document.body.classList.contains('signed-out'))refreshAll(true);});
+window.addEventListener('pagehide',pauseReads);
+window.addEventListener('pageshow',event=>{if(event.persisted&&!document.body.classList.contains('signed-out'))wakeReads();});
 function wakeReads(){workspacePoll.wake();conversationPoll.wake();}
-function pauseReads(){workspacePoll.pause();conversationPoll.pause();}
+function pauseReads(){
+  workspacePoll.pause();conversationPoll.pause();
+  workspaceEpoch++;lastStatusCheck=0;refreshPromise=statusPromise=null;starting=false;
+  cancelConversationReads();
+  for(const controller of refreshReads)controller.abort();
+}
 document.addEventListener("visibilitychange",()=>{if(document.hidden)pauseReads();else if(!document.body.classList.contains("signed-out")){scheduleMarkViewed();wakeReads();}});
 window.addEventListener('online',wakeReads);
 function goOffline(){
@@ -1416,16 +2010,18 @@ function goOffline(){
   if(document.body.classList.contains('signed-out'))return;
   // Invalidate only reads. A pending command must still receive its receipt.
   for(const controller of refreshReads)controller.abort();
-  connected=false;chatRequestVersion++;
+  connected=false;chatRequestVersion++;renderApprovals();updateOtherRequests();
   showHistoryConnection(false);
   el('new-chat').disabled=true;
-  if(selected)markChatStale(selected,'Your browser is offline.');
-  else showNotice('Your browser is offline. Updates will resume when you reconnect.');
+  const message='Your browser is offline. Updates will resume when you reconnect.';
+  if(document.body.classList.contains('booting'))showStartupError(message);
+  else if(selected)markChatStale(selected,'Your browser is offline.');
+  else {catalogError=message;showWorkspaceState();}
 }
 window.addEventListener('offline',goOffline);
 const pollingEnabled=()=>!document.hidden&&navigator.onLine!==false&&!document.body.classList.contains('signed-out');
-const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?15000:inboxView==='working'?2000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
-const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),read:refreshChat,delay:()=>{
+const workspacePoll=CompanionConversation.poll({enabled:pollingEnabled,read:()=>document.body.classList.contains('booting')?initialize():refreshAll(false,true),delay:()=>inConversation()?(currentStatus?.renders?.[selected]?5000:15000):inboxView==='working'?2000:5000,retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
+function conversationDelay(){
   const live=selectedData?.control?.live;
   const recentPickup=selectedData?.waitingForPickup?.some(item=>Date.now()-item.timestamp<15000)||
     selectedData?.pending_instructions?.some(item=>item.answer&&Date.now()-item.timestamp<30000);
@@ -1435,17 +2031,59 @@ const conversationPoll=CompanionConversation.poll({enabled:()=>pollingEnabled()&
   const lastUpdate=Math.max(newest||0,selectedData?.updated_at||0,(recorded?.started_at||0)*1000);
   if(recorded?.status==='inProgress'&&Date.now()-lastUpdate<120000)return 1000;
   return live?.transport==='shared'?1000:3000;
-},retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
-function mediaReturn(){const id=new URLSearchParams(location.search).get('media');return /^[a-z0-9][a-z0-9-]{0,79}$/.test(id||'')?'/media?item='+id:null;}
-async function initialize(){if(starting)return;starting=true;el("startup-retry").hidden=true;try{const auth=await api("/api/auth/status");if(auth.authenticated){if(mediaReturn()){location.assign(mediaReturn());return;}if(auth.csrf){
-      csrf=auth.csrf;connected=true;
-      for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts])store.bind(auth.draft_scope);
-      const requested=new URLSearchParams(location.search).get('chat');
-      if(initialSelectionPending&&requested&&/^[A-Za-z0-9_-]{1,100}$/.test(requested)){
-        initialSelectionPending=false;document.body.classList.remove('booting');document.body.classList.add('ready');
-        void selectChat(requested,false);
+}
+const conversationPoll=CompanionConversation.poll({
+  enabled:()=>pollingEnabled()&&Boolean(selected)&&!document.body.classList.contains('home-open'),
+  read:()=>{
+    const normal=conversationDelay();
+    const busy=normal===750||(normal===1000&&selectedData?.last_recorded_turn?.status==='inProgress');
+    return refreshChat(false,busy&&!sendingChats.has(selected)&&!selectedData?.control?.live?.execution?.approval_count);
+  },
+  delay:()=>{
+    const normal=conversationDelay();
+    const active=normal===750||selectedData?.last_recorded_turn?.status==='inProgress';
+    return CompanionConversation.watchDelay(normal,active&&watchMarker,watchMisses);
+  },retryAfter:()=>Math.max(0,readRetryAt-Date.now())});
+async function initialize(){
+  if(starting)return;
+  const epoch=workspaceEpoch;
+  starting=true;el('startup-retry').hidden=true;
+  el('startup-message').textContent='Loading your conversations…';
+  try{
+    const auth=await api('/api/auth/status',inboxPreview.available()?{}:{headers:{'X-Companion-Inbox':'preview'}});
+    if(epoch!==workspaceEpoch)return;
+    if(!auth.authenticated){lockScreen();return false;}
+    if(!auth.csrf||!auth.draft_scope)throw new Error('Session details are missing. Try again.');
+    csrf=auth.csrf;connected=true;
+    for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts,recentChats])store.bind(auth.draft_scope);
+    // Only restore after the current pairing is verified. Always fetch the
+    // live list, even if a previous tab had a matching validator.
+    const saved=inboxPreview.restore(auth.draft_scope);
+    const opening=saved.length?saved:inboxPreview.opening(auth.opening_rows);
+    const params=new URLSearchParams(location.search),requested=params.get('chat');
+    if(initialSelectionPending&&opening.length){
+      chats=opening;catalogRevision='';
+      document.body.classList.remove('booting','signed-out');document.body.classList.add('ready');
+      renderChats();
+      if(!requested||!/^[A-Za-z0-9_-]{1,100}$/.test(requested)){
+        initialSelectionPending=false;
+        document.body.classList.add('home-open');el('home-screen').hidden=false;
       }
     }
-    return await refreshAll();}else lockScreen();}catch(error){el("startup-message").textContent=error.message;el("startup-retry").hidden=false;return false;}finally{starting=false;}}
-el("startup-retry").addEventListener("click",initialize);
+    const video=params.get('media');
+    if(video&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(video)){
+      params.delete('media');
+      try{history.replaceState(history.state,'',location.pathname+(params.toString()?'?'+params:''));}catch(_){}
+      viewer.openVideo(video);
+    }
+    if(initialSelectionPending&&requested&&/^[A-Za-z0-9_-]{1,100}$/.test(requested)){
+      initialSelectionPending=false;
+      document.body.classList.remove('booting');document.body.classList.add('ready');
+      void selectChat(requested,false);
+    }
+    return await refreshAll(false,true);
+  }catch(error){if(epoch===workspaceEpoch)showStartupError(error.message);return false;}
+  finally{if(epoch===workspaceEpoch)starting=false;}
+}
+el('startup-retry').addEventListener('click',initialize);
 initialize();

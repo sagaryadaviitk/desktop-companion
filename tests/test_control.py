@@ -93,6 +93,19 @@ class NativeControlTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_history_detail_does_not_copy_paths_or_session_fields(self):
+        server={'csrf':'private','inbox_reads':{'count':3,'max_ms':423,'last_ms':13,'failed':1,'extra':'unrelated'}}
+        with patch('control.shutil.disk_usage') as usage:
+            usage.return_value.free=9*2**30
+            detail=control.history_detail(True,server,self.root)
+            for part in ['9.0 GiB free','13 ms','423 ms','1 of 3 failed']:
+                self.assertIn(part,detail)
+            for part in ['private','unrelated',str(self.root)]:
+                self.assertNotIn(part,detail)
+            self.assertNotIn('13 ms',control.history_detail(False,server,self.root))
+            usage.side_effect=OSError('no disk')
+            self.assertNotIn('GiB',control.history_detail(True,None,self.root))
+
     def test_status_is_available_when_the_server_is_down(self):
         failure=subprocess.CompletedProcess([],1,'','')
         with patch('control.service.launchctl',return_value=failure),patch('control.local_json',return_value=None),patch('control.subprocess.run',return_value=failure),patch('control.public_status') as public:
