@@ -106,13 +106,13 @@ test('short, horizontal and cancelled Home Screen header pulls never reload',asy
  for(const mode of ['short','horizontal','cancel']){const f=fixture();await headerPull(f,mode);assert.equal(f.reloads(),0,mode);}
 });
 test('header full reload shares the real draft and in-flight guards and never falls back to soft refresh',async()=>{
- for(const [busy,draft,confirmed,navigation] of [[true,false,true,0],[false,true,false,0],[false,true,true,1],[false,false,false,1]]){
+ for(const [busy,draft,restorable,navigation] of [[true,false,true,0],[false,true,false,0],[false,true,true,1],[false,false,false,1]]){
   let soft=0,reloaded=0,warnings=0;const f=fixture(async()=>{soft++;return true;});
   f.nodes['update-banner']={hidden:true};f.nodes['update-reload']={addEventListener(){}};
   vm.runInNewContext(fs.readFileSync(__dirname+'/../web/updates.js','utf8'),f.context);
-  const updates=f.context.window.CompanionUpdates.install({loadedBuild:'a'.repeat(16),hasDraft:()=>draft,isBusy:()=>busy,isInteracting:()=>false,onBusy:()=>warnings++,reload:()=>reloaded++,confirmReload:()=>confirmed});
+  const updates=f.context.window.CompanionUpdates.install({loadedBuild:'a'.repeat(16),hasDraft:()=>draft,isBusy:()=>busy,isInteracting:()=>false,onBusy:()=>warnings++,reload:()=>reloaded++,canRestore:()=>!draft||restorable});
   f.useReload(updates.reload);await headerPull(f);
-  assert.equal(f.reloads(),1);assert.equal(reloaded,navigation);assert.equal(soft,0);assert.equal(warnings,busy?1:0);
+  assert.equal(f.reloads(),1);assert.equal(reloaded,navigation);assert.equal(soft,0);assert.equal(warnings,navigation?0:1);
   assert.equal(f.nodes['pull-refresh'].hidden,navigation===0);
  }
 });
