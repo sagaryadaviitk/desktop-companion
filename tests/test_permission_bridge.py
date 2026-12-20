@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,10 +61,10 @@ class HookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             h=make_history(Path(d))
             self.assertFalse(h.permission_current(CHAT,'turn-1'))
-            with sqlite3.connect(h.history) as c:c.execute("UPDATE thread_turns SET status='inProgress'")
+            with closing(sqlite3.connect(h.history)) as c, c:c.execute("UPDATE thread_turns SET status='inProgress'")
             self.assertTrue(h.permission_current(CHAT,'turn-1'))
             self.assertFalse(h.permission_current(CHAT,'turn-2'))
-            with sqlite3.connect(h.state) as c:c.execute("UPDATE threads SET archived=1")
+            with closing(sqlite3.connect(h.state)) as c, c:c.execute("UPDATE threads SET archived=1")
             self.assertFalse(h.permission_current(CHAT,'turn-1'))
 
 
@@ -79,7 +80,7 @@ class PairedPermissions(unittest.TestCase):
         listener=listen(path,bridge)
         self.addCleanup(listener.server_close)
         self.addCleanup(listener.shutdown)
-        with sqlite3.connect(self.history.history) as db:db.execute("UPDATE thread_turns SET status='inProgress'")
+        with closing(sqlite3.connect(self.history.history)) as db, db:db.execute("UPDATE thread_turns SET status='inProgress'")
         cookie,_=self.pair()
         csrf=json.loads(self.request('/api/auth/status',cookie=cookie)[2])['csrf']
         with patch.object(self.remote,'permissions',bridge),patch.object(self.remote.bridge,'availability',return_value={'available':True}),patch.object(self.remote.bridge,'send') as send:

@@ -25,9 +25,10 @@ window.CompanionStatus={
 // The connection path matches the native overview; support nodes show dependencies.
 window.CompanionSystemMap={install(){
  const el=id=>document.getElementById(id),root=el('system-map'),ns='http://www.w3.org/2000/svg';
- const states={ready:'Ready',warning:'Attention',stopped:'Stopped',disabled:'Off',unknown:'Unavailable'};
+ const states={ready:'Ready',warning:'Attention',stopped:'Stopped',disabled:'Off',unknown:'Unavailable',opening:'Loading',idle:'Unconfirmed'};
  const definitions=new Map([
   ['phone',['Phone access','blue','M8 2h8a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z M11 18h2']],
+  ['inbox',['Paired inbox','blue','M3 13l3-9h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z M3 13h5l2 3h4l2-3h5']],
   ['cloudflare',['Cloudflare','orange','M6 18h12a4 4 0 0 0 0-8 6 6 0 0 0-11-2 5 5 0 0 0-1 10Z']],
   ['tunnel',['Tunnel','teal','M8 7h-2a5 5 0 0 0 0 10h2 M16 7h2a5 5 0 0 1 0 10h-2 M8 12h8']],
   ['desktop',['ChatGPT','purple','M4 4h16v12H9l-5 4V4Z M8 8h8 M8 12h5']],
@@ -41,7 +42,7 @@ window.CompanionSystemMap={install(){
   ['access',['Access','teal','M14 7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z M12 11l9 9 M17 16l3-3 M7 6h.01']],
   ['queue',['Delivery','pink','M3 5h12 M3 10h9 M3 15h6 M14 11l6 5-6 5 M10 16h10']]
  ]);
- const path=['phone','cloudflare','tunnel','desktop','server','gateway'],support=['network','background','awake','lid','history','access','queue'];
+ const path=['phone','cloudflare','tunnel','desktop','server','gateway'],support=['inbox','network','background','awake','lid','history','access','queue'];
  const links=[['phone','cloudflare','M45 39H150','M95 36l4 3-4 3'],['cloudflare','tunnel','M150 39H255','M200 36l4 3-4 3'],['tunnel','gateway','M255 39V145','M252 89l3 4 3-4'],['gateway','server','M255 145H150','M205 142l-4 3 4 3'],['server','desktop','M150 145H45','M100 142l-4 3 4 3']];
  let signature='',selected=null,items=new Map(),buttons=new Map();
  function icon(definition){const svg=document.createElementNS(ns,'svg');for(const [key,value]of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.7','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(key,value);const shape=document.createElementNS(ns,'path');shape.setAttribute('d',definition[2]);svg.append(shape);return svg;}
@@ -60,8 +61,10 @@ window.CompanionSystemMap={install(){
   const incoming=new Map((Array.isArray(components)?components:[]).filter(item=>item&&typeof item.id==='string').slice(0,24).map(item=>[item.id,item]));
   const order=[...definitions.keys(),...[...incoming.keys()].filter(id=>!definitions.has(id))];
   items=new Map(order.map(id=>{const raw=incoming.get(id),definition=definitions.get(id);return[id,{id,title:String(raw?.title||definition?.[0]||'Component').slice(0,120),detail:String(raw?.detail||'No current check reported.').slice(0,1200),state:raw&&Object.hasOwn(states,raw.state)?raw.state:'unknown'}];}));
-  const values=[...items.values()],ready=values.filter(item=>item.state==='ready').length,disabled=values.filter(item=>item.state==='disabled').length,counts={ready,disabled,total:items.size,attention:items.size-ready-disabled};
-  root.hidden=false;root.dataset.stale='false';root.dataset.mapState=counts.attention?'warning':'ready';
+  const values=[...items.values()],ready=values.filter(item=>item.state==='ready').length,disabled=values.filter(item=>item.state==='disabled').length;
+  const waiting=values.filter(item=>['idle','opening'].includes(item.state)).length;
+  const counts={ready,disabled,waiting,total:items.size,attention:items.size-ready-disabled-waiting};
+  root.hidden=false;root.dataset.stale='false';root.dataset.mapState=counts.attention?'warning':waiting?'unknown':'ready';
   el('system-map-count').textContent=ready+' / '+items.size+' ready';el('system-map-progress').max=items.size;el('system-map-progress').value=ready;el('system-map-progress').setAttribute('aria-label',ready+' of '+items.size+' components ready');
   const next=JSON.stringify([...items.values()]);if(next===signature)return counts;signature=next;const focused=document.activeElement?.dataset?.mapComponent;buttons=new Map();
   el('system-map-path').replaceChildren(...path.map(node));el('system-map-support').replaceChildren(...[...support,...order.filter(id=>!definitions.has(id))].map(node));
@@ -75,10 +78,12 @@ window.CompanionSystemMap={install(){
 // Fetch the more expensive component checks only while this dialog is in use.
 window.CompanionHealth={install({api,getVersion}){
  const el=id=>document.getElementById(id),dialog=el('system-dialog'),map=window.CompanionSystemMap.install();let busy=false,epoch=0,last=null;
- const states={ready:'Ready',warning:'Needs attention',stopped:'Stopped',disabled:'Not configured'};
+ const states={ready:'Ready',warning:'Needs attention',stopped:'Stopped',disabled:'Not configured',opening:'Loading',idle:'Unconfirmed'};
  function render(data){
-  const counts=map.render(data.components),summary=el('system-summary');summary.dataset.state=counts.attention?'warning':'ready';
-  el('system-summary-title').textContent=counts.attention?counts.attention+' component'+(counts.attention===1?' needs':'s need')+' attention':counts.disabled?'Configured components are ready':'All components are ready';el('system-summary-detail').textContent=counts.attention?'Local services and phone access are checked separately. Recovery controls are in the Mac app.':data.summary?.detail||'Check the desktop control app for recovery.';
+  const counts=map.render(data.components),summary=el('system-summary');
+  summary.dataset.state=counts.attention?'warning':counts.waiting?'unknown':'ready';
+  el('system-summary-title').textContent=counts.attention?counts.attention+' component'+(counts.attention===1?' needs':'s need')+' attention':counts.waiting?data.summary?.title||'Waiting for the paired inbox':counts.disabled?'Configured components are ready':'All components are ready';
+  el('system-summary-detail').textContent=counts.attention&&data.summary?.state!=='warning'?'Check the desktop control app for recovery.':data.summary?.detail||'Check the desktop control app for recovery.';
   const checked=Number.isFinite(data.checked_at)?new Date(data.checked_at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'}):null;
   el('system-checked').textContent=checked?'Checked '+checked:'Check time unavailable';
   const list=el('system-components');list.dataset.stale='false';list.replaceChildren();

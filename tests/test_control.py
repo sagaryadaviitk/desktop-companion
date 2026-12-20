@@ -158,6 +158,43 @@ class NativeControlTests(unittest.TestCase):
                 self.assertEqual(components['lid']['state'],lid_state)
                 self.assertIs(result['power']['idle_guard_active'],guard)
 
+    def test_running_process_and_queue_support_do_not_imply_live_controls(self):
+        for transport,expected in [(None,'unknown'),('unavailable','warning'),('native','ready'),('shared','ready')]:
+            with self.subTest(transport=transport):
+                item=control.desktop_component(True,{'desktop_listener':transport})
+                self.assertEqual(item['state'],expected)
+        self.assertEqual(control.desktop_component(False,{'desktop_listener':'native'})['state'],'stopped')
+
+    def test_public_connectivity_is_separate_from_paired_inbox_health(self):
+        for sample,expected in [(None,'unknown'),('idle','idle'),('opening','opening'),
+                                ('stalled','warning'),('failed','warning'),('outdated','warning'),('ready','ready')]:
+            with self.subTest(sample=sample):
+                item=control.inbox_component({'phone_inbox':sample}, True)
+                self.assertEqual(item['state'],expected)
+                self.assertNotEqual(item['action'],'restart_tunnel')
+        self.assertNotEqual(control.inbox_component({'phone_inbox':'ready'},False)['state'],'ready')
+
+    def test_green_infrastructure_needs_a_recent_paired_render_and_a_live_transport(self):
+        server={'mode':'local_preview','phone_setup_available':True,'control':{'available':True},'desktop_listener':'native'}
+        power={'source':'adapter','battery_percent':100,'closed_lid_enabled':True,'low_battery_cutoff_percent':20}
+        tunnel={'state':'ready','detail':'Connected','phase':'running','public_ready':True,'stale':False,'public_http_status':401}
+        running=subprocess.CompletedProcess([],0,'state = running\npid = 42\n','')
+        with (patch('control.service.launchctl',return_value=running),patch('control.service.desktop_app_running',return_value=True),
+              patch('control.local_json',side_effect=lambda path: server if path=='/api/ready' else {'gateway_port':1}),
+              patch('control.tunnel_snapshot',return_value=tunnel),patch('control.gateway_health',return_value=True),
+              patch('control.history_readable',return_value=True),patch('control.read_power_state',return_value=power),
+              patch('control.service.network_state',return_value=(True,)),patch('control.read_guard',return_value={'running':True,'battery_covered':True})):
+            for phase,expected in [('idle','idle'),('opening','opening'),('failed','warning'),('stalled','warning'),
+                                   ('outdated','warning'),('ready','ready')]:
+                with self.subTest(phase=phase):
+                    server['phone_inbox']=phase
+                    value=control.read_snapshot(self.root)
+                    self.assertEqual(value['summary']['state'],expected)
+                    self.assertTrue(value['can_pair'])
+                    self.assertEqual(len(value['components']),14)
+            server.pop('desktop_listener')
+            self.assertEqual(control.read_snapshot(self.root)['summary']['state'],'warning')
+
     def test_snapshot_omits_session_tokens_and_local_csrf(self):
         store=AccessStore(self.root/'.state'/'access.sqlite')
         token,session=store.exchange(store.create_pairing()['code'],'Fixture phone')
@@ -168,6 +205,7 @@ class NativeControlTests(unittest.TestCase):
             value=control.read_snapshot(self.root)
         output=json.dumps(value)
         self.assertTrue(value['can_pair'])
+        self.assertEqual(next(item['state'] for item in value['components'] if item['id']=='inbox'),'unknown')
         for secret in [token,session['csrf'],'private-local-csrf','token_hash']:
             self.assertNotIn(secret,output)
 

@@ -67,7 +67,13 @@ Select `COMPANION_PYTHON` in this terminal using [SETUP prerequisites](SETUP.md#
 9. **Verify unattended use separately:** test mobile-data access with the lid open, then explicitly configured power/Locked Use, a fresh locked native-app turn, and physical lid-close continuity. Check actual setting readback and final outcome. LaunchAgents cannot run before login/FileVault unlock; power, network and authorization can interrupt access. Record failures and untested scope, remove disposable artifacts, and revoke test sessions. Verify each additional Mac independently.
 
 
+### Loading and recovery
+
+With a paired browser, verify that **Paired inbox** stays unconfirmed until a live list renders. Check a normal open, an old Home Screen page, a missing script, a slow or failed list, a background tab, an expired session and a reconnect. Use isolated fixtures for outages. Verify that only one automatic recovery occurs, the original chat link survives and a failed refresh offers a manual retry. A cached preview or anonymous HTTPS check alone must leave the inbox unconfirmed. Confirm the Mac and phone report the same result. Test a short window with the keyboard, queued messages, an approval and a question present together.
+
 ### Mobile questions and model settings
+
+Keep the question form open on the phone. On the Mac answer one item, continue with a normal chat reply and dismiss the earlier questions. Confirm that only the answered item goes away first, the remaining draft is preserved until the reply and the old form stays closed after a refresh. Verify that a newer question, another chat and an unrelated approval still work. A desktop-only skip that produces no history or live state change cannot be confirmed remotely.
 
 Check the optional reader status with `doctor` on the destination Mac. After [enabling mobile answers](SETUP.md#mobile-question-replies), start a new disposable local main chat. Ask two ordinary questions in the same turn. Try both a suggested choice and a typed response. Verify each unique answer once at its destination without using desktop Steer. Test with a connected owner and separately with the asking agent running `python3 manage.py wait-for-replies`. With both absent, verify the answer remains editable and never enters the queue. Reconnect and retry. Verify a partial receipt after one reply and a complete receipt after both. Reload the phone and verify the cards stay closed and the chat leaves **To reply**. Check that closed questions cannot accept answers and that live approval prompts remain separate.
 

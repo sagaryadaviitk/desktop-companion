@@ -43,7 +43,7 @@ let resultTimer=null;
 let desktopOpenRequest=null;
 let newChatFlow=null,healthFlow=null,queueUI=null,connectingChat=false,followDesktopSelection=false,renamingChat=false;
 function showCommandResult(message,temporary=false){clearTimeout(resultTimer);el("command-result").textContent=message;if(temporary)resultTimer=setTimeout(()=>{if(el("command-result").textContent===message)el("command-result").textContent="";},7000);}
-const phoneLayout=window.matchMedia("(max-width:760px), (max-width:1000px) and (max-height:500px) and (pointer:coarse)");
+const phoneLayout=window.matchMedia("(max-width:760px), (max-height:600px)");
 const mobile=()=>phoneLayout.matches;
 phoneLayout.addEventListener('change',()=>{if(document.body.classList.contains('ready'))renderChats();});
 if(new URLSearchParams(location.search).get("embedded")==="1")document.body.classList.add("embedded");
@@ -236,24 +236,29 @@ async function markViewed(){
 }
 
 function mainChats(){return chats.filter(chat=>!chat.archived&&!chat.subagent);}
-function updateOtherRequests(){
+function waitingForReply(main=mainChats()){
+  const waiting=new Set(main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).map(chat=>chat.id));
+  // A live approval can belong to a chat outside the first page. Once the
+  // complete list arrives, only count rows the To reply filter can display.
+  if(connected&&catalogMore)for(const [id,state] of Object.entries(currentStatus?.execution||{})){
+    if(state?.approval_count&&!chats.some(chat=>chat.id===id))waiting.add(id);
+  }
+  return waiting;
+}
+function updateOtherRequests(waiting=waitingForReply()){
   const button=el('other-requests');
   const home=document.body.classList.contains('home-open');
-  const pending=Object.entries(currentStatus?.execution||{}).filter(([id,live])=>
-    live?.approval_count>0&&(home||id!==selected));
-  button.hidden=!connected||!pending.length||home;
-  if(!button.hidden)button.textContent=pending.length===1?'Another chat needs attention ›':pending.length+' other chats need attention ›';
+  const other=waiting.size-Number(waiting.has(selected));
+  button.hidden=!connected||!other||home;
+  if(!button.hidden)button.textContent=other===1?'Another chat needs attention ›':other+' other chats need attention ›';
 }
 el('other-requests').addEventListener('click',()=>{
   chooseInbox('reply');
 });
 function renderHome(visible=visibleChats()){
-  updateOtherRequests();
   const main=mainChats(),unread=main.filter(chat=>chat.unread);
-  const waiting=new Set(main.filter(chat=>questionCount(chat)>0||approvalCount(chat)>0).map(chat=>chat.id));
-  if(connected)for(const [id,state] of Object.entries(currentStatus?.execution||{})){
-    if(state?.approval_count)waiting.add(id);
-  }
+  const waiting=waitingForReply(main);
+  updateOtherRequests(waiting);
   const replies=waiting.size;
   for(const [view,count] of [['unread',unread.length],['reply',replies]]){
     const badge=el(view+'-count');
@@ -643,7 +648,9 @@ approvalUI=CompanionApprovals.create({heading:el('approvals-heading'),dialog:el(
   submit:payload=>api('/api/approvals/respond',{method:'POST',headers:{'Content-Type':'application/json','X-Companion-CSRF':csrf},body:JSON.stringify(payload)}),
   changed:result=>{if(result)showCommandResult(result.message,true);refreshChat(true);workspacePoll.wake();}});
 function questionCount(chat){
+  if(chat.archived)return 0;
   const live = connected ? currentStatus?.execution?.[chat.id] : null;
+  if(live?.turn_id&&chat.last_recorded_turn?.turn_id&&live.turn_id!==chat.last_recorded_turn.turn_id)return 0;
   if(Array.isArray(chat.unanswered_question_ids) && Array.isArray(live?.async_question_ids)){
     const pending = new Set(live.async_question_ids);
     return chat.unanswered_question_ids.filter(id => pending.has(id)).length;
@@ -652,7 +659,7 @@ function questionCount(chat){
     ? Math.min(live.question_count, chat.question_count ?? live.question_count)
     : chat.question_count || 0;
 }
-function approvalCount(chat){return connected?currentStatus?.execution?.[chat.id]?.approval_count||0:0;}
+function approvalCount(chat){return connected&&!chat.archived?currentStatus?.execution?.[chat.id]?.approval_count||0:0;}
 function renderApprovals(){
   const live=selectedData?.control?.live,requests=live?.execution?.approvals||[];
   const ready=live?.connected||requests.every(item=>item.kind==='notice')||live?.permission_channel&&requests.every(item=>item.source==='permission_hook');
@@ -684,9 +691,20 @@ async function renderPhotoStorage(){
 }
 el('photo-storage-open').addEventListener('click',()=>{el('account-dialog').close();el('photo-storage-dialog').showModal();renderPhotoStorage();});
 el('photo-storage-close').addEventListener('click',()=>el('photo-storage-dialog').close());
+function displayQuestions(data){
+  if(!data||data.archived)return [];
+  const questions=data.questions||[],observed=connected&&currentStatus?.execution?.[data.id];
+  // A delayed chat response may predate a more recent owner observation.
+  // Restrict what is shown without changing the saved list or its drafts.
+  if(!observed?.checked_at||observed.checked_at<=(data.control?.live?.execution?.checked_at||data.snapshot_at||0))return questions;
+  if(observed.turn_id&&data.last_recorded_turn?.turn_id&&observed.turn_id!==data.last_recorded_turn.turn_id)return [];
+  if(!Array.isArray(observed.async_question_ids))return questions;
+  const pending=new Set(observed.async_question_ids);
+  return questions.filter(q=>pending.has(q.id));
+}
 function renderQuestions(){
   renderApprovals();
-  const questions=selectedData?.questions||[],banner=el('questions-banner');
+  const questions=displayQuestions(selectedData),banner=el('questions-banner');
   const listed=questions.every(q=>q.delivery==='queued'&&selectedData.pending_instructions?.some(row=>row.id===q.queued_message?.id));
   banner.hidden=!selected||!questions.length||listed||document.body.classList.contains('home-open');
   const unanswered=questions.filter(q=>q.delivery==='unanswered').length,queued=questions.filter(q=>q.delivery==='queued').length;
@@ -802,7 +820,7 @@ function visibleChats(){
   const query = el("search").value.trim().toLowerCase();
   const project=el("project-filter").value,filter=el("chat-filter").value;
   return chats.filter(chat=> (inboxView!=='unread'||chat.unread)&&(inboxView!=='reply'||questionCount(chat)>0||approvalCount(chat)>0)&&(!project||(chat.project_keys||[chat.project_key]).includes(project))&&(!query||`${chat.title} ${chat.workspace} ${projectLabel(chat).name} ${chat.preview||''} ${chat.id}`.toLowerCase().includes(query))&&
-    (filter==="all"||filter==="active"&&!chat.archived&&!chat.subagent||filter==="archived"&&chat.archived||filter==="pinned"&&chat.pinned||filter==="subagents"&&chat.subagent||filter==="working"&&!chat.archived&&workingChat(chat)));
+    (filter==="all"||filter==="active"&&!chat.archived&&!chat.subagent||filter==="archived"&&chat.archived||filter==="pinned"&&chat.pinned||filter==="subagents"&&chat.subagent||filter==="working"&&!chat.archived&&!chat.subagent&&workingChat(chat)));
 }
 
 function renderProjects(){
@@ -989,7 +1007,15 @@ async function selectChat(id,navigate=true) {
     }catch(_){/* Browser history may be rate limited. Keep local navigation usable. */}
   }
   document.body.classList.remove('home-open');el('home-screen').hidden=true;
-  if(id===selected&&selectedData){updateOtherRequests();document.activeElement?.blur();document.body.classList.add("chat-open");if(reopening){setView("conversation");syncChatSelection();conversationNeedsScroll=true;conversationScroll.open();jumpLatest();}renderQuestions();updateComposer();return refreshChat();}
+  if(id===selected&&selectedData){
+    updateOtherRequests();document.activeElement?.blur();document.body.classList.add("chat-open");
+    if(reopening){
+      // Keep the transcript and draft but do not re-open saved actions until
+      // the Mac revalidates this chat, including an unchanged response.
+      setView("conversation");syncChatSelection();conversationNeedsScroll=true;conversationScroll.open();jumpLatest();
+    }else renderQuestions();
+    updateComposer();return refreshChat(true);
+  }
   document.activeElement?.blur();cancelConversationReads();selectionVersion++;connectingChat=false;
   earlierResponses.clear();renderResponses([]);
   if(chatWarning){chatWarning=null;showNotice('');}
@@ -1297,10 +1323,12 @@ async function refreshChat(fresh=false,watch=false){
 }
 function renderChatActivity(data){
   const live=data.control.live,execution=live?.execution;
-  const state=CompanionConversation.status(data.last_recorded_turn,execution,connected);
+  const snapshot=currentStatus?.execution?.[data.id];
+  const latest=(snapshot?.checked_at||0)>(execution?.checked_at||0)?snapshot:execution;
+  const state=CompanionConversation.status(data.last_recorded_turn,latest,connected);
   const status=CompanionConversation.chatStatus(state,{
     recorded:data.last_recorded_turn?.status,requests:execution?.approval_count,details:execution?.approvals,
-    questions:data.questions?.filter(q=>q.delivery==='unanswered').length,
+    questions:displayQuestions(data).filter(q=>q.delivery==='unanswered').length,
     waiting:data.waitingForPickup.length,queued:data.activityView.queued
   });
   const sync=live?.connected?'Synced with Mac':'Viewing Mac history';
@@ -1324,7 +1352,7 @@ async function readCurrentChat(marker='') {
     }
     deliveryReceipts.observed(id,request,data.unchanged?selectedData:data);
     if(data.unchanged&&selectedData){
-      renderApprovals();
+      renderQuestions();
       // The transcript ETag omits the live check time. Work may have gone stale or just been confirmed.
       const execution=selectedData.control?.live?.execution;
       if(execution){
@@ -1339,7 +1367,7 @@ async function readCurrentChat(marker='') {
     data.responses=mergeResponses(data.responses);conversationRevision=data.view_revision||'';selectedData=data;
     chatWarning=null;
     if(connected)showNotice('');
-    if(data.control.live?.execution&&currentStatus){currentStatus.execution=currentStatus.execution||{};currentStatus.execution[id]=data.control.live.execution;}
+    reconcileChatSummary(data);
     renderQuestions();
     renderPanels(data);
     el("title").textContent=data.title; el("workspace").textContent=projectLabel(data).name||data.workspace||'Personal';
@@ -1370,6 +1398,24 @@ async function readCurrentChat(marker='') {
   }catch(error){if(id===selected&&version===selectionVersion&&request===chatRequestVersion){
     markChatStale(id,error.message);
   }return false;}
+}
+
+function reconcileChatSummary(data){
+  const id=data.id,live=data.control?.live?.execution,snapshot=currentStatus?.execution?.[id];
+  if(currentStatus&&live&&(live.checked_at||0)>=(snapshot?.checked_at||0)){
+    currentStatus.execution=currentStatus.execution||{};
+    currentStatus.execution[id]=live;
+  }
+  // A selected conversation polls faster than the workspace. Refresh the
+  // actual list on a material change, leaving its revision and ordering intact.
+  const row=chats.find(chat=>chat.id===id);
+  if(!row||row.previewOnly)return;
+  const pending=data.questions.filter(q=>q.delivery==='unanswered').length;
+  if(row.title!==data.title||row.archived!==data.archived||
+     row.last_recorded_turn?.turn_id!==data.last_recorded_turn?.turn_id||
+     row.last_recorded_turn?.status!==data.last_recorded_turn?.status||
+     Boolean(row.has_queued_messages)!==Boolean(data.pending_instructions?.length)||
+     questionCount(row)!==pending)workspacePoll.wake();
 }
 
 function markChatStale(id,message){
@@ -1439,13 +1485,15 @@ async function refreshWorkspace(skipChat=false,force=false){
     if(initialSelectionPending){
       initialSelectionPending=false;
       document.body.classList.add('home-open');el('home-screen').hidden=false;
-    }else if(!skipChat&&await refreshChat()===false)return false;
+    }else if(!skipChat&&await refreshChat(force)===false)return false;
     if(!current())return false;
     updateComposer();
+    globalThis.CompanionStartup?.rendered(api);
     return true;
   }catch(error){
     if(!current())return false;
     catalogError='The chat list could not refresh. '+error.message;
+    globalThis.CompanionStartup?.rendered(api,false);
     if(statusError&&!selectedData?.control?.available){
       connected=false;showHistoryConnection(false);updateComposer();
     }
@@ -1476,7 +1524,9 @@ async function readStatus(){
     }
     const updateRender=selectedData?.activityView&&(currentStatus?.renders?.[selectedData.id]||status.renders?.[selectedData.id]);
     csrf=status.csrf;currentStatus=status;connected=true;
-    if(updateRender&&!chatWarning)renderChatActivity(selectedData);
+    const newer=selectedData?.activityView&&snapshot?.checked_at>(live?.checked_at||selectedData.snapshot_at||0);
+    if((updateRender||newer)&&!chatWarning)renderChatActivity(selectedData);
+    if(newer&&!chatWarning&&selectedData.questions?.length)renderQuestions();
     for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts,recentChats])store.bind(status.draft_scope);
     if(updater?.check(status.build))return;
     statusError='';lastStatusCheck=Date.now();
@@ -1747,11 +1797,9 @@ el("project-filter").addEventListener("change",applyFilter);el("chat-filter").ad
 el("projects-toggle").addEventListener("click",()=>{el("projects").hidden=!el("projects").hidden;void changeCatalog(needsFullCatalog()?null:recentLimit);el("projects-toggle").setAttribute("aria-pressed",String(!el("projects").hidden));});
 const views=["conversation","changes","details"];
 for(const name of views){const tab=el("tab-"+name);tab.addEventListener("click",()=>setView(name));tab.addEventListener("keydown",event=>{const visible=views.filter(view=>!el('tab-'+view).hidden),index=visible.indexOf(name);let next;if(event.key==="ArrowRight")next=(index+1)%visible.length;else if(event.key==="ArrowLeft")next=(index+visible.length-1)%visible.length;else if(event.key==="Home")next=0;else if(event.key==="End")next=visible.length-1;else return;event.preventDefault();setView(visible[next]);el("tab-"+visible[next]).focus();});}
-el("refresh").addEventListener("click",refreshAll);
-el("notice-retry").addEventListener("click",refreshAll);
-el("sidebar-retry").addEventListener("click",refreshAll);
+for(const id of ['refresh','notice-retry','sidebar-retry'])el(id).addEventListener('click',()=>refreshAll(true));
 if(window.CompanionRefresh)CompanionRefresh.install({refresh:()=>refreshAll(true),reload:()=>updater?.reload(),isMobile:mobile});
-else el('manual-refresh').addEventListener('click',refreshAll);
+else el('manual-refresh').addEventListener('click',()=>refreshAll(true));
 for(const dialog of document.querySelectorAll('dialog'))dialog.addEventListener('close',scheduleMarkViewed);
 function showList(){
   cancelConversationReads();
@@ -1759,6 +1807,7 @@ function showList(){
     if(el(id).open)el(id).close();
   }
   el('approvals-banner').hidden=true;
+  el('questions-banner').hidden=true;
   document.activeElement?.blur();
   document.body.classList.remove('chat-open');
   document.body.classList.add('home-open');
@@ -2047,13 +2096,17 @@ const conversationPoll=CompanionConversation.poll({
 async function initialize(){
   if(starting)return;
   const epoch=workspaceEpoch;
-  starting=true;el('startup-retry').hidden=true;
-  el('startup-message').textContent='Loading your conversations…';
+  if(window.CompanionStartup?.check())return false;
+  starting=true;
+  el('startup-message').textContent='Checking your connection…';
   try{
     const auth=await api('/api/auth/status',inboxPreview.available()?{}:{headers:{'X-Companion-Inbox':'preview'}});
     if(epoch!==workspaceEpoch)return;
+    if(window.CompanionStartup?.check(auth.build))return false;
+    window.CompanionStartup?.complete(auth.inbox_page);
     if(!auth.authenticated){lockScreen();return false;}
     if(!auth.csrf||!auth.draft_scope)throw new Error('Session details are missing. Try again.');
+    el('startup-message').textContent='Loading your conversations…';
     csrf=auth.csrf;connected=true;
     for(const store of [drafts,photoDrafts,commandAttempts,newChatDrafts,modelAttempts,questionDrafts,recentChats])store.bind(auth.draft_scope);
     // Only restore after the current pairing is verified. Always fetch the
@@ -2086,4 +2139,4 @@ async function initialize(){
   finally{if(epoch===workspaceEpoch)starting=false;}
 }
 el('startup-retry').addEventListener('click',initialize);
-initialize();
+if(window.CompanionStartup?.started()!==false)initialize();

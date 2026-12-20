@@ -412,6 +412,8 @@ func stateLabel(_ state: String) -> String {
     case "ready": return "Ready"
     case "warning": return "Attention"
     case "stopped": return "Offline"
+    case "opening": return "Loading"
+    case "idle": return "Unconfirmed"
     case "pending": return "Unused"
     default: return state.capitalized
     }
@@ -443,11 +445,13 @@ struct ControlView: View {
     private var powerSettingsApplied: Bool {
         !model.statusStale && model.snapshot?.power?.matches(selectedPowerSettings) == true
     }
-    private var attentionCount: Int { model.components.filter { $0.state == "warning" || $0.state == "stopped" }.count }
+    private var attentionCount: Int { model.components.filter { ["warning", "stopped", "unknown"].contains($0.state) }.count }
+    private var unconfirmed: Bool { model.components.contains { ["opening", "idle"].contains($0.state) } }
     private var overviewTitle: String {
         guard model.snapshot != nil else { return "Checking your system" }
         if model.statusStale { return "Current status unavailable" }
         if attentionCount > 0 { return "\(attentionCount) component\(attentionCount == 1 ? "" : "s") need\(attentionCount == 1 ? "s" : "") attention" }
+        if unconfirmed { return model.snapshot?.summary?.title ?? "Waiting for confirmation" }
         return model.components.allSatisfy { $0.state == "ready" } ? "All components are ready" : "Your available services are ready"
     }
     private var page: String { model.page }
@@ -553,7 +557,8 @@ struct ControlView: View {
     private var overview: some View {
         VStack(alignment: .leading, spacing: 22) {
             HStack(spacing: 17) {
-                Image(systemName: model.statusStale ? "questionmark.circle" : model.snapshot?.running != true ? "power" : attentionCount == 0 ? "checkmark.shield" : "exclamationmark.triangle").font(.system(size: 30)).foregroundStyle(model.statusStale ? Color.secondary : attentionCount > 0 ? CompanionTheme.warning : green)
+                Image(systemName: model.statusStale ? "questionmark.circle" : model.snapshot?.running != true ? "power" : attentionCount > 0 ? "exclamationmark.triangle" : unconfirmed ? "clock" : "checkmark.shield")
+                    .font(.system(size: 30)).foregroundStyle(attentionCount > 0 ? CompanionTheme.warning : unconfirmed || model.statusStale ? Color.secondary : green)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(model.statusStale ? overviewTitle : model.snapshot?.running == true ? overviewTitle : "Start your background system").font(.system(size: 17, weight: .semibold))
                     Text(model.statusStale ? "Live checks are unavailable. Historical values are retained; no component is reported ready until checks recover." : model.snapshot?.summary?.detail ?? "Automatic recovery stays on after you close this window.").font(.system(size: 12)).foregroundStyle(.secondary)

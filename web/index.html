@@ -8,7 +8,8 @@
   <meta name="color-scheme" content="light dark">
   <meta name="apple-mobile-web-app-title" content="Companion">
   <title>Desktop Companion</title>
-  <script src="/appearance.js?v=__BUILD__"></script>
+  <script src="/startup.js?v=__BUILD__" defer></script>
+  <script src="/appearance.js?v=__BUILD__" defer></script>
   <link rel="stylesheet" href="/style.css?v=__BUILD__">
   <link rel="stylesheet" href="/theme.css?v=__BUILD__">
   <script src="/shell.js?v=__BUILD__" defer></script>
@@ -100,12 +101,14 @@
       </div>
       <div id="notice" class="notice" role="status" hidden><span id="notice-text"></span><button id="notice-retry" class="quiet-button">Retry</button></div>
       <div class="conversation-tabs" role="tablist" aria-label="Conversation views"><button id="tab-conversation" role="tab" aria-selected="true" aria-controls="reading-area">Conversation</button><button id="tab-changes" hidden role="tab" aria-selected="false" aria-controls="changes-panel" tabindex="-1">Changes</button><button id="tab-details" role="tab" aria-selected="false" aria-controls="details-panel" tabindex="-1">Details</button></div>
-      <div id="reading-area" class="reading-area" role="tabpanel" aria-labelledby="tab-conversation"><span id="files-home" hidden></span><div id="response-assets" aria-label="Chat files and links" hidden></div><div id="messages" class="messages" tabindex="0" aria-label="Conversation messages"></div><button id="jump-latest" type="button" class="jump-latest" aria-label="Latest messages" aria-controls="messages" hidden><span>Latest messages</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></button></div>
-      <section id="changes-panel" class="workspace-panel" role="tabpanel" aria-labelledby="tab-changes" tabindex="0" hidden></section>
-      <section id="details-panel" class="workspace-panel" role="tabpanel" aria-labelledby="tab-details" tabindex="0" hidden></section>
-      <div id="pending" class="pending" aria-live="polite"></div>
-      <button id="approvals-banner" class="questions-banner approvals-banner" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#status-approval"/></svg><span id="approvals-summary"></span><strong>Review ›</strong></button>
-      <button id="questions-banner" class="questions-banner" hidden><span id="questions-summary"></span><strong id="questions-action">View &amp; reply →</strong></button>
+      <div class="conversation-body">
+        <div id="reading-area" class="reading-area" role="tabpanel" aria-labelledby="tab-conversation"><span id="files-home" hidden></span><div id="response-assets" aria-label="Chat files and links" hidden></div><div id="messages" class="messages" tabindex="0" aria-label="Conversation messages"></div><button id="jump-latest" type="button" class="jump-latest" aria-label="Latest messages" aria-controls="messages" hidden><span>Latest messages</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></button></div>
+        <section id="changes-panel" class="workspace-panel" role="tabpanel" aria-labelledby="tab-changes" tabindex="0" hidden></section>
+        <section id="details-panel" class="workspace-panel" role="tabpanel" aria-labelledby="tab-details" tabindex="0" hidden></section>
+        <div id="pending" class="pending" aria-live="polite"></div>
+        <button id="approvals-banner" class="questions-banner approvals-banner" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#status-approval"/></svg><span id="approvals-summary"></span><strong>Review ›</strong></button>
+        <button id="questions-banner" class="questions-banner" hidden><span id="questions-summary"></span><strong id="questions-action">View &amp; reply →</strong></button>
+      </div>
       <div class="composer-area">
         <p id="control-status" class="control-status">Choose a chat to queue a follow-up.</p>
         <div id="photo-menu" class="photo-menu" role="group" aria-label="Add photos" hidden>

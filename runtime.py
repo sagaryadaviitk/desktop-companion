@@ -238,11 +238,11 @@ class SharedRuntime:
     def present(self):
         return private_endpoint(self.socket) is not None
 
-    def client(self):
+    def client(self, *, timeout=None):
         endpoint = private_endpoint(self.socket)
         if endpoint is None:
             raise RuntimeUnavailable(self.REASON)
-        return self.client_factory(endpoint)
+        return self.client_factory(endpoint) if timeout is None else self.client_factory(endpoint,timeout=timeout)
 
     @staticmethod
     def loaded(client, thread_id):

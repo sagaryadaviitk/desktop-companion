@@ -1009,6 +1009,8 @@ class HttpTests(unittest.TestCase):
         from companion import web_build
         build=web_build();html=self.request('/')[2].decode()
         self.assertNotIn('__BUILD__',html);self.assertIn('/app.js?v='+build,html)
+        self.assertLess(html.index('/startup.js?v='+build),html.index('/appearance.js'))
+        self.assertEqual(json.loads(self.request('/api/auth/status')[2])['build'],build)
         for path in re.findall(r'(?:src|href)="(/[^"?]+)\?v='+build+'"',html):
             status,headers,body=self.request(path+'?v='+build)
             self.assertEqual(status,200,path);self.assertTrue(body,path);self.assertEqual(headers['Cache-Control'],'private, max-age=86400, immutable')
@@ -1016,6 +1018,21 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(json.loads(self.request('/api/status')[2])['build'],build)
         for path in ['/','/media','/app.js','/app.js?v=old','/style.css?v='+build+'&probe=1','/api/chats?v='+build,'/api/status','/api/auth/status']:
             self.assertEqual(self.request(path)[1]['Cache-Control'],'no-store',path)
+
+    def test_old_html_cannot_receive_new_dependencies_under_its_old_build(self):
+        from companion import web_build
+        build=web_build()
+        recovery=self.request('/startup.js?v='+build)[2]
+        self.assertIn(build.encode(),recovery)
+        self.assertNotIn(b'__BUILD__',recovery)
+        for name in ('appearance','startup','conversation','app'):
+            code,headers,script=self.request('/'+name+'.js?v=ef84cfa3beea98f5')
+            self.assertEqual(code,200)
+            self.assertEqual(headers['Cache-Control'],'no-store')
+            self.assertEqual(script,recovery)
+        code,headers,css=self.request('/theme.css?v=ef84cfa3beea98f5')
+        self.assertEqual(headers['Cache-Control'],'no-store')
+        self.assertEqual(css,b'')
 
     def test_connect_chat_opens_only_an_existing_chat_with_csrf_and_no_inference(self):
         opener=SimpleNamespace(opener=lambda _:None)

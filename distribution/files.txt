@@ -111,6 +111,7 @@ web/new_chat.js
 web/queue.js
 web/refresh.js
 web/shell.js
+web/startup.js
 web/status.js
 web/style.css
 web/theme.css

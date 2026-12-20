@@ -15,7 +15,7 @@ window.CompanionUpdates={install({loadedBuild,hasDraft,isBusy,isInteracting,onBu
  return {reload:requestReload,check(build){
   const available=typeof build==='string'&&/^[a-f0-9]{16}$/.test(build)&&build!==loadedBuild;
   banner.hidden=!available;
-  if(available&&!isBusy()&&!hasDraft()&&!isInteracting()&&lastAutomatic!==build){
+  if(available&&!isBusy()&&!hasDraft()&&!isInteracting()&&canRestore()&&lastAutomatic!==build){
    lastAutomatic=build;try{sessionStorage.setItem('companion-last-update',build);}catch(_){}
    reload();return true;
   }

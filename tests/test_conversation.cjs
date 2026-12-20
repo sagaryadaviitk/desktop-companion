@@ -385,9 +385,10 @@ test('unchanged transcripts still switch between confirmed and saved work in all
   document:{body:{classList:{contains:()=>false}}},deliveryReceipts:ui.receipts(),selected:'A',connected:true,csrf:'test',
   selectedData:{id:'A',messages:[],waitingForPickup:[],activityView:{time:'10 AM',queued:0},last_recorded_turn:{status:'inProgress'},
     control:{live:{connected:true,execution:{status:'working',turn_id:'turn'}}}},
-  selectionVersion:1,chatRequestVersion:1,conversationRevision:'unchanged',conversationNeedsScroll:false,renderApprovals(){},renderMessages(){}};
+  selectionVersion:1,chatRequestVersion:1,conversationRevision:'unchanged',conversationNeedsScroll:false,renderQuestions(){},renderMessages(){}};
  installChatStatus(ctx,source);
- vm.runInNewContext(source.slice(source.indexOf('function renderChatActivity('),source.indexOf('function markChatStale(')),ctx);
+ vm.runInNewContext(source.slice(source.indexOf('function displayQuestions('),source.indexOf('function renderQuestions(){'))+
+    source.slice(source.indexOf('function renderChatActivity('),source.indexOf('function markChatStale(')),ctx);
  const verify=async(kind,icon,label)=>{
   assert.equal(await ctx.readCurrentChat(),true);
   for(const id of lines){
@@ -706,4 +707,25 @@ test('event-assisted refresh backs off noisy writes and keeps the idle fallback'
  assert.deepEqual([0,1,2,3].map(n=>ui.watchDelay(750,'active',n)),[160,320,640,750]);
  assert.equal(ui.watchDelay(750,'',0),750);
  assert.equal(ui.watchDelay(3000,'active',0),3000);
+});
+
+test('a slow selected chat cannot roll back a fresher inbox status and changes wake the workspace',()=>{
+ const row={id:'chat',title:'First title',archived:false,last_recorded_turn:{turn_id:'turn',status:'inProgress'},question_count:1};
+ let wakes=0;
+ const newer={checked_at:20,status:'idle',async_question_ids:[]};
+ const ctx={currentStatus:{execution:{chat:newer}},chats:[row],workspacePoll:{wake:()=>wakes++},questionCount:r=>r.question_count};
+ vm.runInNewContext(appSource.slice(appSource.indexOf('function reconcileChatSummary('),appSource.indexOf('function markChatStale(')),ctx);
+ const old={checked_at:10,status:'working',turn_id:'turn'},data={...row,control:{live:{execution:old}},questions:[{delivery:'unanswered'}]};
+ ctx.reconcileChatSummary(data);assert.equal(ctx.currentStatus.execution.chat,newer);assert.equal(wakes,0);
+ const latest={checked_at:30,status:'working',turn_id:'turn'};
+ ctx.reconcileChatSummary({...data,questions:[],control:{live:{execution:latest}}});
+ assert.equal(ctx.currentStatus.execution.chat,latest);assert.equal(wakes,1);
+ ctx.reconcileChatSummary({...data,title:'Renamed on Mac'});
+ ctx.reconcileChatSummary({...data,archived:true});
+ ctx.reconcileChatSummary({...data,pending_instructions:[{id:'queued'}]});
+ ctx.reconcileChatSummary({...data,last_recorded_turn:{turn_id:'turn',status:'completed'}});
+ ctx.reconcileChatSummary({...data,last_recorded_turn:{turn_id:'other',status:'inProgress'}});
+ assert.equal(wakes,6);
+ ctx.reconcileChatSummary({...data,id:'other',title:'Other chat'});
+ assert.equal(wakes,6);
 });
