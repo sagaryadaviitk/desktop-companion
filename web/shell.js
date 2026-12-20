@@ -11,6 +11,29 @@ window.CompanionShell=(()=>{
  }
  // iOS can blur the editor before the keyboard moves, or briefly focus a
  // button while switching fields. Keep the full height until it actually returns.
+ // WebKit can publish the final visual viewport after the focus/resize event.
+ // Re-read during the transition, coalescing scroll and input bursts per frame.
+ function viewportScheduler(apply,clock=window){
+  let pending=false,timers=[];
+  function request(){
+   if(pending)return;
+   pending=true;
+   clock.requestAnimationFrame(()=>{pending=false;apply();});
+  }
+  function settle(){
+   request();
+   for(const id of timers)clock.clearTimeout(id);
+   timers=[100,320,650].map(delay=>clock.setTimeout(request,delay));
+  }
+  return {request,settle};
+ }
+ function viewportBounds(view,layout){
+  if(view&&Math.abs(view.scale-1)>=.05)return null; // Keep native pinch zoom.
+  const height=Math.min(view?.height||layout,layout||Infinity);
+  if(!(height>0))return null;
+  const top=Math.max(0,Math.min(view?.offsetTop||0,layout-height));
+  return {height,top};
+ }
  function keyboardTracker(){
   let baseline=0,width=0,open=false;
   return {
@@ -96,5 +119,5 @@ window.CompanionShell=(()=>{
   document.addEventListener('touchend',cancel,{passive:true});
   document.addEventListener('touchcancel',cancel,{passive:true});
  }
- return {standalone,haptic,keyboardTracker,revealEditor,draftHeight,sizeInput,repaintCaret,installKeyboard};
+ return {standalone,haptic,viewportScheduler,viewportBounds,keyboardTracker,revealEditor,draftHeight,sizeInput,repaintCaret,installKeyboard};
 })();

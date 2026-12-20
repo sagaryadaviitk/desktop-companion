@@ -174,3 +174,32 @@ test('swiping beside attachments dismisses only the matching keyboard and preser
   }
  }
 });
+
+test('keyboard settlement catches a silent late resize and coalesces repeated focus and typing',()=>{
+ const ui=fixture().ui,frames=[],timers=new Map(),heights=[];
+ let id=0;
+ const clock={requestAnimationFrame:fn=>frames.push(fn),clearTimeout:key=>timers.delete(key),
+  setTimeout(fn,delay){timers.set(++id,{fn,delay});return id;}};
+ const view={height:932,offsetTop:0,scale:1};
+ const sync=ui.viewportScheduler(()=>heights.push(ui.viewportBounds(view,932).height),clock);
+ sync.settle();sync.settle();sync.request();
+ assert.equal(frames.length,1);frames.shift()();
+ assert.equal(timers.size,3);
+ for(const {fn,delay} of timers.values()){
+  if(delay>=230)view.height=460;
+  fn();frames.shift()();
+ }
+ assert.deepEqual(heights,[932,932,460,460]);
+ view.height=408;sync.request();sync.request();assert.equal(frames.length,1);frames.shift()();
+ assert.equal(heights.at(-1),408);
+});
+test('keyboard bounds handle shifted, stale and zoomed visual viewports',()=>{
+ const bounds=fixture().ui.viewportBounds;
+ assert.equal(bounds({height:460,offsetTop:134,scale:1},932).top,134);
+ assert.equal(bounds({height:460,offsetTop:600,scale:1},932).top,472);
+ assert.equal(bounds({height:932,offsetTop:50,scale:1},432).height,432);
+ assert.equal(bounds({height:932,offsetTop:50,scale:1},432).top,0);
+ assert.equal(bounds({height:400,offsetTop:-5,scale:1},932).top,0);
+ assert.equal(bounds({height:300,scale:1.5},932),null);
+ assert.equal(bounds(null,932).height,932);
+});
