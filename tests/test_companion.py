@@ -1299,4 +1299,133 @@ class HttpTests(unittest.TestCase):
             update.assert_called_once_with(CHAT,'model-a','high')
 
 
+
+
+class PickupTests(unittest.TestCase):
+    def setUp(self):
+        import companion
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        self.history=make_history(self.root)
+        self.thread='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        self.queue=self.root/'queue_1.sqlite'
+        for path,statement in [(self.history.state,'UPDATE threads SET id=?'),
+                               (self.history.history,'UPDATE thread_turns SET thread_id=?')]:
+            with closing(sqlite3.connect(path)) as db,db:
+                db.execute(statement,(self.thread,))
+        with closing(sqlite3.connect(self.queue)) as db,db:
+            db.execute('CREATE TABLE queued_items(thread_id TEXT,id TEXT,queue_order INTEGER,created_at_ms INTEGER DEFAULT 1,updated_at_ms INTEGER DEFAULT 1)')
+        self.bridge=Mock()
+        self.bridge.availability.return_value={'available':True}
+        self.shared=Mock()
+        self.shared.present.return_value=False
+        self.open=Mock()
+        def restart():
+            self.journal=CommandJournal(self.root/'journal.sqlite')
+            self.worker=companion.Pickup(self.journal,self.history,self.bridge,self.shared,self.open,lambda:123)
+        self.restart=restart
+        restart()
+
+    def add(self,item,command='original',**values):
+        payload={'thread_id':self.thread,'message':'unchanged','photos':['test-photo']}
+        def action():
+            with closing(sqlite3.connect(self.queue)) as db,db:
+                db.execute('INSERT INTO queued_items(thread_id,id,queue_order) VALUES (?,?,1)',(self.thread,item))
+            return dict(state='queued',queue_item_id=item,_wake_target=self.thread)|values
+        return self.journal.execute(command,payload,action)
+
+    def test_repeat_idle_restart_and_lost_http_ack(self):
+        result=self.add('one')
+        self.assertNotIn('_wake_target',result)
+        self.restart()
+        self.assertEqual(self.add('duplicate'),result)
+        self.worker.check(self.thread)
+        self.open.assert_called_once_with(self.thread)
+        with closing(sqlite3.connect(self.queue)) as db,db:
+            db.execute('DELETE FROM queued_items')
+        self.assertIsNone(self.worker.check(self.thread))
+        self.add('two','second')
+        self.worker.check(self.thread)
+        self.assertEqual(self.open.call_count,2)
+        self.bridge.send.assert_not_called()
+
+    def test_active_then_idle_and_unrelated_older_item(self):
+        self.add('mine')
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_turns SET status='inProgress'")
+        self.worker.check(self.thread)
+        with closing(sqlite3.connect(self.history.history)) as db,db:
+            db.execute("UPDATE thread_turns SET status='completed'")
+        with closing(sqlite3.connect(self.queue)) as db,db:
+            db.execute("INSERT INTO queued_items(thread_id,id,queue_order) VALUES (?,'older',0)",(self.thread,))
+        self.worker.check(self.thread)
+        self.open.assert_not_called()
+        with closing(sqlite3.connect(self.queue)) as db,db:
+            db.execute("DELETE FROM queued_items WHERE id='older'")
+        self.worker.check(self.thread)
+        self.open.assert_called_once_with(self.thread)
+
+    def test_unknown_and_wrong_target_are_never_woken(self):
+        self.add('unknown',state='unknown')
+        self.add('other','second',_wake_target='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')
+        self.assertIsNone(self.worker.check(self.thread))
+        self.open.assert_not_called()
+
+    def test_resume_is_scoped_to_existing_server_and_never_sends_input(self):
+        self.add('mine')
+        self.shared.present.return_value=True
+        client=Mock()
+        from contextlib import nullcontext
+        self.shared.client.return_value=nullcontext(client)
+        for target,status in [('wrong','idle'),(self.thread,'active'),(self.thread,'notLoaded')]:
+            client.call.return_value={'thread':{'id':target,'status':{'type':status}}}
+            self.worker.check(self.thread)
+        self.assertEqual([call.args[0] for call in client.call.call_args_list],
+                         ['thread/read']*3+['thread/resume'])
+        client.call.assert_called_with('thread/resume',{'threadId':self.thread,'excludeTurns':True})
+        self.open.assert_not_called()
+
+    def test_retry_budget_survives_restart_and_resets_for_new_desktop(self):
+        self.add('one')
+        self.open.side_effect=subprocess.TimeoutExpired('open',5)
+        for _ in range(6):self.worker.check(self.thread)
+        self.restart()
+        self.worker.check(self.thread)
+        self.assertEqual(self.open.call_count,5)
+        self.worker.generation=lambda:456
+        self.worker.check(self.thread)
+        self.assertEqual(self.open.call_count,6)
+
+    def test_http_photo_send_and_restart_only_wakes_original(self):
+        from photos import PhotoStore
+        from tests.test_photos import photo_data
+        store=PhotoStore(self.root/'photos')
+        self.bridge.send.return_value={'state':'queued','queue_item_id':'image-id'}
+        server=CompanionServer(('127.0.0.1',0),self.history,self.bridge,self.journal,photos=store)
+        runner=threading.Thread(target=server.serve_forever,daemon=True)
+        runner.start()
+        self.addCleanup(runner.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        def post(path,payload):
+            with closing(http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=4)) as conn:
+                conn.request('POST',path,body=json.dumps(payload),headers={'Content-Type':'application/json','X-Companion-CSRF':server.csrf})
+                response=conn.getresponse()
+                self.assertEqual(response.status,200)
+                return json.loads(response.read())
+        photo=store.upload(self.thread,'local',photo_data(),'Test.png')
+        payload=dict(command_id='photo-request-123456',thread_id=self.thread,mode='auto',message='Test',photos=[photo['id']])
+        first=post('/api/command',payload)
+        self.assertEqual(first['state'],'queued')
+        self.restart()
+        server.journal=self.journal
+        self.assertEqual(first,post('/api/command',payload))
+        self.bridge.send.assert_called_once_with(self.thread,'Test',photos=store.resolve(payload['photos'],self.thread,'local'))
+        with closing(sqlite3.connect(self.queue)) as db,db:
+            db.execute("INSERT INTO queued_items(thread_id,id,queue_order) VALUES (?,'image-id',0)",(self.thread,))
+        self.worker.check(self.thread)
+        self.open.assert_called_once_with(self.thread)
+
+
 if __name__=="__main__":unittest.main()

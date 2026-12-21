@@ -170,6 +170,7 @@ class NewChatTests(unittest.TestCase):
         runtime=SimpleNamespace(capabilities=lambda _: {'send_now':direct},send_now=self.send)
         server=CompanionServer(('127.0.0.1',0),self.history,bridge,CommandJournal(self.root/'cmd.sqlite'),
                                new_chat=self.creator,runtime=runtime,account=account)
+        self.model_server=server
         worker=threading.Thread(target=server.serve_forever,daemon=True)
         worker.start()
         self.addCleanup(worker.join)
@@ -183,6 +184,18 @@ class NewChatTests(unittest.TestCase):
                 response=conn.getresponse()
                 return response.status,json.loads(response.read())
         return request
+
+    def test_first_queue_receipt_registers_only_the_verified_created_chat(self):
+        from companion import Pickup
+        request=self.model_request(direct=False)
+        server=self.model_server
+        Pickup(server.journal,self.history,server.bridge,Mock(),self.opener,lambda:123)
+        first=request()
+        self.assertEqual(first[1]['delivery']['state'],'queued')
+        self.assertEqual(request(),first)
+        self.queue.assert_called_once_with(IDENTITY,'First question')
+        with closing(sqlite3.connect(server.journal.path)) as db:
+            self.assertEqual(db.execute('SELECT thread,item FROM pickups').fetchall(),[(IDENTITY,'queued-id')])
 
     def test_explicit_model_verified_before_first_send_and_preserved_on_retry(self):
         request=self.model_request()
