@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 from pathlib import Path
@@ -512,6 +513,86 @@ class GatewayTests(unittest.TestCase):
         with patch.object(self.remote.bridge,"send",return_value={"state":"queued"}) as send:
             response = self.request("/api/command","POST",payload,cookie=cookie,headers={"X-Companion-CSRF":status["csrf"]})
         self.assertEqual(response[0],200);send.assert_called_once_with(CHAT,"Do the next check")
+
+    def test_resource_samples_are_paired_private_and_shared_only_after_auth(self):
+        cookie,_=self.pair()
+        reads=self.remote.reads
+        reads.clear()
+        self.addCleanup(reads.clear)
+        sample={'cpu_percent':17.5,'memory':{'used':11,'total':18},'disk':{'used':170,'total':460},'checked_at':100}
+        with patch('mac_resources.snapshot',return_value=sample) as read:
+            self.assertEqual(self.request('/api/resources')[0],401)
+            self.assertEqual(self.request('/api/resources',cookie=cookie,headers={'Origin':'https://other.example'})[0],403)
+            self.assertEqual(self.request('/api/resources',method='HEAD',cookie=cookie)[0],405)
+            self.assertEqual(self.request('/api/ready',cookie=cookie)[0],200)
+            read.assert_not_called()
+            status,headers,body=self.request('/api/resources',cookie=cookie)
+            self.assertEqual((status,json.loads(body)),(200,sample))
+            self.assertEqual(headers['Cache-Control'],'no-store')
+            self.assertEqual(json.loads(self.request('/api/resources',local=True)[2]),sample)
+            self.assertEqual(self.request('/api/resources')[0],401)
+            self.assertEqual(read.call_count,1)
+
+    def test_slow_resource_sample_shares_work_without_delaying_inbox_or_bypassing_revocation(self):
+        cookie,_=self.pair()
+        session=self.access.authenticate(cookie.split('=',1)[1])
+        reads=self.remote.reads
+        reads.clear()
+        self.addCleanup(reads.clear)
+        started,release=threading.Event(),threading.Event()
+
+        def slow_sample(root):
+            started.set()
+            if not release.wait(3):
+                raise RuntimeError("Independent read blocked")
+            return {'cpu_percent':43.5}
+
+        with patch('mac_resources.snapshot',side_effect=slow_sample) as read, ThreadPoolExecutor(2) as pool:
+            pending=pool.submit(self.request,'/api/resources',cookie=cookie)
+            try:
+                self.assertTrue(started.wait(2))
+                local=pool.submit(self.request,'/api/resources',local=True)
+                self.assertEqual(self.request('/api/chats?limit=40',cookie=cookie)[0],200)
+                self.assertFalse(pending.done())
+                self.access.revoke(session['id'])
+            finally:
+                release.set()
+            status,headers,body=pending.result()
+            self.assertEqual(status,401)
+            self.assertNotIn('Set-Cookie',headers)
+            self.assertNotIn('cpu_percent',json.loads(body))
+            self.assertTrue(json.loads(body)['auth_required'])
+            self.assertEqual(json.loads(local.result()[2]),{'cpu_percent':43.5})
+            self.assertEqual(self.request('/api/resources',cookie=cookie)[0],401)
+            self.assertEqual(read.call_count,1)
+
+    def test_expired_resource_read_failure_never_revives_an_old_measurement(self):
+        reads=self.remote.reads
+        reads.clear()
+        self.addCleanup(reads.clear)
+        with patch.object(reads,'clock',return_value=10) as clock, patch('mac_resources.snapshot',side_effect=[
+                {'checked_at':101},OSError('private OS error'),{'checked_at':106}]) as read:
+            self.assertEqual(json.loads(self.request('/api/resources',local=True)[2]),{'checked_at':101})
+            clock.return_value=14.99
+            self.assertEqual(json.loads(self.request('/api/resources',local=True)[2]),{'checked_at':101})
+            clock.return_value=15
+            status,_,body=self.request('/api/resources',local=True)
+            self.assertEqual(status,503)
+            self.assertNotIn(b'101',body)
+            self.assertNotIn(b'private',body)
+            self.assertIn(b'resource',body.lower())
+            self.assertEqual(json.loads(self.request('/api/resources',local=True)[2]),{'checked_at':106})
+            self.assertEqual(read.call_count,3)
+
+    def test_lightweight_power_is_opt_in_and_does_not_sample_resources(self):
+        cookie,_=self.pair()
+        with patch('mac_resources.snapshot') as sample, patch('companion.cached_power_state',return_value={}) as power_read:
+            for headers,summary in [({},False),({'X-Companion-Power':'unexpected'},False),({'X-Companion-Power':'summary'},True)]:
+                status,_,body=self.request('/api/status',cookie=cookie,headers=headers)
+                self.assertEqual(status,200)
+                self.assertNotIn('resources',json.loads(body))
+                power_read.assert_called_with(summary=summary)
+            sample.assert_not_called()
 
     def test_component_status_requires_pairing_and_omits_access_records(self):
         cookie,_=self.pair()

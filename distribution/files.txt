@@ -26,6 +26,7 @@ distribution/__init__.py
 distribution/bundle.py
 distribution/files.txt
 inbox.py
+mac_resources.py
 manage.py
 media.py
 native/Appearance.swift
@@ -68,6 +69,7 @@ tests/test_conversation.cjs
 tests/test_desktop_runtime.py
 tests/test_inbox.py
 tests/test_loopback_startup.py
+tests/test_mac_resources.py
 tests/test_markdown_images.cjs
 tests/test_media.py
 tests/test_media_ui.cjs

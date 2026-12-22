@@ -96,9 +96,16 @@ final class ControlModel: ObservableObject {
         configuration.timeoutIntervalForResource = 4
         return URLSession(configuration: configuration)
     }()
-    @Published private var statusReadFailed = false
-    @Published private var statusClock = Date()
-    var statusStale: Bool { !StatusFreshness.isFresh(checkedAt: snapshot?.checked_at, failed: statusReadFailed, now: statusClock.timeIntervalSince1970) }
+    private var statusReadFailed = false
+    @Published private(set) var statusStale = true
+
+    // Check the expiration boundary even while busy, but avoid invalidating
+    // the entire window on each tick when the displayed state is unchanged.
+    private func updateFreshness(at now: Date) {
+        let stale = !StatusFreshness.isFresh(checkedAt: snapshot?.checked_at, failed: statusReadFailed, now: now.timeIntervalSince1970)
+        if stale != statusStale { statusStale = stale }
+    }
+
     var components: [Component] { (snapshot?.components ?? []).map { item in
         guard statusStale else { return item }
         return Component(id: item.id, title: item.title, state: "unknown", detail: "Current status unavailable. Last recorded: " + item.detail, icon: item.icon, action: item.action, action_title: item.action_title)
@@ -154,9 +161,10 @@ final class ControlModel: ObservableObject {
     }
 
     func refresh(force: Bool = true) {
-        statusClock = Date()
+        let now = Date()
+        updateFreshness(at: now)
         guard !refreshing, !busy else { return }
-        guard force || statusClock >= nextStatusRead else { return }
+        guard force || now >= nextStatusRead else { return }
         refreshing = true
         let generation = actionGeneration
         request("status") { [weak self] reply in
@@ -169,7 +177,7 @@ final class ControlModel: ObservableObject {
                 self.snapshot = value
                 if self.statusReadFailed { self.notice = "Connection restored. Status is current."; self.error = false }
                 self.statusReadFailed = false
-                self.statusClock = Date()
+                self.updateFreshness(at: Date())
                 if let expected = self.expectedPowerSettings, value.power?.matches(expected) == true {
                     self.expectedPowerSettings = nil
                     self.notice = "Power preferences verified. " + expected.summary
@@ -192,7 +200,7 @@ final class ControlModel: ObservableObject {
                 self.statusFailures = min(self.statusFailures + 1, 16)
                 self.nextStatusRead = Date().addingTimeInterval(StatusRetry.delay(failures: self.statusFailures, random: Double.random(in: 0...1)))
                 self.statusReadFailed = true
-                self.statusClock = Date()
+                self.updateFreshness(at: Date())
                 self.notice = "Current status is unavailable. Previous readings are shown as unknown; try Refresh before choosing recovery."
                 self.error = true
             }

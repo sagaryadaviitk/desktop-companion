@@ -1617,7 +1617,18 @@ class Handler(BaseHTTPRequestHandler):
                 candidates=self.server.history.active_candidates()
                 execution=self.server.execution_snapshot(candidates=candidates)
                 renders=self.server.history.render_progress(candidates)
-                return self.reply(200, {"build":web_build(),"renders":renders,"execution":execution,"mode": "remote" if self.server.remote else "local_preview", "remote_access": self.server.remote, "public_origin": origin, "phone_setup_available": bool(self.server.access) and not self.server.remote, "control": self.server.bridge.availability(), "draft_scope": session["id"] if session else "mac", "csrf": session["csrf"] if session else self.server.csrf, "power":cached_power_state(), "computer_use":computer_use_snapshot(ROOT/'.state'/'computer-use-check.json'), **account, "snapshot_at": int(time.time() * 1000)})
+                power=cached_power_state(summary=self.headers.get('X-Companion-Power')=='summary')
+                return self.reply(200, {"build":web_build(),"renders":renders,"execution":execution,"mode": "remote" if self.server.remote else "local_preview", "remote_access": self.server.remote, "public_origin": origin, "phone_setup_available": bool(self.server.access) and not self.server.remote, "control": self.server.bridge.availability(), "draft_scope": session["id"] if session else "mac", "csrf": session["csrf"] if session else self.server.csrf, "power":power, "computer_use":computer_use_snapshot(ROOT/'.state'/'computer-use-check.json'), **account, "snapshot_at": int(time.time() * 1000)})
+            if parsed.path == "/api/resources":
+                try:
+                    from mac_resources import snapshot as resource_snapshot
+                    sample = self.server.reads.get("resources", lambda: resource_snapshot(ROOT), ttl=5)
+                except (ImportError, OSError):
+                    return self.reply(503, {"error": "Mac resources are unavailable."})
+                # A paired browser can be revoked while waiting for CPU ticks.
+                if self.server.remote and not self.session():
+                    return self.reply(401, {"error": "Pair this browser again.", "auth_required": True})
+                return self.reply(200, sample)
             if parsed.path=='/api/components':
                 from control import read_snapshot
                 snapshot=self.server.reads.get('control',lambda:read_snapshot(ROOT),ttl=1)

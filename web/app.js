@@ -41,7 +41,7 @@ let questionSignature='';
 const photoDrafts=CompanionConversation.draftMap('photos'),photoUploads=new Map();
 let resultTimer=null;
 let desktopOpenRequest=null;
-let newChatFlow=null,healthFlow=null,queueUI=null,connectingChat=false,followDesktopSelection=false,renamingChat=false;
+let newChatFlow=null,healthFlow=null,resourceFlow=null,queueUI=null,connectingChat=false,followDesktopSelection=false,renamingChat=false;
 function showCommandResult(message,temporary=false){clearTimeout(resultTimer);el("command-result").textContent=message;if(temporary)resultTimer=setTimeout(()=>{if(el("command-result").textContent===message)el("command-result").textContent="";},7000);}
 const phoneLayout=window.matchMedia("(max-width:760px), (max-height:600px)");
 const mobile=()=>phoneLayout.matches;
@@ -63,7 +63,7 @@ async function api(path, options = {}) {
   const version=authVersion,controller=new AbortController(),reading=!options.method||options.method==='GET',timer=setTimeout(()=>controller.abort(),reading?8000:20000);
   const endpoint=path.split('?')[0];
   const refresh=reading&&['/api/status','/api/auth/status','/api/chats','/api/chat'].includes(endpoint);
-  if(refresh)refreshReads.add(controller);
+  if(refresh||(reading&&endpoint==='/api/resources'))refreshReads.add(controller);
   if(reading&&endpoint==='/api/chats')catalogReads.add(controller);
   if(reading&&endpoint==='/api/chat'&&!/[?&]before=/.test(path))conversationReads.add(controller);
   try{
@@ -130,7 +130,7 @@ function lockScreen(){
   newChatFlow?.reset();newChatDrafts.clear();el('new-chat').disabled=true;
   if(el('archive-dialog').open)el('archive-dialog').close();
   archiveRequest=null;archiving=false;
-  healthFlow?.reset();
+  healthFlow?.reset();resourceFlow?.reset();el('host-details').replaceChildren();el('usage-details').replaceChildren();
   el('other-requests').hidden=true;
   queueUI?.reset();approvalUI?.reset();el('photo-storage-drafts').replaceChildren();el('photo-storage-status').textContent='';
   chats=[];projects=[];selected=null;selectedData=null;csrf="";lastSignature="";panelSignature="";projectSignature="";initialSelectionPending=true;messageMap.clear();nextBefore=null;loadedEarlier=false;
@@ -551,6 +551,7 @@ function renderUsage(){
   el('weekly-usage').setAttribute('aria-label','Weekly allowance: '+el('weekly-value').textContent+(usage?.stale?' · Last known reading':''));
   el('weekly-usage').classList.toggle('stale',Boolean(usage?.stale));
   el('weekly-usage').title=main?.resets_at?`Resets ${shortTime(main.resets_at*1000)}${usage.stale?' · Last known reading':''}`:usage?.reason||'Weekly account allowance';
+  if(!el('usage-dialog').open)return;
   const panel=el('usage-details');panel.replaceChildren();
   for(const item of weekly){const card=document.createElement('div');card.className='usage-card';card.dataset.tone=CompanionStatus.allowance(item.remaining_percent,usage.stale).tone;const heading=document.createElement('strong');heading.textContent=`${item.remaining_percent}% remaining`;const label=document.createElement('p');label.textContent=(item.id==='codex'||!item.label?'Account weekly allowance':item.label)+(usage.stale?' · Last known reading':'');const meter=document.createElement('meter');meter.min=0;meter.max=100;meter.value=item.remaining_percent;meter.setAttribute('aria-label',(item.label||'Weekly allowance')+' remaining');const reset=document.createElement('p');reset.textContent=item.resets_at?'Resets '+new Date(item.resets_at*1000).toLocaleString():'Reset time not reported';card.append(heading,label,meter,reset);panel.append(card);}
   const note=document.createElement('p');note.textContent=weekly.length?`Last checked ${shortTime(usage.checked_at*1000)}. ${usage.stale?'Reconnecting to refresh this reading.':'Refreshes about once a minute.'}`:usage?.reason||'Checking your local account…';panel.append(note);
@@ -568,6 +569,10 @@ function renderHostStatus(){
   panel.replaceChildren();
   const add=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;panel.append(node);return node;};
   add('h3','Background work');
+  if(!currentStatus||statusError||navigator.onLine===false){
+    add('p','Power and Locked Use status are unavailable. Check again when your Mac reconnects.');
+    return;
+  }
   add('p',CompanionStatus.power(power).title);
   const sleep=CompanionStatus.sleepPolicy(power);
   if(sleep)add('p',sleep);
@@ -581,7 +586,10 @@ function renderHostStatus(){
   add('p','ChatGPT Settings → Computer Use → Locked use controls this separately. ChatGPT also requires an active, trusted Computer Use turn. Keeping the Mac awake or sending a message does not guarantee that native Chrome or another desktop app can be opened while locked.');
   const link=add('a','Open the official Locked Use guide');link.href='https://learn.chatgpt.com/docs/computer-use#locked-use';link.target='_blank';link.rel='noopener noreferrer';
 }
-el('host-power').addEventListener('click',()=>{renderHostStatus();el('host-dialog').showModal();});
+resourceFlow=window.CompanionResources?.install({api,getVersion:()=>authVersion});
+el('host-power').addEventListener('click',()=>{
+  renderHostStatus();el('host-dialog').showModal();resourceFlow?.refresh();
+});
 el('host-close').addEventListener('click',()=>el('host-dialog').close());
 
 async function sendQueued(instruction,data){
@@ -1524,7 +1532,7 @@ async function readStatus(){
   const version=authVersion,epoch=workspaceEpoch;
   const current=()=>version===authVersion&&epoch===workspaceEpoch;
   try{
-    const status=await api('/api/status');
+    const status=await api('/api/status',{headers:{'X-Companion-Power':'summary'}});
     if(!current())return;
     // A selected chat can finish a fresher live check while status is pending.
     const live=selectedData?.control?.live?.execution;
@@ -1566,6 +1574,7 @@ async function readStatus(){
       currentStatus.control={available:false};
     }
     renderPower(currentStatus?.power||{},true);renderUsage();
+    if(el('host-dialog').open)renderHostStatus();
     if(catalogError&&!selectedData?.control?.available){
       connected=false;showHistoryConnection(false);
     }
@@ -1668,7 +1677,7 @@ el('catalog-more').addEventListener('click',()=>{
 el('search').addEventListener('input',()=>{resetCatalogView();renderChats();});
 el('home').addEventListener('click',goHome);
 for(const view of ['recent','unread','working','reply'])el('quick-'+view).addEventListener('click',()=>chooseInbox(view));
-el('weekly-usage').addEventListener('click',()=>{renderUsage();el('usage-dialog').showModal();});el('usage-close').addEventListener('click',()=>el('usage-dialog').close());
+el('weekly-usage').addEventListener('click',()=>{el('usage-dialog').showModal();renderUsage();});el('usage-close').addEventListener('click',()=>el('usage-dialog').close());
 el('mark-all-read').addEventListener('click',async()=>{
   if(markingAll||!connected)return;markingAll=true;el('inbox-message').textContent='';renderHome();const version=authVersion;
   try{if(await changeCatalog(null)!==true||version!==authVersion||catalogError)return;
@@ -2072,6 +2081,7 @@ function goOffline(){
   for(const controller of refreshReads)controller.abort();
   connected=false;chatRequestVersion++;renderApprovals();updateOtherRequests();
   showHistoryConnection(false);
+  if(el('host-dialog').open)renderHostStatus();
   el('new-chat').disabled=true;
   const message='Your browser is offline. Updates will resume when you reconnect.';
   if(document.body.classList.contains('booting'))showStartupError(message);

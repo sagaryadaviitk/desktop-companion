@@ -15,6 +15,20 @@ import service
 
 
 class PolicyTests(unittest.TestCase):
+    def test_guard_skips_battery_only_when_the_setting_alone_decides(self):
+        values=['always','off','cutoff','cutoff','always']
+        runner=Mock(side_effect=[
+            subprocess.CompletedProcess([],0,"Now drawing from 'Battery Power'\n 19%; discharging;",''),
+            subprocess.CompletedProcess([],0,"Now drawing from 'Battery Power'\n 20%; discharging;",''),
+            subprocess.CompletedProcess([],0,"Now drawing from 'AC Power'\n 74%; charging;",'')])
+        with patch.object(power,'read_idle_policy',side_effect=values):
+            states=[power.read_battery_state(runner,for_guard=True) for _ in range(4)]
+            self.assertEqual(runner.call_count,2)
+            self.assertEqual([power.should_keep_awake(state) for state in states],[True,False,False,True])
+            self.assertIsNone(states[0]['battery_percent'])
+            self.assertEqual(power.read_battery_state(runner)['battery_percent'],74)
+            self.assertEqual(runner.call_count,3)
+
     def test_cutoff_boundary_adapter_and_invalid_telemetry(self):
         for state, expected in [
             ({'source': 'adapter', 'battery_percent': 0}, True),
@@ -115,7 +129,9 @@ class PolicyTests(unittest.TestCase):
             }
             for name, value in fixtures.items(): stack.enter_context(patch('service.' + name, value))
             service.supervise()
-            self.assertEqual(fixtures['read_battery_state'].call_count, 3)
+            self.assertEqual([call.kwargs for call in fixtures['read_battery_state'].call_args_list],
+                             [{'for_guard':True}]*3)
+            fixtures['network_state'].assert_not_called()
             self.assertEqual(fixtures['start_awake'].call_count, 2)
             self.assertEqual(fixtures['stop_children'].call_args_list[0].args[0], {'awake': first})
             self.assertEqual(fixtures['stop_children'].call_args_list[1].args[0], {'server': web, 'awake': second})

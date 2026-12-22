@@ -71,6 +71,10 @@ Select `COMPANION_PYTHON` in this terminal using [SETUP prerequisites](SETUP.md#
 
 With a paired browser, verify that **Paired inbox** stays unconfirmed until a live list renders. Check a normal open, an old Home Screen page, a missing script, a slow or failed list, a background tab, an expired session and a reconnect. Use isolated fixtures for outages. Verify that only one automatic recovery occurs, the original chat link survives and a failed refresh offers a manual retry. A cached preview or anonymous HTTPS check alone must leave the inbox unconfirmed. Confirm the Mac and phone report the same result. Test a short window with the keyboard, queued messages, an approval and a question present together.
 
+### Mac resources
+
+In a paired browser, open **Mac status** from the battery indicator. Compare the snapshot with Mac activity over the same interval and free space on the installation volume. Refresh after five seconds, then close the panel. Check that ordinary chat reads never request `/api/resources`. Confirm a signed-out browser gets HTTP 401. Use an isolated fixture to verify missing counters, revocation during collection, offline recovery and old-server behavior. Refreshing the panel must leave the selected chat and draft intact.
+
 ### Mobile questions and model settings
 
 Keep the question form open on the phone. On the Mac answer one item, continue with a normal chat reply and dismiss the earlier questions. Confirm that only the answered item goes away first, the remaining draft is preserved until the reply and the old form stays closed after a refresh. Verify that a newer question, another chat and an unrelated approval still work. A desktop-only skip that produces no history or live state change cannot be confirmed remotely.
