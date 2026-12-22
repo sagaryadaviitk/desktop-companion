@@ -656,7 +656,10 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
     editor before letting any action fall outside the visible viewport. */
  .chat-open .conversation {overflow-y:auto;overscroll-behavior:contain}
  .chat-open .composer-area {background:var(--bg);display:flex;flex-direction:column;flex-shrink:1;min-height:0;padding:6px max(10px,env(safe-area-inset-right)) max(7px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));border-top:0}
- .chat-open.keyboard-open .composer-area {padding-bottom:5px}
+ .chat-open.keyboard-open main {display:flex;flex-direction:column;overflow:hidden}
+ .chat-open.keyboard-open .conversation {flex:1 1 0px;height:auto;min-height:0}
+ .chat-open.keyboard-open .reading-area {flex:1 1 0px;min-height:0;overflow:hidden}
+ .chat-open.keyboard-open .composer-area {padding-bottom:5px;min-height:min-content}
  .chat-open #composer {border-color:var(--card-line);box-shadow:var(--glass-shadow);display:grid;min-height:52px;grid-template-columns:44px minmax(0,1fr) auto auto 44px;align-items:end;gap:1px;padding:3px;border-radius:26px}
  .chat-open #composer:focus-within {border-color:var(--accent-border);box-shadow:0 0 0 2px var(--accent-soft)}
  #composer .composer-tools {display:contents}

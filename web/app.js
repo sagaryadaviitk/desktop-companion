@@ -213,7 +213,7 @@ function updateComposer(){
   expand.setAttribute('aria-label',expanded?'Collapse draft':'Expand draft');
   expand.querySelector('path').setAttribute('d',expanded?'M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7':'M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7');
   const count=input.value.length;el("composer-meta").hidden=count<7000;el("draft-count").textContent=count>=7000?`${count.toLocaleString()} / 8,000`:"";el("draft-count").classList.toggle("limit",count>=8000);
-  const height=window.visualViewport?.height||window.innerHeight;
+  const height=CompanionShell.viewportBounds(window.visualViewport,window.innerHeight)?.height||window.innerHeight;
   const promptVisible=!el('questions-banner').hidden||!el('approvals-banner').hidden;
   const limit=CompanionShell.draftHeight(height,expanded,phone,photoCount>0||uploading>0,promptVisible);
   CompanionShell.sizeInput(input,limit,expanded,phone?44:52);
@@ -766,29 +766,52 @@ function renderQuestions(){
 el('questions-banner').addEventListener('click',()=>{questionSignature='';el('questions-dialog').showModal();renderQuestions();});
 el('questions-close').addEventListener('click',()=>el('questions-dialog').close());
 const keyboard=CompanionShell.keyboardTracker();
-let viewportFrame=0,lastHeight=0,lastEditor=null;
-function fitViewport(){
-  cancelAnimationFrame(viewportFrame);viewportFrame=requestAnimationFrame(()=>{
-    const viewport=window.visualViewport,unzoomed=!viewport||Math.abs(viewport.scale-1)<.05;
-    // Pinch zoom must keep its native panning and magnification behavior.
-    if(!unzoomed)return;
-    const panel=el("messages"),atBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
-    const editor=document.activeElement;
-    const editing=editor?.matches("input,textarea,select");
-    const height=viewport?.height||window.innerHeight;
-    const open=keyboard.update(height,window.innerHeight,window.innerWidth,Boolean(editing));
-    document.body.classList.toggle("keyboard-open",open);
-    document.body.classList.toggle("short-keyboard",open&&height<370);
-    document.documentElement.style.setProperty("--app-height",height+"px");
-    document.documentElement.style.setProperty("--viewport-top",(viewport?.offsetTop||0)+"px");
-    if(open&&editing&&(lastHeight!==height||lastEditor!==editor))CompanionShell.revealEditor(editor);
-    lastHeight=height;lastEditor=editor;
-    updateComposer();if(atBottom&&activeView==="conversation")jumpLatest();else updateJump();
-  });
+let lastHeight=0,lastEditor=null,lastWidth=0,lastTop=0;
+const viewportSync=CompanionShell.viewportScheduler(()=>{
+  const bounds=CompanionShell.viewportBounds(window.visualViewport,window.innerHeight);
+  if(!bounds)return;
+  const {height,top}=bounds,editor=document.activeElement,width=window.innerWidth;
+  const editing=editor?.matches("input,textarea,select");
+  const open=keyboard.update(height,window.innerHeight,width,Boolean(editing));
+  const root=document.documentElement;
+  if(top!==lastTop){
+    root.style.setProperty("--viewport-top",top+"px");
+    lastTop=top;
+  }
+  if(lastHeight===height&&lastWidth===width&&lastEditor===editor&&
+      open===document.body.classList.contains("keyboard-open"))return;
+  const panel=el("messages"),atBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
+  document.body.classList.toggle("keyboard-open",open);
+  document.body.classList.toggle("short-keyboard",open&&height<370);
+  root.style.setProperty("--app-height",height+"px");
+  lastHeight=height;lastWidth=width;lastEditor=editor;
+  if(open&&editing)CompanionShell.revealEditor(editor);
+  updateComposer();if(atBottom&&activeView==="conversation")jumpLatest();else updateJump();
+});
+window.visualViewport?.addEventListener("resize",viewportSync.request);
+window.visualViewport?.addEventListener("scroll",viewportSync.request);
+window.addEventListener("resize",viewportSync.request);
+window.addEventListener("orientationchange",()=>{keyboard.reset();viewportSync.settle();});
+window.addEventListener("pageshow",viewportSync.settle);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)viewportSync.settle();});
+for(const type of ["focusin","focusout"])document.addEventListener(type,event=>{
+  if(event.target.matches("input,textarea,select"))viewportSync.settle();
+});
+document.addEventListener("input",viewportSync.request);
+el("instruction").addEventListener("pointerdown",viewportSync.settle);
+
+// If banners or attachments exhaust the space, scroll only the outer stack.
+// The message history and the textarea keep their own independent positions.
+function keepComposerVisible(){
+  if(document.activeElement!==el("instruction")||!document.body.classList.contains("keyboard-open"))return;
+  const stack=document.querySelector(".conversation"),form=el("composer").getBoundingClientRect();
+  const bottom=stack.getBoundingClientRect().bottom;
+  if(form.bottom>bottom+1)stack.scrollTop+=Math.ceil(form.bottom-bottom);
 }
-window.visualViewport?.addEventListener("resize",fitViewport);window.visualViewport?.addEventListener("scroll",fitViewport);
-window.addEventListener("resize",fitViewport);window.addEventListener("orientationchange",()=>{keyboard.reset();fitViewport();});
-document.addEventListener("focusin",fitViewport);document.addEventListener("focusout",fitViewport);
+if(window.ResizeObserver){
+  const observer=new ResizeObserver(keepComposerVisible);
+  for(const target of document.querySelectorAll(".conversation,.composer-area,#composer,#photo-drafts,#control-status"))observer.observe(target);
+}
 CompanionShell.installKeyboard({isMobile:mobile});
 conversationScroll=CompanionConversation.scroller(el("messages"),{changed:()=>{updateJump();scheduleMarkViewed();}});
 // Keep the keyboard and draft selection in place when jumping while writing.
@@ -796,7 +819,7 @@ el("jump-latest").addEventListener("pointerdown",event=>{
   if(document.activeElement===el('instruction'))event.preventDefault();
 });
 el("jump-latest").addEventListener("click",jumpLatest);
-fitViewport();
+viewportSync.request();
 
 function visibleChats(){
   const query = el("search").value.trim().toLowerCase();
