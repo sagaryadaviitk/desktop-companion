@@ -155,6 +155,8 @@ The returned link opens through the configured phone gateway. The Mac keeps the 
 
 ### Automatic chat outputs on this Mac
 
+On a fresh Mac, run `manage.py setup --with-movies` using your Companion Python to allow supported assistant-linked files under `~/Movies` for all paired browsers. This is optional. It streams originals and leaves existing folder policies unchanged.
+
 To make existing and future assistant links work on paired browsers, create a private `.state/chat-outputs.json` in the installed checkout. Replace the sample folder with a dedicated output directory. Only include folders whose linked files you want every paired browser to see.
 
 ```json

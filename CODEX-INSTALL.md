@@ -14,6 +14,8 @@ Tell Codex to install GitHub `main` on **this Mac**, or give it the exact Compan
    "$COMPANION_PYTHON" manage.py setup
    ```
 
+   **Offer optional Movies access before setup.** Explain that all paired browsers can open supported files linked by assistant replies under this Mac’s `~/Movies`. Only with consent, append `--with-movies` to the setup command. Preserve any existing policy and follow [setup instructions](SETUP.md#install).
+
    **Offer mobile question replies on fresh installs and upgrades.** Check the optional reader line in doctor. Explain that `"$COMPANION_PYTHON" manage.py enable-mobile-answers` adds a Codex instruction across projects on this Mac. Run it only with the operator’s consent, from the permanent installation. Never copy another Mac’s instructions or use a reader reply as permission. Follow [mobile question setup](SETUP.md#mobile-question-replies) and verify a new local chat with a unique phone answer.
 
 4. **Configure this Mac's tunnel for remote access.** Skip this step for local-only use. Set `COMPANION_HOSTNAME` to the new hostname the operator controls. Confirm it is free in the intended Cloudflare zone. Set `COMPANION_TUNNEL_NAME` to a unique new tunnel name. Use this Mac's Cloudflare session. Capture the UUID reported by the create command as `COMPANION_TUNNEL_ID`. If resuming, verify the existing mapping before continuing. Keep credentials and pairing local.
