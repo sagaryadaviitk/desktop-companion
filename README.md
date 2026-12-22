@@ -123,6 +123,7 @@ Keep machine-specific diagnostics in ignored/private local files. Never copy the
 ### Send, queue, and Archive
 
 - Tap the composer arrow on an idle chat to send. Companion attempts a direct start if the Mac confirms a writable owner. When the chat is working, has earlier queued messages, or the live connection is unavailable, Send joins that chat’s native queue. Other chats continue independently.
+- For new ordinary sends (including first messages and photos), the Mac records a pickup request alongside the verified queue receipt. It waits for recorded work to finish and checks the exact chat and queue IDs again before asking the running desktop to open that chat, or resuming it through its existing shared server. It never creates a second execution server. Automatic pickup pauses for unrelated or edited items. Attempts back off with jitter, up to five per item per desktop process within 24 hours. A web restart retains the attempt count. An unresponsive desktop can still leave a message queued. Do not send another copy.
 - **Queued on Mac** confirms storage. Confirm delivery when the message appears in the conversation. On the tested standard Mac launch the live owner refused the connection, so idle delivery used the desktop queue and took a few seconds. [Measured behavior and test scope](COMPATIBILITY.md#december-3-standard-desktop-check)
 - While you type a queued follow-up, the phone can ask Companion to prepare an empty queue client for up to one minute. The request contains no draft text, photos or chat ID. The next text or photo queue submission can reuse this client once. Sending starts before the conversation is redrawn. Acknowledgement wakes the conversation refresh immediately. Codex controls when it picks up the message.
 - While a reply is in progress, the same arrow queues a follow-up for after the current reply. The composer explains when it will run. To stop the current reply, use Stop in the desktop app.
@@ -153,6 +154,8 @@ To attach a local HTML report or another supported file, run this in the install
 The returned link opens through the configured phone gateway. The Mac keeps the selected file in its private response store, up to 32 MiB per file. HTML can use inline styles, scripts, and embedded images. Use repeatable `--asset` arguments for local stylesheets, scripts, and images. PDFs, office files, images, audio and video are also supported. For larger videos, link the original in [an approved output folder](#automatic-chat-outputs-on-this-mac). External images in Markdown have a tap-to-open link.
 
 ### Automatic chat outputs on this Mac
+
+On a fresh Mac, run `manage.py setup --with-movies` using your Companion Python to allow supported assistant-linked files under `~/Movies` for all paired browsers. This is optional. It streams originals and leaves existing folder policies unchanged.
 
 To make existing and future assistant links work on paired browsers, create a private `.state/chat-outputs.json` in the installed checkout. Replace the sample folder with a dedicated output directory. Only include folders whose linked files you want every paired browser to see.
 

@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import random
+import plistlib
 import shutil
 import sqlite3
 import subprocess
@@ -41,7 +43,7 @@ from response_assets import ResponseAssets, attached_raster_path
 from transcript import SessionTail, merge_tail, owner_tail, public_item
 from promotions import QueuePromotions
 from photos import PhotoStore, PhotoError
-from new_chat import NewChat,PERSONAL_WORKSPACE,prompt_title
+from new_chat import CHAT_ID,NewChat,PERSONAL_WORKSPACE,prompt_title
 from configuration import load as load_configuration
 from system_status import read_record
 from media import MediaStore, byte_range
@@ -965,10 +967,15 @@ class CommandJournal:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.clock = clock
+        self.pickup = None
         self.answers = AnswerReceiver()
         self.tails = {}
         self.active = {}
         with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("""CREATE TABLE IF NOT EXISTS pickups(
+                command TEXT PRIMARY KEY, thread TEXT NOT NULL, item TEXT NOT NULL,
+                expires INTEGER NOT NULL, owner_pid INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(thread,item))""")
             connection.execute("CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)")
         self.path.chmod(0o600)
 
@@ -1074,9 +1081,118 @@ class CommandJournal:
                 if error.retryable and not error.uncertain:result['retryable']=True
             if reconcile_queue_id is not None:
                 self.reconcile_queue_answer(connection, reconcile_queue_id, result)
+            # Only this dispatch may opt in. Never infer wake targets from old receipts.
+            wake = result.pop('_wake_target', None)
+            if (self.pickup and wake and result.get('state')=='queued'
+                    and wake==payload.get('thread_id') and CHAT_ID.fullmatch(wake)
+                    and THREAD_ID.fullmatch(result.get('queue_item_id') or '')):
+                connection.execute("INSERT OR IGNORE INTO pickups(command,thread,item,expires) VALUES (?,?,?,?)",
+                                   (command_id,wake,result['queue_item_id'],int(time.time())+86400))
             connection.execute("UPDATE commands SET result=? WHERE id=?", (json.dumps(result), command_id))
             connection.commit()
+            if wake and self.pickup:self.pickup.signal.set()
             return result
+
+
+def desktop_app_pid():
+    # The app can change its short process name to Codex; its executable path is stable.
+    result = subprocess.run(["/bin/ps","-axo","pid=,comm="],capture_output=True,text=True,timeout=3)
+    app=load_configuration().app_path()
+    try:executable=plistlib.loads((app/'Contents/Info.plist').read_bytes()).get('CFBundleExecutable',app.stem)
+    except (OSError,ValueError):executable=app.stem
+    if result.returncode:return None
+    for line in result.stdout.splitlines():
+        fields=line.split(None,1)
+        if len(fields)==2 and fields[0].isdigit() and fields[1]==str(app/'Contents/MacOS'/executable):
+            return int(fields[0])
+    return None
+
+
+class Pickup:
+    """One event-driven worker for recently acknowledged ordinary sends only."""
+    def __init__(self,journal,history,bridge,shared,opener,generation):
+        self.journal,self.history,self.bridge=journal,history,bridge
+        self.shared,self.opener=shared,opener
+        self.generation=generation
+        self.signal=threading.Event()
+        journal.pickup=self
+
+    def eligible(self,thread,items):
+        if self.history.is_archived(thread):return 'drop'
+        with readonly_db(self.history.home/'queue_1.sqlite') as db:
+            rows=db.execute('SELECT id,created_at_ms,updated_at_ms FROM queued_items WHERE thread_id=? ORDER BY queue_order LIMIT 101',(thread,)).fetchall()
+        pending=[row[0] for row in rows]
+        if not pending:return 'drop'
+        if len(pending)<=100 and set(pending).isdisjoint(items):return 'drop'
+        if len(pending)>100 or not set(pending)<=items:return 'wait'
+        if any(row[2] is not None and row[2]!=row[1] for row in rows):return 'wait'
+        with readonly_db(self.history.history) as db:
+            turn=db.execute('SELECT status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',(thread,)).fetchone()
+        if turn and turn[0] not in ('completed','failed','interrupted'):return 'wait'
+        return pending[0]
+
+    def check(self,thread):
+        with self.journal.in_order(('chat',thread)), closing(sqlite3.connect(self.journal.path)) as db, db:
+            db.execute('DELETE FROM pickups WHERE thread=? AND expires<=?',(thread,int(time.time())))
+            db.commit()
+            items={item:(attempts,pid) for item,attempts,pid in db.execute(
+                'SELECT item,attempts,owner_pid FROM pickups WHERE thread=?',(thread,))}
+            if not CHAT_ID.fullmatch(thread) or not items or not self.bridge.availability()['available']:return None
+            head=self.eligible(thread,items.keys())
+            if head=='drop':
+                db.execute('DELETE FROM pickups WHERE thread=?',(thread,))
+                return None
+            if head=='wait':return 5
+            count,pid=items[head]
+            # A relaunched app can receive a fresh wake even if the old one
+            # exhausted its budget. Never launch an app during background recovery.
+            generation=self.generation()
+            if not generation:return 20
+            if pid!=generation:
+                db.execute('UPDATE pickups SET attempts=0,owner_pid=? WHERE thread=? AND item=?',(generation,thread,head))
+                count=0
+            if count>=5:return 60
+            def claim():
+                if self.eligible(thread,items.keys())!=head:return False
+                changed=db.execute('UPDATE pickups SET attempts=attempts+1 WHERE thread=? AND item=? AND attempts=?',
+                                   (thread,head,count)).rowcount
+                db.commit()
+                return bool(changed)
+            db.commit()
+            # Resume only on the existing desktop server. A private stdio
+            # process would own the turn and lose the desktop approval channel.
+            if self.shared.present():
+                with self.shared.client() as client:
+                    current=client.call('thread/read',{'threadId':thread,'includeTurns':False})['thread']
+                    if current.get('id')!=thread or current.get('status',{}).get('type') not in ('idle','notLoaded'):return 8
+                    if claim():
+                        client.call('thread/resume',{'threadId':thread,'excludeTurns':True})
+            elif claim():
+                try:
+                    self.opener(thread)
+                except (OSError,subprocess.SubprocessError):
+                    pass  # Navigation can time out after delivery. Recheck the item.
+
+            return min(60,4*2**count)
+
+    def run(self):
+        due={}
+        while True:
+            self.signal.clear()
+            try:
+                with closing(sqlite3.connect(self.journal.path)) as db:
+                    targets=dict(db.execute('SELECT thread,MAX(rowid) FROM pickups GROUP BY thread'))
+                due={t:d for t,d in due.items() if targets.get(t)==d[0]}
+                for thread in targets:
+                    if thread in due and due[thread][1]>time.monotonic():continue
+                    try:delay=self.check(thread)
+                    except (OSError,sqlite3.Error,RuntimeUnavailable,subprocess.SubprocessError,ValueError,KeyError,TypeError,AttributeError):
+                        delay=12
+                    if delay is None:due.pop(thread,None)
+                    else:due[thread]=(targets[thread],time.monotonic()+delay*random.uniform(.85,1.15))
+                self.signal.wait(max(0,min(d[1] for d in due.values())-time.monotonic()) if due else None)
+            except sqlite3.Error:
+                self.signal.wait(10)
 
 
 class CompanionServer(ThreadingHTTPServer):
@@ -1293,6 +1409,8 @@ class Handler(BaseHTTPRequestHandler):
                         if not payload.get('queue_if_offline'):
                             raise ControlError(str(error), retryable=True) from error
                 receipt=self.server.bridge.send(thread_id,message,photos=paths) if paths else self.server.bridge.send(thread_id,message)
+                if self.server.journal.pickup:
+                    return {**receipt,'_wake_target':thread_id,'message':'First message queued on Mac. Waiting for pickup.'}
                 receipt['message']='First message queued on your Mac.' if result.get('desktop_opened') else 'First message queued. Open this chat on your Mac to start it.'
                 return receipt
             except RuntimeUnavailable as error:raise ControlError(str(error),uncertain=True) from error
@@ -2139,6 +2257,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(409,{"state":"rejected","message":"Restore this archived chat in the desktop app before queueing instructions."})
         def enqueue(open_desktop=False):
             receipt = self.server.bridge.send(thread_id,message,photos=photo_paths) if photo_paths else self.server.bridge.send(thread_id,message)
+            if self.server.journal.pickup and mode in ('auto','send','queue_and_open'):
+                return {**receipt,'_wake_target':thread_id,'message':'Queued on Mac. Waiting for pickup.'}
             if open_desktop:
                 receipt['desktop_opened'] = False
                 try:
@@ -2234,6 +2354,8 @@ def main():
     server = CompanionServer(("127.0.0.1", args.port), history, bridge, journal, access=access, settings=settings, gateway_port=gateway.server_port, inbox=inbox, account=account, runtime=runtime,photos=photos,new_chat=new_chat,read_cache=reads)
     listener = None
     if bridge.availability()['available']:
+        pickup=Pickup(journal,history,bridge,runtime.shared,new_chat.opener,desktop_app_pid)
+        threading.Thread(target=pickup.run,name='queue-pickup',daemon=True).start()
         permissions = permission_bridge.PermissionBridge(history.permission_current, redact)
         try:
             listener = permission_bridge.listen(ROOT / '.state' / 'permissions.sock', permissions)

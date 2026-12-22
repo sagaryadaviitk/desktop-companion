@@ -43,6 +43,8 @@ With an official Python installer or another environment, set `COMPANION_PYTHON`
 "$COMPANION_PYTHON" manage.py setup
 ```
 
+For optional Movies access, add `--with-movies` to the setup command above after reviewing which files to share. Every paired browser can open supported files under this Mac’s `~/Movies` linked in past and future assistant replies. The directory must exist without symlinks. If another policy exists, [edit the folder list](README.md#automatic-chat-outputs-on-this-mac) instead. Omit the flag to leave access unchanged.
+
 Doctor reads schema metadata and checks required CLI queue flags with bounded `--help`; it does not send a question, read credential files, change history, or certify current sign-in/live IPC. Required history-column failures need a compatible app/adapter, not manual database edits. If you will not build the control app, use `manage.py doctor --without-app` and `manage.py setup --without-app` instead of the two commands above. A successful doctor run is the start of the [acceptance checklist](COMPATIBILITY.md#destination-mac-acceptance-checklist).
 
 The setup prepares local configuration and builds **Desktop Companion.app** in your own Applications folder. It does not create login startup or start the web service. Raycast can open the app by name. `"$COMPANION_PYTHON" manage.py setup --without-app` skips the native build; background installation remains a separate explicit step below.

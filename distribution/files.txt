@@ -72,6 +72,7 @@ tests/test_markdown_images.cjs
 tests/test_media.py
 tests/test_media_ui.cjs
 tests/test_mobile_transcript.py
+tests/test_movies_setup.py
 tests/test_native_policies.py
 tests/test_new_chat.cjs
 tests/test_new_chat.py

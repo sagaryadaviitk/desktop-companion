@@ -208,6 +208,30 @@ def wait_for_replies(seconds, port=8765):
     print('Answer wait expired.',flush=True)
 
 
+def enable_movies():
+    """Create a fresh opt-in only. Never replace an existing folder policy."""
+    movies = Path.home() / 'Movies'
+    if not movies.is_dir() or movies.resolve() != movies:
+        raise SystemExit('Movies must be an existing local directory without symlinks.')
+    state = ROOT / '.state'
+    state.mkdir(mode=0o700, exist_ok=True)
+    if state.is_symlink():
+        raise SystemExit('Refusing a linked state directory.')
+    settings = state / 'chat-outputs.json'
+    with tempfile.NamedTemporaryFile(mode='w', dir=state) as tmp:
+        json.dump({'folders': [str(movies)], 'browser_snapshots': False}, tmp)
+        tmp.flush()
+        try:
+            os.link(tmp.name, settings)
+        except FileExistsError:
+            if not settings.is_symlink() and settings.is_file():
+                from response_assets import ResponseAssets
+                if movies in ResponseAssets(state / 'responses', None).output_folders():
+                    return
+            raise SystemExit('Existing chat-outputs.json preserved. Review and add Movies manually per README.')
+    print('Enabled assistant-linked files in Movies for paired browsers.')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);commands=parser.add_subparsers(dest='command',required=True)
     wait=commands.add_parser('wait-for-replies',help='Receive mobile answers in the current asking Codex chat')
@@ -217,6 +241,8 @@ def main():
     check.add_argument('--without-app',action='store_true',help='Skip native build-tool checks to prepare without the native control app')
     configure=commands.add_parser('configure');configure.add_argument('--hostname');configure.add_argument('--tunnel-id');configure.add_argument('--desktop-app');configure.add_argument('--local',action='store_true')
     setup=commands.add_parser('setup');setup.add_argument('--without-app',action='store_true',help='Skip building the native control app during preparation')
+    setup.add_argument('--with-movies', action='store_true',
+                       help='Allow paired browsers to open supported assistant-linked files in ~/Movies on fresh setup')
     setup.add_argument('--install-service',action='store_true',help='Explicitly install login startup after reviewing machine security requirements')
     export=commands.add_parser('bundle');export.add_argument('--output',type=Path,default=ROOT/'.state/exports/Desktop-Companion-source.zip')
     export.add_argument('--release-tag', help='Package the exact Git tag and record its commit')
@@ -256,6 +282,7 @@ def main():
     required=[check for check in checks if not (args.without_app and check['name']=='Native build tools')]
     if any(not check['ok'] for check in required):raise SystemExit(1)
     if args.command=='setup':
+        if args.with_movies:enable_movies()
         if not (ROOT/FILENAME).exists():save({'hostname':None,'tunnel_id':None,'desktop_app':None})
         if not args.without_app:subprocess.run([sys.executable,str(ROOT/'build_app.py')],check=True)
         if args.install_service:
