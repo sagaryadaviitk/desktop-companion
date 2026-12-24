@@ -56,11 +56,18 @@ test('a desktop-only verification request is visible without fake approval contr
 });
 
 test('live question counts override stale catalog questions in the To reply filter',()=>{
- const app=fs.readFileSync(__dirname+'/../web/app.js','utf8'),source=app.slice(app.indexOf('function questionCount(chat)'),app.indexOf('function approvalCount(chat)'));
+ const app=fs.readFileSync(__dirname+'/../web/app.js','utf8'),source=app.slice(app.indexOf('function questionCount(chat)'),app.indexOf('function renderApprovals()'));
  const ctx={connected:true,currentStatus:{execution:{chat:{question_count:0}}}};vm.runInNewContext(source,ctx);
  assert.equal(ctx.questionCount({id:'chat',question_count:13}),0);
  ctx.currentStatus.execution.chat.question_count=2;assert.equal(ctx.questionCount({id:'chat',question_count:13}),2);
  assert.equal(ctx.questionCount({id:'unloaded',question_count:1}),1);
+ ctx.currentStatus.execution.chat={turn_id:'new-turn',status:'working'};
+ assert.equal(ctx.questionCount({id:'chat',last_recorded_turn:{turn_id:'old-turn'},question_count:1}),0);
+ ctx.currentStatus.execution.chat={status:'unknown'};
+ assert.equal(ctx.questionCount({id:'chat',question_count:1}),1);
+ assert.equal(ctx.questionCount({id:'chat',archived:true,question_count:1}),0);
+ ctx.currentStatus.execution.chat={approval_count:2};
+ assert.equal(ctx.approvalCount({id:'chat',archived:true}),0);
 });
 
 test('a replaced approval or offline button cannot decide a later prompt',async()=>{

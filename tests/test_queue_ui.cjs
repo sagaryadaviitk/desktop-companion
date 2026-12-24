@@ -146,8 +146,29 @@ test('uncertain submission keeps its draft and never retries without another use
 function questionFixture(count=1,fail=false){
  const doc=document();doc.getElementById('questions-dialog').open=true;const questions=Array.from({length:count},(_,i)=>({id:'q'+i,revision:'r'+i,title:'Question '+i,options:[],delivery:'unanswered'}));
  const context={document:doc,el:id=>doc.getElementById(id),note:(tag,text,cls)=>{const n=new Element(tag);n.textContent=text;n.className=cls;return n;},selected:'chat',selectedData:{questions,control:{available:true,live:{}}},renderApprovals(){},connected:true,authVersion:0,csrf:'test',chatRequestVersion:0,questionSignature:'',questionDrafts:new Map(),questionBusy:new Set(),questionErrors:new Map(),showCommandResult(){},refreshChat:async()=>{},api:async()=>{if(fail)throw Error('Unconfirmed');return {state:'steered',message:'Accepted'};}};
- vm.runInNewContext(app.slice(app.indexOf('function renderQuestions(){'),app.indexOf("el('questions-banner').addEventListener")),context);context.renderQuestions();return {context,doc};
+ context.currentStatus=null;
+ vm.runInNewContext(app.slice(app.indexOf('function displayQuestions('),app.indexOf("el('questions-banner').addEventListener")),context);context.renderQuestions();return {context,doc};
 }
+test('a late chat response cannot reopen questions retired by a fresher desktop observation',()=>{
+ const {context:c,doc}=questionFixture(2);
+ const data=c.selectedData;
+ data.id='chat';data.last_recorded_turn={turn_id:'current'};
+ data.control.live.execution={turn_id:'current',checked_at:10};
+ const observation={checked_at:11,status:'working',turn_id:'current',async_question_ids:['q1']};
+ c.currentStatus={execution:{chat:observation}};
+ c.renderQuestions();
+ assert.equal(doc.getElementById('questions-summary').textContent,'1 question for you');
+ assert.equal(c.displayQuestions(data)[0].id,'q1');
+ assert.equal(data.questions.length,2);
+ observation.checked_at=9;
+ assert.equal(c.displayQuestions(data).length,2);
+ observation.checked_at=12;delete observation.async_question_ids;
+ assert.equal(c.displayQuestions(data).length,2);
+ observation.turn_id='new-turn';
+ c.renderQuestions();
+ assert.equal(doc.getElementById('questions-dialog').open,false);
+ assert.equal(doc.getElementById('questions-banner').hidden,true);
+});
 test('accepted final answers close the question panel; remaining questions and errors keep it open',async()=>{
  for(const [count,fail,open] of [[1,false,false],[2,false,true],[1,true,true]]){
   const f=questionFixture(count,fail),form=walk(f.doc.getElementById('question-cards')).find(n=>n.tag==='form'),textarea=form.children.find(n=>n.tag==='textarea');textarea.value='My answer';await textarea.emit('input');await form.emit('submit');assert.equal(f.doc.getElementById('questions-dialog').open,open);
@@ -217,6 +238,33 @@ test('badge counts only exact unanswered IDs present in the desktop observation'
   context.currentStatus.execution.chat.async_question_ids.push('two');
   assert.equal(context.questionCount(chat),1);
   context.connected=false;assert.equal(context.questionCount(chat),1);
+});
+
+test('the attention link and To reply agree on ordinary questions, approvals and scoped chats',()=>{
+ const {context,doc}=questionFixture();
+ const chats=[{id:'chat',question_count:2},{id:'other',question_count:1},
+  {id:'child',subagent:true,question_count:1},{id:'old',archived:true,question_count:2}];
+ Object.assign(context,{chats,catalogMore:false,currentStatus:{execution:{other:{approval_count:1},child:{approval_count:1}}}});
+ vm.runInNewContext(app.slice(app.indexOf('function mainChats()'),app.indexOf("el('other-requests').addEventListener"))+
+   app.slice(app.indexOf('function questionCount(chat)'),app.indexOf('function renderApprovals()')),context);
+ const button=doc.getElementById('other-requests');
+ assert.deepEqual([...context.waitingForReply()].sort(),['chat','other']);
+ context.updateOtherRequests();assert.equal(button.textContent,'Another chat needs attention ›');
+ context.currentStatus.execution={};context.updateOtherRequests();assert.equal(button.hidden,false);
+ chats[1].question_count=0;context.updateOtherRequests();assert.equal(button.hidden,true);
+ context.currentStatus.execution={elsewhere:{approval_count:1}};context.catalogMore=true;
+ assert.deepEqual([...context.waitingForReply()].sort(),['chat','elsewhere']);
+ context.connected=false;context.updateOtherRequests();assert.equal(button.hidden,true);
+});
+
+test('working and main counts use the same scope while dedicated archived and subagent filters still work',()=>{
+ const nodes={search:{value:''},'project-filter':{value:''},'chat-filter':{value:'working'}};
+ const ctx={chats:[{id:'work'},{id:'other',subagent:true},{id:'closed',archived:true},{id:'done'}],
+  el:id=>nodes[id],workingChat:c=>c.id!=='done',inboxView:'working'};
+ vm.runInNewContext(app.slice(app.indexOf('function visibleChats()'),app.indexOf('function renderProjects()')),ctx);
+ for(const [view,ids]of [['working',['work']],['active',['work','done']],['archived',['closed']],['subagents',['other']]]){
+  nodes['chat-filter'].value=view;assert.deepEqual([...ctx.visibleChats()].map(row=>row.id),ids);
+ }
 });
 
 test('idle mobile Send uses inline feedback and preserves a failed open warning',async()=>{

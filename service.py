@@ -386,7 +386,7 @@ def supervise():
             server_budget=RecoveryBudget();server_budget.started(now)
             awake_budget=RecoveryBudget()
             tunnel_budget=RecoveryBudget(initial_delay=30,max_delay=300,max_failures=None)
-            power_state=read_battery_state()
+            power_state=read_battery_state(for_guard=True)
             next_power_check=now+5
             awake_retry_at=recover_awake(children,0,now,awake_budget,power_state)
             tunnel_retry_at=0
@@ -405,13 +405,13 @@ def supervise():
                 server_retry_at=recover_server(children,server_retry_at,now,restart=consume_web_restart(),budget=server_budget,
                                               unhealthy=unhealthy)
                 if now>=next_power_check:
-                    power_state=read_battery_state();next_power_check=now+5
+                    power_state=read_battery_state(for_guard=True);next_power_check=now+5
                 awake_retry_at=recover_awake(children,awake_retry_at,now,awake_budget,power_state)
-                if now>=next_network_check:
+                if CONFIG.remote_enabled and now>=next_network_check:
                     state=network_state()
                     reconnect=network.observe(state,now);next_network_check=now+5
                     offline=False
-                    if CONFIG.remote_enabled and not tunnel_budget.blocked and 'tunnel' not in children:
+                    if not tunnel_budget.blocked and 'tunnel' not in children:
                         edge_dns=edge_dns_available()
                         offline=state is not None and not state[0] and not edge_dns
                         if edge_dns is not last_edge_dns:

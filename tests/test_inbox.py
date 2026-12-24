@@ -21,6 +21,55 @@ class InboxTests(unittest.TestCase):
     def chat(self,revision='a',native=None,identifier='chat'):
         return {'id':identifier,'message_revision':revision,'desktop_unread':native}
 
+    def test_paired_inbox_shows_stalled_loads_even_with_a_second_healthy_session(self):
+        pages=self.inbox.phone_pages
+        active={'one','two'}
+        with patch('inbox.time.monotonic',return_value=100) as now:
+            self.assertEqual(pages.status(active),'idle')
+            first=pages.start('one')
+            pages.rendered('one',first)
+            self.assertEqual(pages.status(active),'ready')
+            self.assertEqual(pages.status({'two'}),'idle')
+            second=pages.start('two')
+            self.assertEqual(pages.status(active),'opening')
+            now.return_value+=12
+            second=pages.start('two')
+            now.return_value+=10
+            self.assertEqual(pages.status(active),'stalled')
+            pages.rendered('two',second)
+            self.assertEqual(pages.status(active),'ready')
+            now.return_value+=70
+            self.assertEqual(pages.status(active),'idle')
+            pages.start('one')
+            now.return_value+=310
+            self.assertEqual(pages.status(active),'idle')
+
+    def test_page_failure_is_immediate_and_only_the_current_page_can_clear_it(self):
+        pages=self.inbox.phone_pages
+        with patch('inbox.time.monotonic',return_value=100) as now:
+            a=pages.start('phone')
+            pages.rendered('phone',a)
+            b=pages.start('phone')
+            pages.rendered('phone',b,failed=True)
+            pages.rendered('phone',a)
+            self.assertEqual(pages.status({'phone'}),'failed')
+            pages.rendered('phone',b)
+            self.assertEqual(pages.status({'phone'}),'ready')
+            now.return_value+=61
+            self.assertEqual(pages.status({'phone'}),'idle')
+            pages.rendered('phone',a)
+            self.assertEqual(pages.status({'phone'}),'ready')
+
+    def test_page_tracking_is_bounded_and_evicts_the_least_recent_browser(self):
+        pages=self.inbox.phone_pages
+        for i in range(64):
+            pages.start(str(i))
+        pages.rendered('0',pages.start('0'))
+        pages.start('new')
+        self.assertEqual(pages.status({'0'}),'ready')
+        self.assertEqual(pages.status({'1'}),'idle')
+        self.assertEqual(pages.status({'new'}),'opening')
+
     def test_history_timings_are_bounded_anonymous_and_expire(self):
         now=[0]
         with patch('inbox.time.monotonic',side_effect=lambda:now[0]):

@@ -51,7 +51,7 @@ from media import MediaStore, byte_range
 
 ROOT = Path(__file__).resolve().parent
 STATIC_FILES={'/':('index.html','text/html'),'/style.css':('style.css','text/css'),'/theme.css':('theme.css','text/css'),
-              **{f'/{name}.js':(f'{name}.js','text/javascript') for name in ('app','markdown','refresh','attachments','updates','new_chat','appearance','status','queue','conversation','shell','approvals')}}
+              **{f'/{name}.js':(f'{name}.js','text/javascript') for name in ('app','markdown','refresh','attachments','updates','new_chat','appearance','startup','status','queue','conversation','shell','approvals')}}
 LEGACY_MEDIA_PATHS = ('/media', '/media/')
 REPORT_POLICY="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 WEB_NAMES=sorted({name for name,_ in STATIC_FILES.values()})
@@ -171,6 +171,9 @@ def needs_history_notice(execution):
 class History:
     """Version-specific read-only adapter; internal schema changes fail visibly."""
 
+    PATCH_WINDOW = 100
+    PATCH_PREVIEW = 24_000
+
     def __init__(self, home, photos=None,personal_workspaces=None):
         self.home = Path(home).resolve()
         self.state = self.home / "state_5.sqlite"
@@ -211,12 +214,12 @@ class History:
     def active_candidates(self):
         with readonly_db(self.state) as connection:
             metadata=self._thread_metadata_columns(connection)
-            internal={row['id'] for row in connection.execute('SELECT id,agent_path,'+metadata+' FROM threads') if self._thread_kind(row)=='internal'}
+            visible={row['id'] for row in connection.execute('SELECT id,agent_path,'+metadata+' FROM threads WHERE archived=0') if self._thread_kind(row)!='internal'}
         with readonly_db(self.history) as connection:
             with closing(connection.execute("SELECT t.thread_id FROM thread_turns t JOIN (SELECT thread_id,MAX(rollout_ordinal) latest FROM thread_turns GROUP BY thread_id) l ON l.thread_id=t.thread_id AND l.latest=t.rollout_ordinal WHERE t.status='inProgress' ORDER BY t.started_at DESC")) as cursor:
                 candidates=[]
                 for row in cursor:
-                    if row[0] not in internal:candidates.append(row[0])
+                    if row[0] in visible:candidates.append(row[0])
                     if len(candidates)==12:break
                 return candidates
 
@@ -384,7 +387,7 @@ class History:
                            (turn.get('started_at') or 0)*1000,(turn.get('completed_at') or 0)*1000)
             rows=sorted(rows,key=lambda row:(recency(row),row['id']),reverse=True)[:limit]
             identifiers=[row['id'] for row in rows]
-            questions=self.questions_by_thread(connection,identifiers,statuses)
+            questions=self.questions_by_thread(connection,[row['id'] for row in rows if not row['archived']],statuses)
             for turn in statuses.values():
                 turn.pop('rollout_ordinal')
             summaries={}
@@ -404,7 +407,7 @@ class History:
             # A desktop read receipt for an older published turn cannot clear a new reply.
             value['desktop_unread']=True if receipt and receipt[0] else False if receipt and receipt[1] and receipt[1]==(value['last_recorded_turn'] or {}).get('turn_id') else None
             value['model']=redact(row['model'] or '')
-            pending = questions[row['id']]
+            pending = questions.get(row['id'],[])
             if journal is not None and pending:
                 pending = journal.question_status(row['id'], pending)
             unanswered = [q['id'] for q in pending if q['delivery'] == 'unanswered']
@@ -497,9 +500,9 @@ class History:
             turn=turns.get(identifier) if turns is not None else connection.execute('SELECT status,rollout_ordinal FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',(identifier,)).fetchone()
             if not turn or turn['status']!='inProgress':result[identifier]=[];continue
             rows=connection.execute("SELECT item_id,item_type,item_json,created_at_ms FROM thread_items "
-                                    "WHERE thread_id=? AND rollout_ordinal>=? AND (item_type='agentMessage' AND item_json LIKE '%\"questions\"%' "
-                                    "OR item_type IN ('userMessage','steeringUserMessage') AND item_json LIKE '%send_user_message_question_reply%') "
-                                    "ORDER BY rollout_ordinal",(identifier,turn['rollout_ordinal'])).fetchall()
+                                    "WHERE thread_id=? AND rollout_ordinal>=? AND (item_type='agentMessage' AND item_json LIKE '%\"async\"%' "
+                                    "OR item_type IN ('userMessage','steeringUserMessage')) "
+                                    "ORDER BY rollout_ordinal",(identifier,turn['rollout_ordinal']))
             result[identifier]=pending_questions(rows,redact)
         return result
 
@@ -684,7 +687,7 @@ class History:
                 messages, page_questions, next_before = read_page()
             activity = self._changes(connection, thread_id) if before is None else ([], [], [])
             summary=self.message_summaries(connection,[thread_id])[thread_id]
-            questions=self.questions_by_thread(connection,[thread_id])[thread_id]
+            questions=[] if thread['archived'] else self.questions_by_thread(connection,[thread_id])[thread_id]
         if page_questions:
             # History keeps the original text after the question closes. Mark
             # confirmed answers by original index without storing answer text.
@@ -717,25 +720,29 @@ class History:
         return thread
 
     def _changes(self, connection, thread_id):
-        def read():
-            # Plans and patches have independent windows. Routine commands
-            # cannot evict them. Only retain the redacted result.
-            rows = []
-            for kind, window in (('fileChange', 100), ('plan', 1)):
-                rows.extend(connection.execute(
+        def rows():
+            # Stream the independent windows. Generated patches can be several
+            # megabytes each, even when none of their text will be displayed.
+            for kind, window in (('fileChange', self.PATCH_WINDOW), ('plan', 1)):
+                yield from connection.execute(
                     'SELECT item_type,item_json,created_at_ms FROM thread_items WHERE thread_id=? AND item_type=? '
-                    'ORDER BY rollout_ordinal DESC LIMIT ?', (thread_id, kind, window)))
-            return self.public_activity(rows)
+                    'ORDER BY rollout_ordinal DESC LIMIT ?', (thread_id, kind, window))
+
+        def read():
+            return self.public_activity(rows())
 
         revision = self._item_versions(connection, [thread_id]).get(thread_id)
         if not isinstance(revision, str):
             return read()
         return self.changes_cache.get((thread_id, revision), read, ttl=15)
 
-    @staticmethod
-    def public_activity(rows):
+    @classmethod
+    def public_activity(cls, rows):
         """Allowlist recorded activity metadata; never return commands, arguments, logs or reasoning."""
-        plans=[];changes=[];seen_paths=set();patch_budget=300000
+        plans=[];changes=[];seen_paths=set();patch_budget=300_000
+        # Bound the input to redaction separately from the displayed text.
+        # Never slice a raw diff through a credential or private key.
+        scan_budget=cls.PATCH_WINDOW * cls.PATCH_PREVIEW
         for row in rows:
             try:value=json.loads(row["item_json"])
             except (ValueError,TypeError):continue
@@ -751,9 +758,16 @@ class History:
                     path=change["path"]
                     if path in seen_paths:continue
                     seen_paths.add(path)
-                    diff=redact(change.get("diff") if isinstance(change.get("diff"),str) else "")
-                    limit=min(24000,patch_budget);patch_budget-=min(len(diff),limit)
-                    changes.append({"path":redact(path),"diff":diff[:limit],"truncated":len(diff)>limit,"status":status})
+                    raw=change.get("diff") if isinstance(change.get("diff"),str) else ""
+                    limit=min(cls.PATCH_PREVIEW,patch_budget)
+                    if limit and len(raw)<=scan_budget:
+                        scan_budget-=len(raw)
+                        diff=redact(raw)
+                        preview,shortened=diff[:limit],len(diff)>limit
+                        patch_budget-=len(preview)
+                    else:
+                        preview,shortened="",bool(raw)
+                    changes.append({"path":redact(path),"diff":preview,"truncated":shortened,"status":status})
         return [],plans,changes  # Retain the activity field for older clients.
 
     def queue_contains(self, thread_id, queue_id):
@@ -1608,19 +1622,43 @@ class Handler(BaseHTTPRequestHandler):
             static = STATIC_FILES
             if parsed.path in static:
                 filename, mime = static[parsed.path]
+                build=web_build()
+                versions=parse_qs(parsed.query,keep_blank_values=True).get('v')
+                obsolete=filename!='index.html' and versions is not None and versions!=[build]
+                if self.server.remote and self.command=='GET' and (filename=='index.html' or obsolete and filename=='app.js'):
+                    # Capture a paired navigation even when no app code runs.
+                    # Static files stay public and never carry Set-Cookie.
+                    if self.headers.get('Cookie'):
+                        try:
+                            paired=self.session()
+                            if paired:
+                                self.server.inbox.phone_pages.start(paired['id'],'outdated' if obsolete else 'opening')
+                        except sqlite3.Error:
+                            pass
+                        self._browser_cookie=None
+                if obsolete:
+                    # An old Home Screen document may still be running. Never
+                    # execute a different bundle against its DOM or cache this
+                    # recovery under the old immutable URL.
+                    if filename.endswith('.css'):
+                        return self.reply(200,b'',mime)
+                    filename='startup.js'
                 data=(ROOT/'web'/filename).read_bytes()
-                if filename=='index.html':
-                    data=data.replace(b'__BUILD__',web_build().encode())
-                elif filename.endswith(('.js','.css')) and parsed.query=='v='+web_build():
+                if filename in ('index.html','startup.js'):
+                    data=data.replace(b'__BUILD__',build.encode())
+                if filename!='index.html' and parsed.query=='v='+build:
                     # Only public code addressed by this exact build is reusable.
                     return self.reply(200,data,mime,cache_control='private, max-age=86400, immutable')
                 return self.reply(200,data,mime)
             session = self.session()
             if parsed.path == "/api/auth/status":
                 ready=bool(session) if self.server.remote else True
-                auth={'remote':self.server.remote,'authenticated':ready}
+                auth={'remote':self.server.remote,'authenticated':ready,'build':web_build()}
                 if ready:
                     auth.update(csrf=session['csrf'] if session else self.server.csrf,draft_scope=session['id'] if session else 'mac')
+                    if session:
+                        outdated=self.headers.get('X-Companion-UI',auth['build'])!=auth['build']
+                        auth['inbox_page']=self.server.inbox.phone_pages.start(session['id'],'outdated' if outdated else 'opening')
                     if self.headers.get('X-Companion-Inbox') == 'preview':
                         auth['opening_rows'] = self.server.opening_rows()
                 return self.reply(200,auth)
@@ -1669,10 +1707,24 @@ class Handler(BaseHTTPRequestHandler):
                 try:return self.reply(200,self.server.photos.read(parsed.path.removeprefix('/api/photos/'),session['id'] if session else 'local'),'image/jpeg')
                 except (KeyError,FileNotFoundError):return self.reply(404,{'error':'Photo unavailable.'})
             if parsed.path == '/api/ready':
-                return self.reply(200, {'mode':'remote' if self.server.remote else 'local_preview',
-                                       'phone_setup_available':bool(self.server.access) and not self.server.remote,
-                                       'control':self.server.bridge.availability(),
-                                       'inbox_reads':self.server.inbox.recent_reads()})
+                result={'mode':'remote' if self.server.remote else 'local_preview',
+                        'phone_setup_available':bool(self.server.access) and not self.server.remote,
+                        'control':self.server.bridge.availability(),
+                        'inbox_reads':self.server.inbox.recent_reads()}
+                if session:
+                    failed=self.headers.get('X-Companion-Inbox-Failed')
+                    page=failed or self.headers.get('X-Companion-Rendered','')
+                    if re.fullmatch('[a-f0-9]{16}',page) and self.headers.get('X-Companion-UI')==web_build():
+                        self.server.inbox.phone_pages.rendered(session['id'],page,failed=bool(failed))
+                elif self.server.access:
+                    try:
+                        active={device['id'] for device in self.server.access.devices()}
+                        result['phone_inbox']=self.server.inbox.phone_pages.status(active)
+                    except sqlite3.Error:
+                        result['phone_inbox']='unknown'
+                if not self.server.remote and isinstance(self.server.runtime,DesktopRuntime):
+                    result['desktop_listener']=self.server.reads.get('desktop-listener',self.server.runtime.listener,ttl=10)
+                return self.reply(200,result)
             if parsed.path == '/api/control/status' and not self.server.remote:
                 from control import read_snapshot
                 snapshot=self.server.reads.get('control',lambda:read_snapshot(ROOT),ttl=1)
@@ -1683,7 +1735,18 @@ class Handler(BaseHTTPRequestHandler):
                 candidates=self.server.history.active_candidates()
                 execution=self.server.execution_snapshot(candidates=candidates)
                 renders=self.server.history.render_progress(candidates)
-                return self.reply(200, {"build":web_build(),"renders":renders,"execution":execution,"mode": "remote" if self.server.remote else "local_preview", "remote_access": self.server.remote, "public_origin": origin, "phone_setup_available": bool(self.server.access) and not self.server.remote, "control": self.server.bridge.availability(), "draft_scope": session["id"] if session else "mac", "csrf": session["csrf"] if session else self.server.csrf, "power":cached_power_state(), "computer_use":computer_use_snapshot(ROOT/'.state'/'computer-use-check.json'), **account, "snapshot_at": int(time.time() * 1000)})
+                power=cached_power_state(summary=self.headers.get('X-Companion-Power')=='summary')
+                return self.reply(200, {"build":web_build(),"renders":renders,"execution":execution,"mode": "remote" if self.server.remote else "local_preview", "remote_access": self.server.remote, "public_origin": origin, "phone_setup_available": bool(self.server.access) and not self.server.remote, "control": self.server.bridge.availability(), "draft_scope": session["id"] if session else "mac", "csrf": session["csrf"] if session else self.server.csrf, "power":power, "computer_use":computer_use_snapshot(ROOT/'.state'/'computer-use-check.json'), **account, "snapshot_at": int(time.time() * 1000)})
+            if parsed.path == "/api/resources":
+                try:
+                    from mac_resources import snapshot as resource_snapshot
+                    sample = self.server.reads.get("resources", lambda: resource_snapshot(ROOT), ttl=5)
+                except (ImportError, OSError):
+                    return self.reply(503, {"error": "Mac resources are unavailable."})
+                # A paired browser can be revoked while waiting for CPU ticks.
+                if self.server.remote and not self.session():
+                    return self.reply(401, {"error": "Pair this browser again.", "auth_required": True})
+                return self.reply(200, sample)
             if parsed.path=='/api/components':
                 from control import read_snapshot
                 snapshot=self.server.reads.get('control',lambda:read_snapshot(ROOT),ttl=1)
@@ -1773,8 +1836,11 @@ class Handler(BaseHTTPRequestHandler):
                     if notice:
                         live = {**live, 'execution':{**execution, 'approval_count':1, 'approvals':[notice]}}
                 value['control']['live']=live
-                active_questions=value['control']['live'].get('execution',{}).get('async_question_ids')
-                if isinstance(active_questions,list):value['questions']=[q for q in value['questions'] if q['id'] in active_questions]
+                active_questions=execution.get('async_question_ids')
+                if execution.get('turn_id') and execution['turn_id']!=(value.get('last_recorded_turn') or {}).get('turn_id'):
+                    value['questions']=[]
+                elif isinstance(active_questions,list):
+                    value['questions']=[q for q in value['questions'] if q['id'] in active_questions]
                 for approval in value['control']['live'].get('execution',{}).get('approvals',[]):
                     if approval.get('kind') == 'notice':continue
                     attempt=self.server.journal.lookup('approval-'+approval_digest([thread_id,approval['id'],approval['revision']]))
@@ -2023,15 +2089,16 @@ class Handler(BaseHTTPRequestHandler):
                                 time.sleep(.15)
                                 live=self.server.runtime.capabilities(thread_id)
                                 if live.get('steer') or live.get('send_now') or live.get('connected'):break
-                            latest=self.server.history.read_thread(thread_id)
-                            if (latest['archived'] or (latest.get('last_recorded_turn') or {}).get('turn_id')!=turn
-                                    or not any(q['id']==question_id and q['revision']==revision and q['delivery']=='unanswered'
-                                               for q in latest['questions'])):
-                                raise ControlError('The question changed. Refresh before replying.')
                     execution=live.get('execution') or {}
                     active_questions=execution.get('async_question_ids')
+                    # Connection checks may take seconds. A normal laptop reply,
+                    # queued answer, archive or turn change can arrive meanwhile.
+                    latest=self.server.history.read_thread(thread_id)
                     if (isinstance(active_questions,list) and question_id not in active_questions
-                            or execution.get('turn_id') and execution['turn_id']!=turn):
+                            or execution.get('turn_id') and execution['turn_id']!=turn
+                            or latest['archived'] or (latest.get('last_recorded_turn') or {}).get('turn_id')!=turn
+                            or not any(q['id']==question_id and q['revision']==revision and q['delivery']=='unanswered'
+                                       for q in latest['questions'])):
                         raise ControlError('This question is no longer open on your Mac. Refresh before replying.')
                     try:
                         if live.get('steer'):

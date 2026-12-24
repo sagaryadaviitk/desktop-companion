@@ -65,8 +65,34 @@ class PowerStateTests(unittest.TestCase):
         self.assertEqual(value["display_sleep_adapter_minutes"],10)
         self.assertTrue(all("status" in c.args[0] or "-g" in c.args[0] or c.args[0][0].endswith("ioreg") for c in runner.call_args_list))
 
+    def test_cached_mobile_reads_skip_desktop_preferences_and_refresh_power(self):
+        first=self.reader(lid=True,percent=20)
+        second=self.reader(lid=False,percent=19)
+        clock=Mock(return_value=10)
+        with patch.object(power,"_power_cache",power.ReadCache(clock=clock)), \
+             patch.object(power,"managed_cutoff",return_value=20), patch.object(power.subprocess,"run",first):
+            phone=power.cached_power_state(summary=True)
+            self.assertEqual(phone['battery_percent'],20)
+            self.assertTrue(phone['lid_closed'])
+            self.assertEqual(phone['low_battery_cutoff_percent'],20)
+            self.assertEqual(phone['idle_policy'],'cutoff')
+            clock.return_value=14.99
+            self.assertEqual(power.cached_power_state(summary=True),phone)
+            self.assertEqual([c.args[0][0] for c in first.call_args_list],['/usr/bin/pmset','/usr/sbin/ioreg'])
+            clock.return_value=15
+            with patch.object(power.subprocess,'run',second):
+                changed=power.cached_power_state(summary=True)
+            self.assertEqual(changed['battery_percent'],19)
+            self.assertFalse(changed['lid_closed'])
+            self.assertEqual(second.call_count,2)
+            self.assertNotIn("lock_immediate",phone)
+            with patch.object(power.subprocess,"run",self.reader(timeout=4)):
+                desktop=power.cached_power_state()
+            self.assertTrue(desktop['lock_immediate'])
+            self.assertEqual(desktop['display_sleep_adapter_minutes'],4)
+
     def test_cached_snapshots_do_not_share_mutable_caller_state(self):
-        with patch.object(power,"_cached",None),patch.object(power,"_cached_at",0),patch.object(power.time,"monotonic",return_value=10),patch.object(power,"read_power_state",return_value={"source":"battery"}) as read:
+        with patch.object(power,"_power_cache",power.ReadCache(clock=lambda:10)),patch.object(power,"read_power_state",return_value={"source":"battery"}) as read:
             value=power.cached_power_state();value["source"]="changed"
             self.assertEqual(power.cached_power_state()["source"],"battery")
         self.assertEqual(read.call_count,1)

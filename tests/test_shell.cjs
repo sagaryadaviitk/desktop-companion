@@ -4,6 +4,19 @@ function fixture({display=false,legacy=false,vibrate}={}){
  const root={window:{matchMedia:()=>media,innerHeight:800},document:doc,navigator,WeakMap,requestAnimationFrame:fn=>frames.push(fn)};
  vm.runInNewContext(fs.readFileSync(__dirname+'/../web/shell.js','utf8'),root);return {ui:root.window.CompanionShell,doc,media,frames};
 }
+test('short landscape windows get the same single-pane controls with touch or a mouse',()=>{
+ const read=name=>fs.readFileSync(__dirname+'/../web/'+name,'utf8');
+ const query=read('app.js').match(/const phoneLayout=window\.matchMedia\("([^"]+)"/)[1];
+ assert.equal(query,'(max-width:760px), (max-height:600px)');
+ for(const file of ['style.css','theme.css']){
+  const rules=read(file).match(/@media\s*\(max-width:760px\),\s*\(max-height:600px\)[^{]*/g);
+  assert.ok(rules?.length);
+  for(const rule of rules)assert.equal(rule.replace(/^@media/,'').trim(),query);
+ }
+ const html=read('index.html'),group=html.slice(html.indexOf('<div class="conversation-body">'),html.indexOf('<div class="composer-area">'));
+ for(const id of ['reading-area','pending','approvals-banner','questions-banner'])assert.ok(group.includes('id="'+id+'"'));
+ assert.match(read('style.css'),/\.conversation-body \{[^}]*overflow-y:auto/);
+});
 test('Home Screen mode detects display-mode and the iOS legacy flag and follows changes',()=>{
  for(const options of [{display:true},{legacy:true}]){const f=fixture(options);assert.equal(f.ui.standalone(),true);assert.equal(f.doc.documentElement.dataset.standalone,'true');}
  const f=fixture();assert.equal(f.ui.standalone(),false);f.media.matches=true;f.media.change();assert.equal(f.doc.documentElement.dataset.standalone,'true');

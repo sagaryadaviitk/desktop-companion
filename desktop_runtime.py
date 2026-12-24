@@ -285,13 +285,15 @@ class DesktopClient:
         if history.get('kind')=='canonical':turns=list(history.get('history',{}).get('entitiesByKey',{}).values())
         if on_transcript is not None:on_transcript(turns)
         active=[t for t in turns if isinstance(t,dict) and t.get('status')=='inProgress' and t.get('turnId')]
-        turn=max(active,key=lambda t:t.get('turnStartedAtMs') or 0,default={}).get('turnId')
-        latest=max(enumerate(turns),key=lambda pair:(pair[1].get('turnStartedAtMs') or 0,pair[0]),default=(0,{}))[1]
-        question_ids=live_question_ids(latest) if runtime=='active' else []
+        current=max(reversed(active),key=lambda t:t.get('turnStartedAtMs') or 0,default={})
+        turn=current.get('turnId')
         result={'status':'working' if runtime=='active' else 'idle' if runtime=='idle' else 'unknown',
                 'turn_id':turn if runtime=='active' else None,'checked_at':int(time.time()*1000),
-                'approval_count':len([r for r in pending_requests(state) if r.get('params',{}).get('threadId')==thread_id]),'question_count':len(question_ids),
-                'async_question_ids':question_ids}
+                'approval_count':len([r for r in pending_requests(state) if r.get('params',{}).get('threadId')==thread_id])}
+        # An unloaded owner or a partial turn has no evidence of dismissal.
+        if runtime=='idle' or runtime=='active' and isinstance(current.get('items'),list):
+            ids=live_question_ids(current) if runtime=='active' else []
+            result.update(question_count=len(ids),async_question_ids=ids)
         if include_approvals:
             result['approvals']=approval_views(state,owner,redact)
         elif result['approval_count']:
@@ -331,6 +333,16 @@ class DesktopRuntime:
     def client(self,timeout=5):
         if not self.present():raise RuntimeUnavailable(self.REASON)
         return self.client_factory(self.socket,timeout=timeout)
+
+    def listener(self):
+        """Check the existing transports without selecting, resuming or reading a chat."""
+        for name, connect in (('native', self.client), ('shared', self.shared.client)):
+            try:
+                with connect(timeout=.25):
+                    return name
+            except (OSError, ValueError, RuntimeUnavailable):
+                continue
+        return 'unavailable'
 
     @staticmethod
     def owner(client, thread_id):
