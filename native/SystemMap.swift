@@ -10,11 +10,11 @@ struct SystemMap: View {
     @StateObject private var selection = SystemMapSelection()
     private var selected: String? { selection.selected }
     private let path = ["phone", "cloudflare", "tunnel", "desktop", "server", "gateway"]
-    private let support = ["network", "background", "awake", "lid", "history", "access", "queue"]
+    private let support = ["inbox", "network", "background", "awake", "lid", "history", "access", "queue"]
     private let labels = ["phone":"Phone access", "cloudflare":"Cloudflare edge", "tunnel":"Tunnel connector", "desktop":"ChatGPT", "server":"Companion", "gateway":"Protected gateway"]
     private func item(_ id: String) -> Component? { components.first { $0.id == id } }
     private var readyCount: Int { components.filter { $0.state == "ready" }.count }
-    private var current: Component? { item(selected ?? "") ?? components.first { $0.state == "warning" || $0.state == "stopped" } ?? components.first }
+    private var current: Component? { item(selected ?? "") ?? components.first { $0.state == "warning" || $0.state == "stopped" } ?? item("inbox") ?? components.first }
     private func linkReady(_ a: String, _ b: String) -> Bool { item(a)?.state == "ready" && item(b)?.state == "ready" }
 
     var body: some View {
@@ -85,7 +85,7 @@ struct SystemMap: View {
                     VStack(spacing: 8) {
                         Image(systemName: component.icon).font(.system(size: 22)).frame(height: 26)
                         Text(labels[component.id] ?? component.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                        HStack(spacing: 4) { Image(systemName: component.state == "ready" ? "checkmark.circle.fill" : "exclamationmark.circle.fill"); Text(stateLabel(component.state)) }.font(.system(size: 10, weight: .medium))
+                        HStack(spacing: 4) { Image(systemName: component.state == "ready" ? "checkmark.circle.fill" : ["idle", "opening", "unknown"].contains(component.state) ? "clock" : "exclamationmark.circle.fill"); Text(stateLabel(component.state)) }.font(.system(size: 10, weight: .medium))
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }.foregroundStyle(color).background(color.opacity(0.055), in: RoundedRectangle(cornerRadius: compact ? 10 : 15))

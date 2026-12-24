@@ -6,7 +6,7 @@ import struct
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 from desktop_runtime import DesktopClient, DesktopRuntime,DesktopSnapshotTooLarge,claim_queued_message,queue_photo_message,QueueNotClaimed
 from runtime import RuntimeUnavailable
@@ -50,6 +50,30 @@ class QueueClaimTests(unittest.TestCase):
 
 
 class DesktopRuntimeTests(unittest.TestCase):
+    def test_incomplete_owner_snapshots_cannot_erase_pending_history_questions(self):
+        item={'type':'agentMessage','id':'call','delivery':'async','questions':[{'title':'Ready?'}]}
+        turn={'turnId':'turn','status':'inProgress'}
+        for runtime,turns,count in [
+                ('active',[],None),('notLoaded',[],None),('systemError',[],None),
+                ('active',[turn],None),('active',[dict(turn,items=[])],0),
+                ('active',[dict(turn,items=[item])],1),('idle',[dict(turn,items=[item])],0)]:
+            state={'threadRuntimeStatus':{'type':runtime},'turns':turns}
+            client=MagicMock()
+            client.conversation_state.return_value=state
+            result=DesktopClient.execution_state(client,'chat-1','owner')
+            self.assertEqual(result.get('question_count'),count)
+            self.assertEqual('async_question_ids' in result,count is not None)
+
+    def test_live_health_requires_a_handshake_without_opening_or_reading_a_chat(self):
+        self.assertEqual(self.runtime.listener(),'native')
+        with patch.object(self.runtime,'client',side_effect=ConnectionRefusedError()), patch.object(self.runtime,'shared',MagicMock()) as shared:
+            self.assertEqual(self.runtime.listener(),'shared')
+            shared.client.assert_called_once_with(timeout=.25)
+            shared.loaded.assert_not_called()
+            shared.client.side_effect=RuntimeUnavailable('not listening')
+            self.assertEqual(self.runtime.listener(),'unavailable')
+            self.assertEqual(self.atomic_calls,[])
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.home=Path(self.temp.name)
         (self.home/'ipc').mkdir(mode=0o700);self.path=self.home/'ipc/ipc.sock'

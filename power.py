@@ -4,16 +4,15 @@ from pathlib import Path
 import plistlib
 import re
 import subprocess
-import threading
 import time
 from xml.parsers.expat import ExpatError
+
+from read_cache import ReadCache
 
 
 IDLE_POLICY = Path.home() / "Library/Application Support/Desktop Companion/idle-sleep-policy"
 AWAKE_COMMAND = ["/usr/bin/caffeinate", "-is"]
-_cache_lock = threading.Lock()
-_cached = None
-_cached_at = 0.0
+_power_cache = ReadCache(capacity=2)
 
 
 def read_idle_policy():
@@ -53,9 +52,12 @@ def managed_cutoff(path=None, now=None):
     return None
 
 
-def read_battery_state(runner=None):
+def read_battery_state(runner=None, *, for_guard=False):
     runner = runner or subprocess.run
     state = {"idle_policy": read_idle_policy(), "source": "unknown", "battery_percent": None, "charging": None}
+    # Always re-read the saved preference. Only the cutoff needs telemetry.
+    if for_guard and state["idle_policy"] in ("off", "always"):
+        return state
     try:
         result = runner(["/usr/bin/pmset", "-g", "batt"], capture_output=True, text=True, timeout=3)
         if result.returncode == 0 and isinstance(result.stdout, str):
@@ -74,12 +76,10 @@ def read_battery_state(runner=None):
     return state
 
 
-def read_power_state(runner=None):
+def read_power_state(runner=None, *, summary=False):
     runner = runner or subprocess.run
     state = {"source":"unknown","battery_percent":None,"charging":None,"lid_closed":None,
-             "closed_lid_enabled":None,"lock_immediate":None,
-             "display_sleep_battery_minutes":None,"display_sleep_adapter_minutes":None,
-             "checked_at":time.time()}
+             "closed_lid_enabled":None,"checked_at":time.time()}
     state.update(read_battery_state(runner))
     state["low_battery_cutoff_percent"] = managed_cutoff()
     try:
@@ -92,6 +92,9 @@ def read_power_state(runner=None):
                     if type(value) is bool:state[target]=value
     except (OSError,ValueError,TypeError,ExpatError,subprocess.SubprocessError):
         pass
+    if summary:
+        return state
+    state.update(lock_immediate=None,display_sleep_battery_minutes=None,display_sleep_adapter_minutes=None)
     try:
         result=runner(["/usr/sbin/sysadminctl","-screenLock","status"],capture_output=True,text=True,timeout=3)
         output=(result.stdout or "")+"\n"+(result.stderr or "")
@@ -115,13 +118,9 @@ def read_power_state(runner=None):
     return state
 
 
-def cached_power_state():
-    global _cached,_cached_at
-    with _cache_lock:
-        now=time.monotonic()
-        if _cached is None or now-_cached_at >= 5:
-            _cached=read_power_state();_cached_at=time.monotonic()
-        return dict(_cached)
+def cached_power_state(*, summary=False):
+    # Desktop preferences are read separately and never inferred from mobile data.
+    return _power_cache.get(summary, lambda: read_power_state(summary=summary), ttl=5)
 
 
 def read_guard(supervisor,runner=None):

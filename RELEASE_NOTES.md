@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Mac status** adds an on-demand CPU, memory and disk snapshot. Mobile power checks skip desktop-only preferences. The idle guard skips battery commands for fixed policies, and local-only supervision skips tunnel network checks. The Mac app updates its freshness indicator only when it changes. Follow the [update table](README.md#after-pulling-an-update) for the web process, supervisor and native app. Existing release archives are unchanged.
+
 - Dispatch messages before redrawing the chat, reuse the prepared client for queued photos, and wake active conversation reads on macOS session changes. Run `python3 service.py restart-web` after updating, then refresh the phone.
 
 - After pairing verification, display a recent inbox while the Mac refreshes it. First visits can show a longer text excerpt immediately. The complete transcript and actions still require a live read.

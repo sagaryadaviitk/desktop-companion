@@ -96,9 +96,16 @@ final class ControlModel: ObservableObject {
         configuration.timeoutIntervalForResource = 4
         return URLSession(configuration: configuration)
     }()
-    @Published private var statusReadFailed = false
-    @Published private var statusClock = Date()
-    var statusStale: Bool { !StatusFreshness.isFresh(checkedAt: snapshot?.checked_at, failed: statusReadFailed, now: statusClock.timeIntervalSince1970) }
+    private var statusReadFailed = false
+    @Published private(set) var statusStale = true
+
+    // Check the expiration boundary even while busy, but avoid invalidating
+    // the entire window on each tick when the displayed state is unchanged.
+    private func updateFreshness(at now: Date) {
+        let stale = !StatusFreshness.isFresh(checkedAt: snapshot?.checked_at, failed: statusReadFailed, now: now.timeIntervalSince1970)
+        if stale != statusStale { statusStale = stale }
+    }
+
     var components: [Component] { (snapshot?.components ?? []).map { item in
         guard statusStale else { return item }
         return Component(id: item.id, title: item.title, state: "unknown", detail: "Current status unavailable. Last recorded: " + item.detail, icon: item.icon, action: item.action, action_title: item.action_title)
@@ -154,9 +161,10 @@ final class ControlModel: ObservableObject {
     }
 
     func refresh(force: Bool = true) {
-        statusClock = Date()
+        let now = Date()
+        updateFreshness(at: now)
         guard !refreshing, !busy else { return }
-        guard force || statusClock >= nextStatusRead else { return }
+        guard force || now >= nextStatusRead else { return }
         refreshing = true
         let generation = actionGeneration
         request("status") { [weak self] reply in
@@ -169,7 +177,7 @@ final class ControlModel: ObservableObject {
                 self.snapshot = value
                 if self.statusReadFailed { self.notice = "Connection restored. Status is current."; self.error = false }
                 self.statusReadFailed = false
-                self.statusClock = Date()
+                self.updateFreshness(at: Date())
                 if let expected = self.expectedPowerSettings, value.power?.matches(expected) == true {
                     self.expectedPowerSettings = nil
                     self.notice = "Power preferences verified. " + expected.summary
@@ -192,7 +200,7 @@ final class ControlModel: ObservableObject {
                 self.statusFailures = min(self.statusFailures + 1, 16)
                 self.nextStatusRead = Date().addingTimeInterval(StatusRetry.delay(failures: self.statusFailures, random: Double.random(in: 0...1)))
                 self.statusReadFailed = true
-                self.statusClock = Date()
+                self.updateFreshness(at: Date())
                 self.notice = "Current status is unavailable. Previous readings are shown as unknown; try Refresh before choosing recovery."
                 self.error = true
             }
@@ -412,6 +420,8 @@ func stateLabel(_ state: String) -> String {
     case "ready": return "Ready"
     case "warning": return "Attention"
     case "stopped": return "Offline"
+    case "opening": return "Loading"
+    case "idle": return "Unconfirmed"
     case "pending": return "Unused"
     default: return state.capitalized
     }
@@ -443,11 +453,13 @@ struct ControlView: View {
     private var powerSettingsApplied: Bool {
         !model.statusStale && model.snapshot?.power?.matches(selectedPowerSettings) == true
     }
-    private var attentionCount: Int { model.components.filter { $0.state == "warning" || $0.state == "stopped" }.count }
+    private var attentionCount: Int { model.components.filter { ["warning", "stopped", "unknown"].contains($0.state) }.count }
+    private var unconfirmed: Bool { model.components.contains { ["opening", "idle"].contains($0.state) } }
     private var overviewTitle: String {
         guard model.snapshot != nil else { return "Checking your system" }
         if model.statusStale { return "Current status unavailable" }
         if attentionCount > 0 { return "\(attentionCount) component\(attentionCount == 1 ? "" : "s") need\(attentionCount == 1 ? "s" : "") attention" }
+        if unconfirmed { return model.snapshot?.summary?.title ?? "Waiting for confirmation" }
         return model.components.allSatisfy { $0.state == "ready" } ? "All components are ready" : "Your available services are ready"
     }
     private var page: String { model.page }
@@ -553,7 +565,8 @@ struct ControlView: View {
     private var overview: some View {
         VStack(alignment: .leading, spacing: 22) {
             HStack(spacing: 17) {
-                Image(systemName: model.statusStale ? "questionmark.circle" : model.snapshot?.running != true ? "power" : attentionCount == 0 ? "checkmark.shield" : "exclamationmark.triangle").font(.system(size: 30)).foregroundStyle(model.statusStale ? Color.secondary : attentionCount > 0 ? CompanionTheme.warning : green)
+                Image(systemName: model.statusStale ? "questionmark.circle" : model.snapshot?.running != true ? "power" : attentionCount > 0 ? "exclamationmark.triangle" : unconfirmed ? "clock" : "checkmark.shield")
+                    .font(.system(size: 30)).foregroundStyle(attentionCount > 0 ? CompanionTheme.warning : unconfirmed || model.statusStale ? Color.secondary : green)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(model.statusStale ? overviewTitle : model.snapshot?.running == true ? overviewTitle : "Start your background system").font(.system(size: 17, weight: .semibold))
                     Text(model.statusStale ? "Live checks are unavailable. Historical values are retained; no component is reported ready until checks recover." : model.snapshot?.summary?.detail ?? "Automatic recovery stays on after you close this window.").font(.system(size: 12)).foregroundStyle(.secondary)

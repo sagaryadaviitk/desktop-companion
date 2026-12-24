@@ -67,6 +67,34 @@ def history_detail(ready, server, root):
     return ' '.join(parts)
 
 
+def desktop_component(running, server):
+    listener = (server or {}).get('desktop_listener')
+    if not running:
+        state,detail = 'stopped','Open ChatGPT to process chat instructions.'
+    elif listener in ('native','shared'):
+        state,detail = 'ready','ChatGPT accepted a live connection. Each conversation checks its own controls.'
+    elif listener == 'unavailable':
+        state,detail = 'warning','ChatGPT is running but live controls are unavailable. Check the queue for follow-ups. Use the Mac for immediate actions.'
+    else:
+        state,detail = 'unknown','The app is running. Its live connection has not been checked.'
+    return component('desktop','ChatGPT & live controls',state,detail,'bubble.left.and.bubble.right','open_desktop','Open app')
+
+
+def inbox_component(server, reachable):
+    checks = {
+        'ready': ('ready', 'A paired browser displayed the live inbox within the last minute.'),
+        'opening': ('opening', 'A paired browser opened Companion. Waiting for the live inbox to appear.'),
+        'idle': ('idle', 'No recent inbox confirmation. Open Companion on your phone to check.'),
+        'failed': ('warning', 'A paired browser could not refresh the chat list. Check the phone connection and tap Try again.'),
+        'outdated': ('warning', 'A paired browser requested an older app version. Reload the page if it does not update automatically.'),
+        'stalled': ('warning', 'A paired browser started loading over 20 seconds ago without confirming the inbox. Check the connection and tap Reload page.'),
+    }
+    state,detail = checks.get((server or {}).get('phone_inbox'), ('unknown', 'Inbox confirmation is unavailable.'))
+    if not reachable:
+        state,detail = 'unknown','Restore public phone access before checking the inbox.'
+    return component('inbox','Paired inbox',state,detail,'tray.full','open_phone','Manage access')
+
+
 def read_snapshot(root=ROOT):
     loaded = service.launchctl("print",service.TARGET,check=False)
     running = bool(loaded.returncode == 0 and re.search(r"^\s*state = running\s*$",loaded.stdout,re.M))
@@ -120,8 +148,8 @@ def read_snapshot(root=ROOT):
     components = [
         component("background","Automatic recovery","ready" if running else "stopped","Starts at login and repairs stopped services." if running else "Start the system to enable recovery.","arrow.triangle.2.circlepath",background_action,"Restart" if running else "Start"),
         component("server","Desktop service","ready" if server_ready else "stopped","Your conversation dashboard is available." if server_ready else "The dashboard is not responding.","desktopcomputer","restart_web" if running else "start","Restart service" if running else "Start system"),
-        component("phone","Public phone access","ready" if phone_ready else "warning" if running else "stopped","Protected HTTPS is reachable; unpaired chats are blocked." if phone_ready else tunnel['detail'],"iphone.radiowaves.left.and.right","restart_tunnel","Reconnect tunnel"),
-        component("desktop","ChatGPT app","ready" if desktop else "stopped","The desktop app is running." if desktop else "Open ChatGPT to process chat instructions.","bubble.left.and.bubble.right","open_desktop","Open app"),
+        component("phone","Public phone access","ready" if phone_ready else "warning" if running else "stopped","Protected HTTPS is reachable. Check Paired inbox for actual page loads." if phone_ready else tunnel['detail'],"iphone.radiowaves.left.and.right","restart_tunnel","Reconnect tunnel"),
+        desktop_component(desktop,server),
         component("queue","Instruction delivery","ready" if queue_ready else "warning","Ready to queue follow-ups for existing chats." if queue_ready else "Start the desktop service and check ChatGPT.","text.bubble","open_dashboard","Open conversations"),
         component("awake","Keep Mac awake","ready" if awake_ready else "warning" if running else "stopped",awake_detail,"battery.100","restart","Restart guard"),
         component("lid","Closed-lid mode",lid_state,lid_detail,"laptopcomputer","open_power","Manage power"),
@@ -139,9 +167,16 @@ def read_snapshot(root=ROOT):
         devices,history,policy = [],[],None
         access_error = "Access records could not be read. Restart the system and try again."
     components.append(component('access','Pairing & browser access','warning' if access_error else 'ready',access_error or 'Private pairing and browser-access records are available.','key','open_phone','Manage access'))
-    required={'background','server','phone','desktop','queue','awake','gateway','tunnel','network','history','access'}
-    issues=[item for item in components if item['id'] in required and item['state'] not in ('ready','disabled')]
-    summary={'state':'ready' if not issues else 'warning','title':'All components are ready' if not issues else str(len(issues))+' components need attention','detail':'Phone access is protected and the Mac is ready.' if not issues else 'Local and phone connectivity are checked independently. Open a component for recovery.'}
+    inbox=inbox_component(server,phone_ready and server_ready)
+    components.append(inbox)
+    issues=[item for item in components if item['state'] in ('warning','stopped','unknown')]
+    if issues:
+        summary={'state':'warning','title':'1 component needs attention' if len(issues)==1 else str(len(issues))+' components need attention',
+                 'detail':inbox['detail'] if inbox in issues else 'Open a component for recovery. Phone access and inbox loads are checked separately.'}
+    elif inbox['state']!='ready':
+        summary={'state':inbox['state'],'title':'Checking the paired inbox' if inbox['state']=='opening' else 'Paired inbox unconfirmed','detail':inbox['detail']}
+    else:
+        summary={'state':'ready','title':'Configured components are ready','detail':inbox['detail']}
     return {"components":components,"devices":devices,"pairing_history":history,"access_error":access_error,"access_policy":policy,
             'summary':summary,'tunnel':tunnel,
             "phone_url":origin or ('https://'+service.HOSTNAME if service.HOSTNAME else ''),"dashboard_url":"http://127.0.0.1:8765",

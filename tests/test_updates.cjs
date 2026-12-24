@@ -10,6 +10,11 @@ test('idle tabs update once per build even if stale responses persist across a r
  const storage=new Map(),f=fixture(storage);assert.equal(f.check('b'.repeat(16)),true);assert.equal(f.reloads(),1);f.check('b'.repeat(16));assert.equal(f.reloads(),1);
  const reloaded=fixture(storage);assert.equal(reloaded.check('b'.repeat(16)),false);assert.equal(reloaded.nodes['update-banner'].hidden,false);
 });
+test('unrestorable work prevents even an automatic update',()=>{
+ const f=fixture();f.setRestorable(false);
+ assert.equal(f.check('b'.repeat(16)),false);assert.equal(f.reloads(),0);
+ assert.equal(f.nodes['update-banner'].hidden,false);
+});
 test('drafts, uploads, operations, and focused inputs prevent automatic reload',()=>{
  for(const mode of ['setDraft','setBusy','setInteracting']){
   const f=fixture();f[mode](true);f.check('b'.repeat(16));assert.equal(f.reloads(),0);assert.equal(f.nodes['update-banner'].hidden,false);
@@ -153,4 +158,89 @@ test('revoked or suspended sessions ignore late list and control responses',asyn
   await Promise.all([old,probe]);assert.equal(ctx.chats.length,0);assert.equal(ctx.currentStatus,null);
   assert(classes.has('booting'));assert.equal(el('sidebar-retry').hidden,true);
  }
+});
+
+function bootFixture({page='a'.repeat(16),retry=false,hidden=false,online=true,old=false,phase='booting'}={}){
+ const source=fs.readFileSync(__dirname+'/../web/startup.js','utf8').replace('__BUILD__','a'.repeat(16));
+ const events={},replaced=[],cleaned=[],links=[],timers=new Set(),message={after:link=>links.push(link)};
+ if(!old)links.push({});
+ const document={hidden,body:{classList:{contains:name=>name===phase}},getElementById:()=>message,
+  querySelector:s=>s.startsWith('meta')?{content:page}:links[0],createElement:()=>({}),
+  addEventListener:(name,fn)=>events[name]=fn};
+ const ctx={document,navigator:{onLine:online},URL,
+  location:{href:'https://example.test/?chat=saved-1&media=clip'+(retry?'&recover=1':'')+'#item',replace:url=>replaced.push(new URL(url))},
+  history:{state:{chat:1},replaceState:(state,title,url)=>cleaned.push([state,new URL(url)])},
+  performance:{now:()=>ctx.time},time:0,addEventListener:(name,fn)=>events[name]=fn,removeEventListener:name=>delete events[name],
+  setTimeout(fn,ms){assert.equal(ms,8000);timers.add(fn);return fn;},clearTimeout:fn=>timers.delete(fn)};
+ ctx.window=ctx;
+ const run=()=>vm.runInNewContext(source,ctx);run();
+ return {ctx,events,replaced,cleaned,message,links,run,api:ctx.CompanionStartup,timeout:()=>[...timers].forEach(fn=>fn())};
+}
+test('stale legacy scripts recover once, preserving the selected chat, media and fragment without storage',()=>{
+ const f=bootFixture({old:true,page:'b'.repeat(16)});f.run();f.timeout();
+ assert.equal(f.replaced.length,1);
+ const url=f.replaced[0];
+ assert.equal(url.searchParams.get('chat'),'saved-1');assert.equal(url.searchParams.get('media'),'clip');
+ assert.equal(url.hash,'#item');assert(url.searchParams.has('recover'));
+ assert.equal(f.api.started(),false);assert.equal(f.links[0].textContent,'Reload page');
+});
+test('a missing, broken or stalled startup script gets one automatic recovery and then an actionable reload',()=>{
+ for(const reason of ['missing','broken','hung']){
+  for(const retry of [false,true]){
+   const f=bootFixture({retry});
+   f.events.error({target:{tagName:'IMG'}});assert.equal(f.replaced.length,0);
+   if(reason==='hung')f.timeout();else f.events.error({target:reason==='missing'?{tagName:'SCRIPT'}:f.ctx});
+   f.timeout();f.run();
+   assert.equal(f.replaced.length,retry?0:1);assert.equal(f.api.started(),false);
+   assert.match(f.message.textContent,/Reload/);assert.match(f.links[0].href,/recover=/);
+  }
+ }
+});
+test('guard defers navigation until visible and online and never interrupts an open app',()=>{
+ const f=bootFixture({online:false,hidden:true});f.timeout();assert.match(f.message.textContent,/offline/);
+ f.ctx.navigator.onLine=true;f.events.online();assert.equal(f.replaced.length,0);
+ f.ctx.document.hidden=false;f.events.visibilitychange();f.events.online();assert.equal(f.replaced.length,1);
+ for(const phase of ['ready','signed-out']){
+  const active=bootFixture({phase,page:'old'});active.timeout();assert.equal(active.replaced.length,0);
+ }
+});
+test('cached matching HTML and scripts still check the live build on auth',()=>{
+ const f=bootFixture();assert(f.api.started());f.timeout();assert.equal(f.replaced.length,0);
+ assert.equal(f.api.check('b'.repeat(16)),true);assert.equal(f.replaced.length,1);
+ const success=bootFixture({retry:true});assert(success.api.started());assert.equal(success.api.check('a'.repeat(16)),false);
+ success.api.complete();assert.equal(success.cleaned.length,1);
+ const [state,url]=success.cleaned[0];assert.equal(state.chat,1);assert(!url.searchParams.has('recover'));assert.equal(url.hash,'#item');
+});
+test('only a visible live inbox acknowledges a paired page, rate-limited with recovery after failures',async()=>{
+ const f=bootFixture({phase:'ready'}),calls=[];let fail=true;
+ const report=async(path,options)=>{calls.push([path,options.headers['X-Companion-Rendered']]);if(fail)throw Error('offline');};
+ f.api.started();f.api.complete();f.api.rendered(report);
+ f.api.complete('one');f.ctx.document.hidden=true;f.api.rendered(report);assert.equal(calls.length,0);
+ f.ctx.document.hidden=false;await f.api.rendered(report);
+ fail=false;await Promise.all([f.api.rendered(report),f.api.rendered(report)]);assert.deepEqual(calls,[['/api/ready','one'],['/api/ready','one']]);
+ f.ctx.time+=25000;await f.api.rendered(report);assert.equal(calls.length,3);
+ f.api.complete('two');await f.api.rendered(report);assert.equal(calls.at(-1)[1],'two');
+});
+test('a failed list and its recovery each supersede the previous state without waiting for the heartbeat',async()=>{
+ const f=bootFixture({phase:'ready'}),calls=[];
+ const send=async(path,{headers})=>calls.push(headers['X-Companion-Inbox-Failed']?'failed':'ready');
+ f.api.started();f.api.complete('page');
+ for(const success of [true,false,false,true,true])await f.api.rendered(send,success);
+ assert.deepEqual(calls,['ready','failed','ready']);
+ const opening=bootFixture();opening.api.started();opening.api.complete('new');
+ await opening.api.rendered(send,true);await opening.api.rendered(send,false);
+ assert.deepEqual(calls,['ready','failed','ready','failed']);
+});
+test('in-flight inbox reports follow display order and stop at a new login',async()=>{
+ const f=bootFixture({phase:'ready'}),completed=[];
+ let finish;
+ const slow=()=>new Promise(done=>{finish=done;});
+ const send=async(path,{headers})=>completed.push(headers['X-Companion-Inbox-Failed']?'failed':'ready');
+ f.api.complete('one');
+ const race=[f.api.rendered(slow),f.api.rendered(send,false),f.api.rendered(send,true)];
+ assert.equal(completed.length,0);finish();await Promise.all(race);
+ assert.deepEqual(completed,['failed','ready']);
+ const old=[f.api.rendered(slow,false),f.api.rendered(send)];
+ f.api.complete('two');finish();await Promise.all(old);
+ assert.equal(completed.length,2);
 });

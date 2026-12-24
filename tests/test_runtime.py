@@ -66,6 +66,14 @@ class UsageTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_listener_deadline_only_changes_the_probe_client(self):
+        with patch('runtime.private_endpoint',return_value='/fixture'),patch('runtime.SharedClient') as factory:
+            runtime=SharedRuntime('/unused',client_factory=factory)
+            runtime.client(timeout=.25)
+            factory.assert_called_once_with('/fixture',timeout=.25)
+            runtime.client()
+            factory.assert_called_with('/fixture')
+
     def test_missing_shared_socket_cannot_start_another_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
             runtime=SharedRuntime(temp,executable='test-cli')

@@ -53,6 +53,50 @@ class QuestionTests(unittest.TestCase):
         self.add('receipt','userMessage',{'content':[{'type':'text','text':answer_envelope(self.questions()[0],'Please keep it simple')} ]},8)
         self.assertEqual(self.questions(),[])
 
+    def test_normal_chat_reply_supersedes_earlier_ordinary_prompts_but_not_new_ones(self):
+        old=self.questions()
+        turn={'turnId':'turn','status':'inProgress','items':[{'type':'agentMessage','id':'call-question',
+              'delivery':'async','questions':[{'title':q['title']} for q in old]}]}
+        reply={'type':'userMessage','clientId':'from-laptop','content':[
+            {'type':'text','text':'I used a fresh login.'},{'type':'localImage','path':'photo.png'}]}
+        self.add('normal','userMessage',reply,6)
+        turn['items'].append(reply)
+        self.assertEqual(self.questions(),[])
+        self.assertEqual(live_question_ids(turn),[])
+        later={'type':'agentMessage','id':'later','delivery':'async','questions':[{'title':'Next question?'}]}
+        self.add('later','agentMessage',later,7)
+        turn['items'].append(later)
+        current=self.history.list_threads()[0]['unanswered_question_ids']
+        self.assertEqual(current,[self.questions()[0]['id']])
+        self.assertEqual(current,live_question_ids(turn))
+        self.assertEqual(self.questions()[0]['title'],'Next question?')
+
+    def test_only_accepted_human_text_can_supersede_a_prompt(self):
+        original=self.questions()
+        for ordinal,value in enumerate([
+            {'type':'userMessage','content':[{'type':'text','text':'Background context'}]},
+            {'type':'userMessage','clientId':'auto','internal_chat_message_metadata_passthrough':{'content_item_kinds':['user.heartbeat']},
+             'content':[{'type':'text','text':'Scheduled refresh'}]},
+            {'type':'userMessage','clientId':'input','content':[{'type':'text','text':'  '}]},
+            {'type':'userMessage','clientId':'input','content':[{'type':'text','text':'<send_user_message_question_reply>bad'}]},
+            {'type':'userMessage','clientId':'input','content':[{'type':'text','text':'<environment_context>test</environment_context>'}]},
+            {'type':'steeringUserMessage','status':'pending','clientUserMessageId':'steer','input':[{'type':'text','text':'Continue'}]},
+            {'type':'steeringUserMessage','status':'rejected','clientUserMessageId':'steer','input':[{'type':'text','text':'Continue'}]},
+        ],6):
+            self.add(str(ordinal),value['type'],value,ordinal)
+            self.assertEqual(self.questions(),original)
+        self.add('accepted','steeringUserMessage',{'type':'steeringUserMessage','status':'accepted','clientUserMessageId':'steer',
+                 'input':[{'type':'text','text':'Continue'}]},14)
+        self.assertEqual(self.questions(),[])
+
+    def test_skipped_or_explicit_reply_with_client_id_only_retires_its_named_card(self):
+        first,second=self.questions()
+        self.add('skip','userMessage',{'clientId':'input','content':[{'type':'text','text':answer_envelope(first,'')}]},6)
+        self.assertEqual(self.questions(),[second])
+        self.assertEqual(replies(answer_envelope(first,'')),[])
+        self.add('other','userMessage',{'clientId':'input','content':[{'type':'text','text':answer_envelope(first,'Other')}]},7)
+        self.assertEqual(self.questions(),[second])
+
     def test_completed_interrupted_and_new_turns_clear_old_question_counts_and_panels(self):
         for status in ['completed','interrupted','failed']:
             with closing(sqlite3.connect(self.root/'thread_history_1.sqlite')) as db, db:db.execute('UPDATE thread_turns SET status=?',(status,))
@@ -69,6 +113,11 @@ class QuestionTests(unittest.TestCase):
         self.assertEqual(len(self.questions()),2)
 
     def test_malformed_rows_and_runtime_requests_are_not_async_questions(self):
+        self.add('nonlist','userMessage',{'clientId':'client','content':'not a message'},6)
+        self.assertEqual(len(self.questions()),2)
+        malformed={'id':'bad','type':'agentMessage','delivery':'async','questions':[None,{},'not a question']}
+        self.assertEqual(live_question_ids({'turnId':'active','status':'inProgress','items':[malformed]}),[])
+        self.assertEqual(pending_questions([{'item_type':'agentMessage','item_json':'{"delivery":"sync"}'}],str),[])
         rows=[{'item_id':'x','item_type':'agentMessage','created_at_ms':1,'item_json':json.dumps(value)} for value in [None,[],{'delivery':'async','questions':'bad'},{'delivery':'async','questions':[None,{'title':4},{'title':'x','options':[{}]}]}]]
         self.assertEqual(pending_questions(rows,str),[])
         self.assertEqual(replies('<send_user_message_question_reply>bad</send_user_message_question_reply>'),[])
@@ -140,6 +189,35 @@ class AnswerHttpTests(QuestionTests):
         payload=self.payload();self.add('desktop-answer','userMessage',{'content':[{'type':'text','text':answer_envelope(self.questions()[0],'Already answered on Mac')}]},6)
         self.assertEqual(self.post(payload)[0],409);self.assertEqual(self.calls,[])
 
+    def test_direct_desktop_reply_invalidates_chat_and_inbox_etags_and_rejects_stale_form(self):
+        self.live_runtime()
+        payload=self.payload()
+        paths=['/api/chat?id='+CHAT,'/api/chats?limit=40','/api/chats']
+        validators=[self.get(path)[1] for path in paths]
+        self.add('reply','userMessage',{'clientId':'desktop','content':[{'type':'text','text':'Please continue.'}]},6)
+        for path,etag in zip(paths,validators):
+            code,_,data=self.get(path,etag)
+            self.assertEqual(code,200)
+            if 'chats' in data:
+                self.assertEqual(data['chats'][0]['question_count'],0)
+                self.assertEqual(data['chats'][0]['unanswered_question_ids'],[])
+            else:
+                self.assertEqual(data['questions'],[])
+                self.assertFalse(any('answered_questions' in message for message in data['messages']))
+        self.assertEqual(self.post(payload)[0],409)
+        self.assertEqual(self.live_calls,[])
+        self.assertEqual(self.calls,[])
+
+    def test_laptop_reply_during_the_connection_check_prevents_stale_dispatch(self):
+        self.live_runtime()
+        payload=self.payload()
+        def concurrent_reply(_):
+            self.add('laptop','userMessage',{'clientId':'accepted','content':[{'type':'text','text':'Use my latest message.'}]},6)
+            return {'steer':True}
+        with patch.object(self.server.runtime,'capabilities',side_effect=concurrent_reply):
+            self.assertEqual(self.post(payload)[0],409)
+        self.assertEqual(self.live_calls,[])
+
     def test_live_desktop_progress_clears_saved_question_and_rejects_late_reply(self):
         payload=self.payload()
         class Live:
@@ -150,6 +228,15 @@ class AnswerHttpTests(QuestionTests):
         c.request('GET','/api/chat?id='+CHAT);r=c.getresponse();value=json.loads(r.read());c.close()
         self.assertEqual(value['questions'],[])
 
+    def test_newer_live_turn_hides_an_old_form_even_without_a_loaded_item_list(self):
+        class Live:
+            def capabilities(self,_):
+                return {'connected':True,'execution':{'status':'working','turn_id':'new-turn'}}
+        self.server.runtime=Live()
+        self.assertEqual(self.get('/api/chat?id='+CHAT)[2]['questions'],[])
+        self.assertEqual(self.post(self.payload())[0],409)
+        self.assertEqual(self.calls,[])
+
     def test_lost_ack_is_never_resent(self):
         self.live_runtime(fail=True);payload=self.payload();self.assertEqual(self.post(payload)[1]['state'],'unknown');self.assertEqual(self.post(payload)[1]['state'],'unknown');self.assertEqual(len(self.live_calls),1)
 
@@ -157,6 +244,12 @@ class AnswerHttpTests(QuestionTests):
         payload=self.payload();self.available=False;self.assertEqual(self.post(payload)[0],409);self.available=True
         with closing(sqlite3.connect(self.root/'state_5.sqlite')) as db, db:db.execute('UPDATE threads SET archived=1')
         self.assertEqual(self.post(payload)[0],409);self.assertEqual(self.calls,[])
+        self.assertNotIn(CHAT,self.history.active_candidates())
+        self.assertEqual(self.get('/api/chat?id='+CHAT)[2]['questions'],[])
+        archived=self.get('/api/chats')[2]['chats'][0]
+        self.assertTrue(archived['archived'])
+        self.assertEqual(archived['unanswered_question_ids'],[])
+        self.assertEqual(archived['question_count'],0)
 
     def test_invalid_answer_never_calls_bridge(self):
         for answer in ['',None,{},'x'*4001]:self.assertEqual(self.post({**self.payload(),'answer':answer})[0],400)

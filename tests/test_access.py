@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ from urllib.error import URLError
 from unittest.mock import patch
 
 from access import AccessStore, COOKIE_NAME, DAY_SECONDS, MAX_SESSION_DAYS, PairingError, RemoteSettings
-from companion import Bridge, CommandJournal, CompanionServer
+from companion import Bridge, CommandJournal, CompanionServer, web_build
 from read_cache import ReadCache
 from remote_access import named_configuration, preflight, public_status
 from tests.test_companion import CHAT, make_history
@@ -344,6 +345,69 @@ class GatewayTests(unittest.TestCase):
         with patch.object(self.history,'active_candidates',side_effect=AssertionError('expensive read')):
             self.assertEqual(self.request('/api/ready',local=True)[0],200)
 
+    def test_readiness_handles_invalid_or_unavailable_access_without_affecting_static_content(self):
+        import sqlite3
+        self.assertEqual(self.request('/',cookie='other=nothing')[0],200)
+        with patch.object(self.access,'authenticate',side_effect=sqlite3.OperationalError('unavailable')):
+            code,headers,document=self.request('/',cookie='other=nothing')
+            self.assertEqual(code,200)
+            self.assertNotIn('Set-Cookie',headers)
+            self.assertIn(b'Reload page',document)
+        with patch.object(self.access,'devices',side_effect=sqlite3.OperationalError('unavailable')):
+            self.assertEqual(json.loads(self.request('/api/ready',local=True)[2])['phone_inbox'],'unknown')
+        with patch.object(self.local,'access',None):
+            self.assertNotIn('phone_inbox',json.loads(self.request('/api/ready',local=True)[2]))
+
+    def test_readiness_shares_listener_checks_but_keeps_the_result_local(self):
+        from desktop_runtime import DesktopRuntime
+        runtime=DesktopRuntime(self.history.home,lambda *_:self.fail('read a chat during readiness'))
+        cookie,_=self.pair()
+        with (patch.object(self.local,'runtime',runtime),patch.object(self.remote,'runtime',runtime),
+              patch.object(self.local,'reads',ReadCache()),patch.object(runtime,'listener',return_value='unavailable') as probe):
+            for _ in range(2):
+                self.assertEqual(json.loads(self.request('/api/ready',local=True)[2])['desktop_listener'],'unavailable')
+            self.assertNotIn('desktop_listener',json.loads(self.request('/api/ready',cookie=cookie)[2]))
+            probe.assert_called_once_with()
+
+    def test_only_fresh_paired_render_can_confirm_inbox_and_revocation_clears_it(self):
+        from inbox import Inbox
+        inbox=Inbox(self.history.home/'health.sqlite')
+        def state():
+            return json.loads(self.request('/api/ready',local=True)[2])['phone_inbox']
+        with patch.object(self.local,'inbox',inbox),patch.object(self.remote,'inbox',inbox):
+            self.assertEqual(self.request('/api/chats')[0],401)
+            self.assertNotIn('inbox_page',json.loads(self.request('/api/auth/status')[2]))
+            self.assertEqual(state(),'idle')
+            cookie,_=self.pair()
+            self.request('/',cookie=cookie)
+            self.assertEqual(state(),'opening')
+            auth=json.loads(self.request('/api/auth/status',cookie=cookie)[2])
+            self.request('/api/chats',cookie=cookie)
+            self.assertEqual(state(),'opening')
+            headers={'X-Companion-UI':web_build(),'X-Companion-Rendered':auth['inbox_page']}
+            self.request('/api/ready',headers=headers,local=True)
+            self.assertEqual(state(),'opening')
+            self.assertEqual(self.request('/api/ready',headers=headers)[0],401)
+            self.assertNotIn('phone_inbox',json.loads(self.request('/api/ready',headers=headers,cookie=cookie)[2]))
+            self.assertEqual(state(),'ready')
+            failure={'X-Companion-UI':web_build(),'X-Companion-Inbox-Failed':auth['inbox_page']}
+            self.request('/api/ready',headers={**failure,'X-Companion-UI':'old'},cookie=cookie)
+            self.assertEqual(state(),'ready')
+            self.request('/api/ready',headers=failure,cookie=cookie)
+            self.assertEqual(state(),'failed')
+            self.request('/api/ready',headers=headers,cookie=cookie)
+            self.assertEqual(state(),'ready')
+            self.request('/app.js?v=ef84cfa3beea98f5',cookie=cookie)
+            self.assertEqual(state(),'outdated')
+            fresh=json.loads(self.request('/api/auth/status',cookie=cookie)[2])
+            self.request('/api/ready',headers=headers,cookie=cookie)
+            self.assertEqual(state(),'opening')  # A previous tab cannot vouch for this one.
+            headers['X-Companion-Rendered']=fresh['inbox_page']
+            self.request('/api/ready',headers=headers,cookie=cookie)
+            self.assertEqual(state(),'ready')
+            self.access.revoke(auth['draft_scope'])
+            self.assertEqual(state(),'idle')
+
     def test_login_shell_has_no_conversation_text(self):
         response = self.request("/")
         self.assertEqual(response[0],200)
@@ -449,6 +513,86 @@ class GatewayTests(unittest.TestCase):
         with patch.object(self.remote.bridge,"send",return_value={"state":"queued"}) as send:
             response = self.request("/api/command","POST",payload,cookie=cookie,headers={"X-Companion-CSRF":status["csrf"]})
         self.assertEqual(response[0],200);send.assert_called_once_with(CHAT,"Do the next check")
+
+    def test_resource_samples_are_paired_private_and_shared_only_after_auth(self):
+        cookie,_=self.pair()
+        reads=self.remote.reads
+        reads.clear()
+        self.addCleanup(reads.clear)
+        sample={'cpu_percent':17.5,'memory':{'used':11,'total':18},'disk':{'used':170,'total':460},'checked_at':100}
+        with patch('mac_resources.snapshot',return_value=sample) as read:
+            self.assertEqual(self.request('/api/resources')[0],401)
+            self.assertEqual(self.request('/api/resources',cookie=cookie,headers={'Origin':'https://other.example'})[0],403)
+            self.assertEqual(self.request('/api/resources',method='HEAD',cookie=cookie)[0],405)
+            self.assertEqual(self.request('/api/ready',cookie=cookie)[0],200)
+            read.assert_not_called()
+            status,headers,body=self.request('/api/resources',cookie=cookie)
+            self.assertEqual((status,json.loads(body)),(200,sample))
+            self.assertEqual(headers['Cache-Control'],'no-store')
+            self.assertEqual(json.loads(self.request('/api/resources',local=True)[2]),sample)
+            self.assertEqual(self.request('/api/resources')[0],401)
+            self.assertEqual(read.call_count,1)
+
+    def test_slow_resource_sample_shares_work_without_delaying_inbox_or_bypassing_revocation(self):
+        cookie,_=self.pair()
+        session=self.access.authenticate(cookie.split('=',1)[1])
+        reads=self.remote.reads
+        reads.clear()
+        self.addCleanup(reads.clear)
+        started,release=threading.Event(),threading.Event()
+
+        def slow_sample(root):
+            started.set()
+            if not release.wait(3):
+                raise RuntimeError("Independent read blocked")
+            return {'cpu_percent':43.5}
+
+        with patch('mac_resources.snapshot',side_effect=slow_sample) as read, ThreadPoolExecutor(2) as pool:
+            pending=pool.submit(self.request,'/api/resources',cookie=cookie)
+            try:
+                self.assertTrue(started.wait(2))
+                local=pool.submit(self.request,'/api/resources',local=True)
+                self.assertEqual(self.request('/api/chats?limit=40',cookie=cookie)[0],200)
+                self.assertFalse(pending.done())
+                self.access.revoke(session['id'])
+            finally:
+                release.set()
+            status,headers,body=pending.result()
+            self.assertEqual(status,401)
+            self.assertNotIn('Set-Cookie',headers)
+            self.assertNotIn('cpu_percent',json.loads(body))
+            self.assertTrue(json.loads(body)['auth_required'])
+            self.assertEqual(json.loads(local.result()[2]),{'cpu_percent':43.5})
+            self.assertEqual(self.request('/api/resources',cookie=cookie)[0],401)
+            self.assertEqual(read.call_count,1)
+
+    def test_expired_resource_read_failure_never_revives_an_old_measurement(self):
+        reads=self.remote.reads
+        reads.clear()
+        self.addCleanup(reads.clear)
+        with patch.object(reads,'clock',return_value=10) as clock, patch('mac_resources.snapshot',side_effect=[
+                {'checked_at':101},OSError('private OS error'),{'checked_at':106}]) as read:
+            self.assertEqual(json.loads(self.request('/api/resources',local=True)[2]),{'checked_at':101})
+            clock.return_value=14.99
+            self.assertEqual(json.loads(self.request('/api/resources',local=True)[2]),{'checked_at':101})
+            clock.return_value=15
+            status,_,body=self.request('/api/resources',local=True)
+            self.assertEqual(status,503)
+            self.assertNotIn(b'101',body)
+            self.assertNotIn(b'private',body)
+            self.assertIn(b'resource',body.lower())
+            self.assertEqual(json.loads(self.request('/api/resources',local=True)[2]),{'checked_at':106})
+            self.assertEqual(read.call_count,3)
+
+    def test_lightweight_power_is_opt_in_and_does_not_sample_resources(self):
+        cookie,_=self.pair()
+        with patch('mac_resources.snapshot') as sample, patch('companion.cached_power_state',return_value={}) as power_read:
+            for headers,summary in [({},False),({'X-Companion-Power':'unexpected'},False),({'X-Companion-Power':'summary'},True)]:
+                status,_,body=self.request('/api/status',cookie=cookie,headers=headers)
+                self.assertEqual(status,200)
+                self.assertNotIn('resources',json.loads(body))
+                power_read.assert_called_with(summary=summary)
+            sample.assert_not_called()
 
     def test_component_status_requires_pairing_and_omits_access_records(self):
         cookie,_=self.pair()

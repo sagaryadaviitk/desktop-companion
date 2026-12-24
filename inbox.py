@@ -3,9 +3,54 @@
 from pathlib import Path
 from collections import deque
 from contextlib import closing, contextmanager
+import secrets
 import sqlite3
 import threading
 import time
+
+
+class PhonePages:
+    """Recent paired inbox renders, shared by both listeners, never persisted."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pages = {}
+
+    def _record(self, device, page, phase, since, now):
+        self.pages.pop(device, None)
+        self.pages[device] = (page, phase, since, now)
+        if len(self.pages) > 64:
+            self.pages.pop(next(iter(self.pages)))
+
+    def start(self, device, phase='opening'):
+        page = secrets.token_hex(8)
+        with self.lock:
+            now = time.monotonic()
+            previous = self.pages.get(device)
+            # A retry must not keep a stalled page indefinitely "opening".
+            since = previous[2] if previous and previous[1] == 'opening' and now-previous[3] < 60 else now
+            self._record(device, page, phase, since, now)
+        return page
+
+    def rendered(self, device, page, *, failed=False):
+        with self.lock:
+            now = time.monotonic()
+            previous = self.pages.get(device)
+            # In-flight callbacks from an older page cannot hide a new failure.
+            # After a service restart a still-open page can report again.
+            if previous and previous[0] != page and now-previous[3] < (60 if previous[1]=='ready' else 300):
+                return
+            self._record(device, page, 'failed' if failed else 'ready', now, now)
+
+    def status(self, active):
+        with self.lock:
+            now = time.monotonic()
+            states = set()
+            for device, (_, phase, since, last) in self.pages.items():
+                if device not in active or now-last >= (60 if phase == 'ready' else 300):
+                    continue
+                states.add('stalled' if phase == 'opening' and now-since >= 20 else phase)
+        return next((state for state in ('failed','stalled','outdated','opening','ready') if state in states), 'idle')
 
 
 class Inbox:
@@ -17,6 +62,7 @@ class Inbox:
         # receipt lock so a slow catalog never stalls the health check.
         self._timing_lock = threading.Lock()
         self._timings = deque(maxlen=20)
+        self.phone_pages = PhonePages()
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY,seen TEXT,forced INTEGER NOT NULL DEFAULT 0)")
             db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY,value TEXT)")

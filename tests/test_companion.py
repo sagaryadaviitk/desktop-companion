@@ -234,6 +234,54 @@ class HistoryTests(unittest.TestCase):
             row=self.history.list_threads()[0]
             self.assertEqual((row['preview'],row['last_activity_at']),(str(index),16000+index))
 
+    def test_large_patches_keep_the_chat_and_smaller_previews_available(self):
+        # One generated file must not block the transcript or consume space
+        # for a smaller file. Never expose a prefix before redacting a diff.
+        huge = 'x' * 23996 + ' sk-' + 'y' * 2500000
+        changes = [{'path':'large.txt','diff':huge},
+                   {'path':'small.txt','diff':'+ ok'},
+                   {'path':'large.txt','diff':'older version'}]
+        with closing(sqlite3.connect(self.history.history)) as db, db:
+            db.execute("UPDATE thread_items SET item_type='fileChange',item_json=? WHERE item_id='3'",
+                       (json.dumps({'status':'completed','changes':changes}),))
+        with patch('companion.redact', wraps=redact) as clean:
+            data = self.history.read_thread(CHAT)
+        self.assertEqual(len(data['messages']), 2)
+        self.assertEqual([item['path'] for item in data['changes']], ['large.txt','small.txt'])
+        large, small = data['changes']
+        self.assertTrue(large['truncated'])
+        self.assertEqual(large['status'], 'completed')
+        self.assertEqual(len(large['diff']), 0)
+        self.assertEqual(small['diff'], '+ ok')
+        self.assertFalse(small['truncated'])
+        self.assertFalse(any(call.args[0] == huge for call in clean.call_args_list))
+
+    def test_preview_limits_bound_redaction_and_keep_the_latest_file_status(self):
+        # The credential crosses the display cutoff. It must be masked before
+        # the preview is shortened even if there is only room for a few bytes.
+        secret = 'sk-' + 'z' * 32
+        records = [{'path':str(i),'diff':('+' * 23990) + ' ' + secret} for i in range(13)]
+        records += [{'path':'over','diff':'not displayed'}, {'path':'empty','diff':None}]
+        rows = [{'item_type':'fileChange','item_json':json.dumps({'changes':records})}]
+        with patch('companion.redact', wraps=redact) as clean:
+            _, _, changes = self.history.public_activity(rows)
+        self.assertEqual(sum(len(c['diff']) for c in changes), 300000)
+        self.assertNotIn('sk-zz', str(changes))
+        self.assertTrue(all(c['truncated'] for c in changes[:-1]))
+        self.assertFalse(changes[-1]['truncated'])
+        self.assertFalse(any(call.args[0] == 'not displayed' for call in clean.call_args_list))
+
+    def test_patch_scan_budget_is_shared_across_edits_and_leaves_room_for_small_files(self):
+        def record(path, diff):
+            value = {'changes':[{'path':path,'diff':diff}]}
+            return {'item_type':'fileChange','item_json':json.dumps(value)}
+        # Model a small window without allocating hundreds of megabytes.
+        with patch.object(History, 'PATCH_WINDOW', 2), patch.object(History, 'PATCH_PREVIEW', 10):
+            rows = [record('a','+'*15),record('a','stale'),record('b','+'*6),record('c','+'*5)]
+            _, _, changes = History.public_activity(rows)
+        self.assertEqual([(c['path'],c['diff'],c['truncated']) for c in changes],
+                         [('a','+'*10,True),('b','',True),('c','+'*5,False)])
+
     def test_open_chat_reuses_only_redacted_changes_and_checks_active_turn_every_time(self):
         self.indexed_projection()
         secret='github_pat_'+'x'*30
@@ -1009,6 +1057,8 @@ class HttpTests(unittest.TestCase):
         from companion import web_build
         build=web_build();html=self.request('/')[2].decode()
         self.assertNotIn('__BUILD__',html);self.assertIn('/app.js?v='+build,html)
+        self.assertLess(html.index('/startup.js?v='+build),html.index('/appearance.js'))
+        self.assertEqual(json.loads(self.request('/api/auth/status')[2])['build'],build)
         for path in re.findall(r'(?:src|href)="(/[^"?]+)\?v='+build+'"',html):
             status,headers,body=self.request(path+'?v='+build)
             self.assertEqual(status,200,path);self.assertTrue(body,path);self.assertEqual(headers['Cache-Control'],'private, max-age=86400, immutable')
@@ -1016,6 +1066,21 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(json.loads(self.request('/api/status')[2])['build'],build)
         for path in ['/','/media','/app.js','/app.js?v=old','/style.css?v='+build+'&probe=1','/api/chats?v='+build,'/api/status','/api/auth/status']:
             self.assertEqual(self.request(path)[1]['Cache-Control'],'no-store',path)
+
+    def test_old_html_cannot_receive_new_dependencies_under_its_old_build(self):
+        from companion import web_build
+        build=web_build()
+        recovery=self.request('/startup.js?v='+build)[2]
+        self.assertIn(build.encode(),recovery)
+        self.assertNotIn(b'__BUILD__',recovery)
+        for name in ('appearance','startup','conversation','app'):
+            code,headers,script=self.request('/'+name+'.js?v=ef84cfa3beea98f5')
+            self.assertEqual(code,200)
+            self.assertEqual(headers['Cache-Control'],'no-store')
+            self.assertEqual(script,recovery)
+        code,headers,css=self.request('/theme.css?v=ef84cfa3beea98f5')
+        self.assertEqual(headers['Cache-Control'],'no-store')
+        self.assertEqual(css,b'')
 
     def test_connect_chat_opens_only_an_existing_chat_with_csrf_and_no_inference(self):
         opener=SimpleNamespace(opener=lambda _:None)
