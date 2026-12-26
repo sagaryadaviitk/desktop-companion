@@ -668,11 +668,18 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
  .chat-open .message-text .chat-player a[download] {font-size:13px}
  /* When alerts, a keyboard and photos compete for height, shrink the
     editor before letting any action fall outside the visible viewport. */
- .chat-open .conversation {overflow-y:auto;overscroll-behavior:contain}
- .chat-open .composer-area {background:var(--bg);display:flex;flex-direction:column;flex-shrink:1;min-height:0;padding:6px max(10px,env(safe-area-inset-right)) max(7px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));border-top:0}
- .chat-open.keyboard-open main {display:flex;flex-direction:column;overflow:hidden}
- .chat-open.keyboard-open .conversation {flex:1 1 0px;height:auto;min-height:0}
- .chat-open.keyboard-open .reading-area {flex:1 1 0px;min-height:0;overflow:hidden}
+ /* Keep one coordinate system during focus, keyboard animation and blur.
+    Only the transcript and its request stack may scroll past the editor. */
+ html:has(body.chat-open) {overflow:hidden;overscroll-behavior-y:none}
+ body.chat-open {position:fixed;inset:var(--viewport-top,0px) 0 auto;overflow:hidden}
+ .chat-open .conversation {overflow:clip;min-height:0;container:chat / size}
+ .chat-open .conversation-body {min-height:0;overscroll-behavior:contain}
+ .chat-open .conversation-body #reading-area {min-height:min(96px,100%)}
+ .chat-open #messages {overflow-anchor:none}
+ .chat-open .composer-area {background:var(--bg);display:flex;flex-direction:column;flex:none;min-height:0;padding:6px max(10px,env(safe-area-inset-right)) max(7px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));border-top:0}
+ .chat-open.ready main {display:flex;flex-direction:column;overflow:hidden}
+ .chat-open .conversation {flex:1 1 0px;height:auto;min-height:0}
+ .chat-open .reading-area {flex:1 1 0px;overflow:hidden}
  .chat-open.keyboard-open .composer-area {padding-bottom:5px;min-height:min-content}
  .chat-open #composer {border-color:var(--card-line);box-shadow:var(--glass-shadow);display:grid;min-height:52px;grid-template-columns:44px minmax(0,1fr) auto auto 44px;align-items:end;gap:1px;padding:3px;border-radius:26px}
  .chat-open #composer:focus-within {border-color:var(--accent-border);box-shadow:0 0 0 2px var(--accent-soft)}
@@ -705,7 +712,39 @@ body:not(.keyboard-open) .pending:has(>.queue-versions) {max-height:min(30dvh,26
  #composer #add-photo[aria-expanded=true] {background:var(--accent-soft)}
  #composer #add-photo[aria-expanded=true] svg {transform:rotate(45deg)}
  #composer #expand-draft[aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}
- .chat-open .composer-area>:not(#composer) {flex:none}
+ .chat-open .composer-area>* {flex:none}
+ .chat-open .composer-extras {display:flex;flex-direction:column;max-height:clamp(44px,calc(100cqh - 250px),118px);overflow:auto;overscroll-behavior:contain}
+ .composer-extras>* {flex:none}
+ .chat-open #command-result:not(:empty) {margin:0 6px 5px}
+ .chat-open #composer #instruction {resize:none;overflow-y:auto}
+ .chat-open.short-keyboard .topbar {display:none}
+ .chat-open.short-keyboard .conversation-heading {padding-block:0}
+ .chat-open #notice:not([hidden]) {max-height:52px}
+ /* Reserve a line of history and the toolbar after actual header/banner layout.
+    Container units also handle rotation before the keyboard flag settles. */
+ .chat-open #composer.writing #instruction {max-height:max(44px,calc(100cqh - 166px))}
+ .chat-open .conversation:has(#notice:not([hidden])) #composer.writing #instruction {max-height:max(44px,calc(100cqh - 232px))}
+ .chat-open .conversation:has(#photo-drafts:not([hidden]),#command-result:not(:empty)) #composer.writing #instruction {max-height:max(44px,calc(100cqh - 280px))}
+ @container chat (max-height:320px) {
+  .chat-open .composer-extras {max-height:48px}
+ }
+ @container chat (max-height:255px) {
+  .chat-open .conversation-heading {display:none}
+  .chat-open #notice:not([hidden]) {max-height:36px;margin-block:0;padding-block:1px}
+ }
+ .chat-open.tiny-editor .conversation-heading {display:none}
+ .chat-open.short-keyboard #other-requests:not([hidden]) {max-height:36px;min-height:32px;overflow:auto;margin-block:0;padding-block:2px}
+
+
+ .chat-open.tiny-editor #composer.writing #instruction {max-height:44px}
+ .chat-open.tiny-editor #composer.writing {grid-template-rows:auto;grid-template-columns:44px minmax(0,1fr) 44px 44px 44px;min-height:52px;padding:3px;gap:0}
+ .tiny-editor #composer.writing #instruction {grid-area:1/2;padding:10px 4px}
+ .tiny-editor #composer.writing #add-photo {grid-area:1/1}
+ .tiny-editor #composer.writing #model-trigger {grid-area:1/3}
+ .tiny-editor #composer.writing #expand-draft {grid-area:1/4}
+ .tiny-editor #composer.writing #send {grid-area:1/5}
+ .tiny-editor #composer.writing #model-trigger .mobile-only {display:flex}
+ .tiny-editor #composer.writing :is(#model-label,#effort-label:not(:empty)) {display:none}
  .photo-draft {width:clamp(56px,16vw,68px);height:clamp(56px,16vw,68px)}
  .photo-draft img {display:block;border-radius:12px}
  .photo-progress {display:flex;align-items:center;gap:6px;min-height:44px;white-space:nowrap}
