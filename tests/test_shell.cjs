@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 function fixture({display=false,legacy=false,vibrate}={}){
  const frames=[],media={matches:display,addEventListener:(_,fn)=>media.change=fn},doc={documentElement:{dataset:{}},activeElement:null},navigator={standalone:legacy,vibrate};
- const root={window:{matchMedia:()=>media,innerHeight:800},document:doc,navigator,WeakMap,requestAnimationFrame:fn=>frames.push(fn)};
+ const root={window:{matchMedia:()=>media,innerHeight:800,getComputedStyle:()=>({})},document:doc,navigator,WeakMap,requestAnimationFrame:fn=>frames.push(fn)};
  vm.runInNewContext(fs.readFileSync(__dirname+'/../web/shell.js','utf8'),root);return {ui:root.window.CompanionShell,doc,media,frames};
 }
 test('short landscape windows get the same single-pane controls with touch or a mouse',()=>{
@@ -215,4 +215,35 @@ test('keyboard bounds handle shifted, stale and zoomed visual viewports',()=>{
  assert.equal(bounds({height:400,offsetTop:-5,scale:1},932).top,0);
  assert.equal(bounds({height:300,scale:1.5},932),null);
  assert.equal(bounds(null,932).height,932);
+});
+
+test('typing measures offscreen without collapsing the active textarea or retaining draft text',()=>{
+ const {ui,doc}=fixture(),writes=[];
+ const probe={style:{},setAttribute(){},scrollHeight:64};
+ doc.createElement=()=>probe;
+ doc.body={append(node){assert.equal(node,probe);}};
+ const input={ownerDocument:doc,clientWidth:280,value:'first',style:{
+  get height(){return writes.at(-1);},set height(value){writes.push(value);}
+ }};
+ ui.sizeInput(input,140,false,44);
+ input.value+=' second';
+ ui.sizeInput(input,140,false,44);
+ assert.deepEqual(writes,['64px']);
+ assert.equal(probe.value,'');
+ probe.scrollHeight=185;
+ input.value+='\n'.repeat(9);
+ ui.sizeInput(input,120,false,44);
+ assert.deepEqual(writes,['64px','120px']);
+ assert.equal(probe.value,'');
+});
+
+test('composer is outside the scrollable request stack and typing never forces a transcript jump',()=>{
+ const read=name=>fs.readFileSync(__dirname+'/../web/'+name,'utf8');
+ const app=read('app.js'),html=read('index.html'),css=read('theme.css');
+ assert.doesNotMatch(app.slice(app.indexOf('function updateComposer()'),app.indexOf('function jumpLatest()')),/jumpLatest\(|\.scrollTop\s*=/);
+ assert.doesNotMatch(app.slice(app.indexOf('const viewportSync='),app.indexOf('CompanionShell.installKeyboard')),/jumpLatest\(|\.scrollTop\s*[+=]/);
+ assert.match(css,/body\.chat-open \{position:fixed/);
+ assert.match(css,/\.chat-open \.conversation \{overflow:clip/);
+ assert.match(css,/\.chat-open \.conversation-body \{min-height:0/);
+ assert.match(html,/class="composer-extras">[\s\S]*id="command-result"[\s\S]*id="photo-drafts"[\s\S]*?<\/div>\s*<input id="photo-input"[^>]+>\s*<form id="composer">/);
 });

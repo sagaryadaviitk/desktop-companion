@@ -77,7 +77,29 @@ window.CompanionShell=(()=>{
   if(expanded){input.style.height=maxHeight+'px';return;}
   // Do not collapse a focused, empty textarea on every photo/status update.
   if(!input.value){if(input.style.height!==minimum+'px')input.style.height=minimum+'px';return;}
-  input.style.height='auto';input.style.height=Math.min(Math.max(minimum,input.scrollHeight),maxHeight)+'px';
+  // Measure outside the focused editor so typing never temporarily collapses
+  // it, scrolls the caret or resizes the transcript twice in one frame.
+  const measure=measurementField(input,width);
+  const next=Math.min(Math.max(minimum,measure.scrollHeight),maxHeight)+'px';
+  if(input.style.height!==next)input.style.height=next;
+ }
+ let probe;
+ function measurementField(input,width){
+  if(!input.ownerDocument)return input;
+  if(!probe){
+   probe=document.createElement('textarea');
+   probe.tabIndex=-1;probe.readOnly=true;probe.rows=1;
+   probe.setAttribute('aria-hidden','true');
+   probe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;top:0;left:0;min-height:0;height:0;max-height:none;overflow:hidden;border:none;box-sizing:border-box;resize:none';
+   document.body.append(probe);
+  }
+  const css=window.getComputedStyle(input);
+  for(const key of ['fontFamily','fontSize','fontWeight','lineHeight','letterSpacing','padding','whiteSpace','overflowWrap','wordBreak','tabSize'])probe.style[key]=css[key];
+  probe.style.width=width+'px';
+  probe.value=input.value;
+  const scrollHeight=probe.scrollHeight;
+  probe.value='';
+  return {scrollHeight};
  }
  function repaintCaret(input){
   requestAnimationFrame(()=>{

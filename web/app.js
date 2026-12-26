@@ -158,7 +158,6 @@ function effortLabel(value){return value==='xhigh'?'Extra high':value.charAt(0).
 function updateComposer(){
   const sending=sendingChats.has(selected);
   el('chat-options').disabled=!selectedData;
-  const panel=el("messages"),atBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
   const input=el("instruction"),available=Boolean(selectedData?.control?.available);
   const photoCount=(photoDrafts.get(selected)||[]).length,uploading=photoUploads.get(selected)||0;
   document.querySelector('.composer-area').classList.toggle('has-draft',Boolean(input.value.trim()||photoCount));
@@ -206,18 +205,18 @@ function updateComposer(){
   const expanded=Boolean(expandedChat);
   const phone=mobile(),composer=el('composer');
   const writing=phone&&Boolean(input.value||photoCount||uploading||document.activeElement===input||
-    composer.classList.contains('writing')&&composer.contains(document.activeElement));
+    composer.classList.contains('writing')&&(composer.contains(document.activeElement)||document.body.classList.contains('keyboard-open')));
   composer.classList.toggle('writing',writing);
   expand.hidden=phone?!writing:!input.value;
   expand.setAttribute('aria-pressed',String(expanded));
   expand.setAttribute('aria-label',expanded?'Collapse draft':'Expand draft');
   expand.querySelector('path').setAttribute('d',expanded?'M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7':'M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7');
   const count=input.value.length;el("composer-meta").hidden=count<7000;el("draft-count").textContent=count>=7000?`${count.toLocaleString()} / 8,000`:"";el("draft-count").classList.toggle("limit",count>=8000);
-  const height=CompanionShell.viewportBounds(window.visualViewport,window.innerHeight)?.height||window.innerHeight;
+  const height=lastHeight||window.innerHeight;
   const promptVisible=!el('questions-banner').hidden||!el('approvals-banner').hidden;
   const limit=CompanionShell.draftHeight(height,expanded,phone,photoCount>0||uploading>0,promptVisible);
   CompanionShell.sizeInput(input,limit,expanded,phone?44:52);
-  if(atBottom&&activeView==="conversation")jumpLatest();
+  // The transcript resize observer follows only when its actual size changes.
 }
 function jumpLatest(){const panel=el("messages");if(conversationScroll)conversationScroll.bottom();else panel.scrollTop=panel.scrollHeight;conversationNeedsScroll=false;updateJump();scheduleMarkViewed();}
 function updateJump(){const panel=el("messages");el("jump-latest").hidden=!selected||activeView!=="conversation"||!CompanionConversation.showJump(panel);}
@@ -806,17 +805,19 @@ const viewportSync=CompanionShell.viewportScheduler(()=>{
   }
   if(lastHeight===height&&lastWidth===width&&lastEditor===editor&&
       open===document.body.classList.contains("keyboard-open"))return;
-  const panel=el("messages"),atBottom=conversationScroll?.following()??panel.scrollHeight-panel.scrollTop-panel.clientHeight<100;
   document.body.classList.toggle("keyboard-open",open);
-  document.body.classList.toggle("short-keyboard",open&&height<370);
+  document.body.classList.toggle("short-keyboard",height<370&&(open||editing||height<320));
+  document.body.classList.toggle("tiny-editor",height<285);
   root.style.setProperty("--app-height",height+"px");
   lastHeight=height;lastWidth=width;lastEditor=editor;
   if(open&&editing)CompanionShell.revealEditor(editor);
-  updateComposer();if(atBottom&&activeView==="conversation")jumpLatest();else updateJump();
+  updateComposer();updateJump();
 });
 window.visualViewport?.addEventListener("resize",viewportSync.request);
 window.visualViewport?.addEventListener("scroll",viewportSync.request);
 window.addEventListener("resize",viewportSync.request);
+window.addEventListener("scroll",viewportSync.request,{passive:true});
+window.visualViewport?.addEventListener("scrollend",viewportSync.settle);
 window.addEventListener("orientationchange",()=>{keyboard.reset();viewportSync.settle();});
 window.addEventListener("pageshow",viewportSync.settle);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)viewportSync.settle();});
@@ -826,18 +827,6 @@ for(const type of ["focusin","focusout"])document.addEventListener(type,event=>{
 document.addEventListener("input",viewportSync.request);
 el("instruction").addEventListener("pointerdown",viewportSync.settle);
 
-// If banners or attachments exhaust the space, scroll only the outer stack.
-// The message history and the textarea keep their own independent positions.
-function keepComposerVisible(){
-  if(document.activeElement!==el("instruction")||!document.body.classList.contains("keyboard-open"))return;
-  const stack=document.querySelector(".conversation"),form=el("composer").getBoundingClientRect();
-  const bottom=stack.getBoundingClientRect().bottom;
-  if(form.bottom>bottom+1)stack.scrollTop+=Math.ceil(form.bottom-bottom);
-}
-if(window.ResizeObserver){
-  const observer=new ResizeObserver(keepComposerVisible);
-  for(const target of document.querySelectorAll(".conversation,.composer-area,#composer,#photo-drafts,#control-status"))observer.observe(target);
-}
 CompanionShell.installKeyboard({isMobile:mobile});
 conversationScroll=CompanionConversation.scroller(el("messages"),{changed:()=>{updateJump();scheduleMarkViewed();}});
 // Keep the keyboard and draft selection in place when jumping while writing.
